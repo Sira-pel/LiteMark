@@ -960,6 +960,7 @@ fn reparse_paragraph_run(
     let all_hidden = std::mem::take(&mut scratch.raw_hidden);
     let all_pairs = std::mem::take(&mut scratch.inline_pairs);
     let all_segments = std::mem::take(&mut scratch.styled_segments);
+    let all_subs = std::mem::take(&mut scratch.substitutions);
 
     for (pos, &(k, body_start, j_start, j_end)) in spans.iter().enumerate() {
         let line = &mut lines[k];
@@ -970,6 +971,7 @@ fn reparse_paragraph_run(
         scratch.raw_hidden.clear();
         scratch.inline_pairs.clear();
         scratch.styled_segments.clear();
+        scratch.substitutions.clear();
 
         if prefix_len > 0 {
             scratch.raw_hidden.push(0..prefix_len);
@@ -1037,8 +1039,28 @@ fn reparse_paragraph_run(
             scratch.styled_segments.clear();
         }
 
+        for sub in &all_subs {
+            let s_start = sub.range.start as usize;
+            let s_end = sub.range.end as usize;
+            if s_start >= j_start && s_end <= j_end {
+                let mapped_start = s_start - j_start + body_start;
+                let mapped_end = s_end - j_start + body_start;
+                if mapped_end <= content_end {
+                    scratch.substitutions.push(LineSubstitution {
+                        range: LineRange::from_rel(mapped_start..mapped_end),
+                        replacement: sub.replacement.clone(),
+                    });
+                }
+            }
+        }
+
         merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-        let display_text_owned = build_display(raw_line, prefix_len, &scratch.merged_hidden);
+        let display_text_owned = build_display(
+            raw_line,
+            prefix_len,
+            &scratch.merged_hidden,
+            &scratch.substitutions,
+        );
         let (prefix_hidden, hidden_ranges) =
             pack_hidden_ranges(line.prefix_len, &scratch.merged_hidden);
         line.content_end = content_end as u32;
@@ -1048,6 +1070,7 @@ fn reparse_paragraph_run(
             &scratch.inline_pairs,
             &mut scratch.styled_segments,
             display_text_owned,
+            &mut scratch.substitutions,
         );
     }
 }
@@ -1328,5 +1351,75 @@ mod tests {
             hb_doc.lines[1].content_end as usize,
             hb_doc.lines[1].source.len() - 1
         );
+    }
+
+    #[test]
+    fn html_entities_decode_in_wysiwyg_with_atomic_offset_mapping_and_safe_exclusions() {
+        let md = "a &mdash; b &amp; &#169; &#x2014; `&mdash;` \\&mdash; &notanentity; &#10;\n\n# A &amp; B\n\n**hi &mdash;\nline &copy;**\n\n| A &amp; B | C &mdash; D |\n| --- | --- |";
+        let doc = parse_document(md);
+
+        // Line 0: named & numeric entities decode; code, escaped, unknown, and `\n` ref stay raw.
+        assert_eq!(
+            doc.lines[0].display_text(md),
+            "a — b & © — &mdash; &mdash; &notanentity; &#10;"
+        );
+        assert_eq!(doc.lines[0].substitutions().len(), 4);
+
+        // RowOffsetMap & ParsedLine mapping treat `&mdash;` (bytes 2..9 -> "—" display 2..5) atomically.
+        let line0 = &doc.lines[0];
+        assert_eq!(line0.source_to_display(2), 2);
+        assert_eq!(line0.source_to_display(5), 2); // interior snaps to start edge
+        assert_eq!(line0.source_to_display(9), 5); // right edge maps after "—" (3 UTF-8 bytes)
+        assert_eq!(line0.display_to_source(2), 2);
+        assert_eq!(line0.display_to_source(4), 9); // past midpoint of "—" snaps to end
+        let map = line0.to_offset_map();
+        assert_eq!(map.source_to_display(2), 2);
+        assert_eq!(map.source_to_display(5), 2);
+        assert_eq!(map.source_to_display(9), 5);
+        assert_eq!(map.display_to_source(2), 2);
+        assert_eq!(map.display_to_source(4), 9);
+
+        // Plain-text visible_text decodes entities cleanly.
+        assert_eq!(
+            doc.visible_text(md, 0..doc.lines[0].source.end),
+            "a — b & © — &mdash; &mdash; &notanentity; &#10;"
+        );
+
+        // Heading & multi-line bold preserve entities.
+        assert_eq!(doc.lines[2].display_text(md), "A & B");
+        assert_eq!(doc.lines[4].display_text(md), "hi —");
+        assert!(doc.lines[4].styled_segments().iter().all(|s| s.bold()));
+        assert_eq!(doc.lines[5].display_text(md), "line ©");
+        assert!(doc.lines[5].styled_segments().iter().all(|s| s.bold()));
+
+        // Table row records substitutions for cell rendering.
+        let table_line = &doc.lines[7];
+        assert_eq!(table_line.substitutions().len(), 2);
+        if let LineKind::TableRow { ref body, .. } = table_line.kind {
+            let mut h_scratch = [LineRange::new(0, 0); 1];
+            let hidden = table_line.hidden_ranges_slice(&mut h_scratch);
+            let c0 = &body.cells[0];
+            let (d0, _) = RowOffsetMap::from_hidden_with_subs(
+                &md[c0.clone()],
+                c0.start,
+                c0.start,
+                table_line.source.start,
+                hidden,
+                table_line.substitutions(),
+            );
+            assert_eq!(d0, "A & B");
+            let c1 = &body.cells[1];
+            let (d1, _) = RowOffsetMap::from_hidden_with_subs(
+                &md[c1.clone()],
+                c1.start,
+                c1.start,
+                table_line.source.start,
+                hidden,
+                table_line.substitutions(),
+            );
+            assert_eq!(d1, "C — D");
+        } else {
+            panic!("expected TableRow");
+        }
     }
 }

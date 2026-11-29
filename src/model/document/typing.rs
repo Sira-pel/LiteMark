@@ -439,9 +439,15 @@ impl DocumentTab {
                     cursor
                 };
                 if prev_vis > pair.inner.start && prev_vis <= pair.inner.end {
-                    let prev_g = previous_grapheme(&self.content, prev_vis);
+                    let prev_g = parsed
+                        .line_at_offset(prev_vis)
+                        .and_then(|l| l.substitution_ending_or_containing(prev_vis))
+                        .map_or_else(
+                            || previous_grapheme(&self.content, prev_vis),
+                            |sub| sub.start,
+                        );
                     if prev_g <= pair.inner.start && prev_vis == pair.inner.end {
-                        // Only 1 visible grapheme inside this formatted span! Delete the whole span + delimiters!
+                        // Only 1 visible grapheme or entity inside this formatted span! Delete the whole span + delimiters!
                         let start = span_open_start(&parsed, pair);
                         found = BackspaceAction::DeleteSpan {
                             start,
@@ -450,7 +456,7 @@ impl DocumentTab {
                         break;
                     } else if cursor >= pair.inner.end && cursor <= group_end {
                         // Cursor was right outside the closing run -> delete the last
-                        // visible grapheme inside `word`; never split a delimiter.
+                        // visible grapheme or entity inside `word`; never split a delimiter.
                         let deleted = prev_vis - prev_g;
                         found = BackspaceAction::DeleteLastGrapheme {
                             prev_g,
@@ -459,6 +465,18 @@ impl DocumentTab {
                         };
                         break;
                     }
+                }
+            }
+            if matches!(found, BackspaceAction::Fallthrough) {
+                let prev_vis = skip_hidden_left(&parsed, cursor);
+                if let Some(sub) = parsed
+                    .line_at_offset(prev_vis)
+                    .and_then(|l| l.substitution_ending_or_containing(prev_vis))
+                {
+                    found = BackspaceAction::DeleteSpan {
+                        start: sub.start,
+                        end: sub.end,
+                    };
                 }
             }
             found
@@ -608,35 +626,34 @@ impl DocumentTab {
                         if next_vis >= self.content.len() {
                             return;
                         }
+                        let next_end = parsed
+                            .line_at_offset(next_vis)
+                            .and_then(|l| l.substitution_starting_or_containing(next_vis))
+                            .map_or_else(|| next_grapheme(&self.content, next_vis), |sub| sub.end);
                         let mut found = None;
                         for pair in line_pair_refs(&parsed, next_vis).iter().rev() {
                             if next_vis < pair.inner.start || next_vis >= pair.inner.end {
                                 continue;
                             }
-                            let only = previous_grapheme(&self.content, pair.inner.end)
-                                <= pair.inner.start;
+                            let only = next_vis <= pair.inner.start && next_end >= pair.inner.end;
                             if only {
                                 found = Some(DeleteAction::DeleteSpan {
                                     start: span_open_start(&parsed, pair),
                                     end: span_close_end(&parsed, pair),
                                 });
                             } else {
-                                let g_end = next_grapheme(&self.content, next_vis);
                                 found = Some(DeleteAction::DeleteChar {
                                     start: next_vis,
-                                    end: g_end,
+                                    end: next_end,
                                     caret_after: cursor.min(next_vis),
                                 });
                             }
                             break;
                         }
-                        found.unwrap_or_else(|| {
-                            let g_end = next_grapheme(&self.content, next_vis);
-                            DeleteAction::DeleteChar {
-                                start: next_vis,
-                                end: g_end,
-                                caret_after: cursor.min(next_vis),
-                            }
+                        found.unwrap_or_else(|| DeleteAction::DeleteChar {
+                            start: next_vis,
+                            end: next_end,
+                            caret_after: cursor.min(next_vis),
                         })
                     }
                 } else {

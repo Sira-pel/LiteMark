@@ -1576,4 +1576,61 @@ mod tests {
         type_text(&mut code_bold, "*");
         assert_eq!(code_bold.content, "**`a*b`**");
     }
+
+    #[test]
+    fn html_entity_1step_navigation_atomic_delete_and_decoded_copy() {
+        // "a &mdash; b": bytes 0='a', 1=' ', 2..9="&mdash;", 9=' ', 10='b'
+        let mut tab = wysiwyg_tab("a &mdash; b");
+        assert_eq!(display(&mut tab), "a — b");
+
+        // 1-step Right & Left navigation over `&mdash;`
+        tab.place(2, false);
+        tab.move_right_in_mode(false, ViewMode::Wysiwyg);
+        assert_eq!(tab.cursor_offset(), 9);
+        tab.move_left_in_mode(false, ViewMode::Wysiwyg);
+        assert_eq!(tab.cursor_offset(), 2);
+
+        // Shift+Right selects the entire `&mdash;` atomically, and copy gives decoded text + raw MD.
+        tab.move_right_in_mode(true, ViewMode::Wysiwyg);
+        assert_eq!(tab.selection_range(), 2..9);
+        assert_eq!(tab.selected_visible_text(), "—");
+        assert_eq!(tab.selected_markdown_for_clipboard(), "&mdash;");
+
+        // Clicking/placing strictly inside `&mdash;` snaps to the nearer edge.
+        tab.place(4, false);
+        assert_eq!(tab.cursor_offset(), 2);
+        tab.place(7, false);
+        assert_eq!(tab.cursor_offset(), 9);
+
+        // Atomic Backspace removes `&mdash;` in one keypress.
+        tab.place(9, false);
+        tab.smart_backspace_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab.content, "a  b");
+        assert_eq!(tab.cursor_offset(), 2);
+
+        // Atomic Delete removes `&mdash;` in one keypress.
+        let mut tab2 = wysiwyg_tab("a &mdash; b");
+        tab2.place(2, false);
+        tab2.delete_forward_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab2.content, "a  b");
+        assert_eq!(tab2.cursor_offset(), 2);
+
+        // Entity as sole content of bold span: Backspace & Delete remove the whole `**&mdash;**`.
+        let mut tab3 = wysiwyg_tab("**&mdash;**");
+        tab3.place(tab3.content.len(), false);
+        tab3.smart_backspace_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab3.content, "");
+
+        let mut tab4 = wysiwyg_tab("**&mdash;**");
+        tab4.place(0, false);
+        tab4.delete_forward_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab4.content, "");
+
+        // Raw mode keeps raw byte-by-byte navigation & editing.
+        let mut tab5 = wysiwyg_tab("a &mdash; b");
+        tab5.set_view_mode(ViewMode::Raw);
+        tab5.place(2, false);
+        tab5.move_right_in_mode(false, ViewMode::Raw);
+        assert_eq!(tab5.cursor_offset(), 3);
+    }
 }

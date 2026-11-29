@@ -630,6 +630,15 @@ impl LineInlinePair {
     }
 }
 
+/// An atomic display substitution on a line (e.g. HTML entity `&mdash;` -> `—`).
+/// Raw source bytes (`range`) remain untouched in the buffer while WYSIWYG
+/// renders `replacement` as one indivisible unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSubstitution {
+    pub range: LineRange,
+    pub replacement: Box<str>,
+}
+
 /// Maps between a visible WYSIWYG display string and original source byte offsets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowOffsetMap {
@@ -654,6 +663,7 @@ impl RowOffsetMap {
     /// The map `from_hidden` builds, without the display string: only the
     /// line's byte range and its hidden ranges are needed, so it can be
     /// rebuilt on demand instead of being kept for every line.
+    #[cfg(test)]
     pub fn from_hidden_ranges(
         line_start: usize,
         line_end: usize,
@@ -661,25 +671,76 @@ impl RowOffsetMap {
         hidden_base: usize,
         hidden: &[LineRange],
     ) -> Self {
-        let mut segments = Vec::with_capacity(hidden.len() + 1);
+        Self::from_hidden_ranges_with_subs(
+            line_start,
+            line_end,
+            visible_start,
+            hidden_base,
+            hidden,
+            &[],
+        )
+    }
+
+    pub fn from_hidden_ranges_with_subs(
+        line_start: usize,
+        line_end: usize,
+        visible_start: usize,
+        hidden_base: usize,
+        hidden: &[LineRange],
+        subs: &[LineSubstitution],
+    ) -> Self {
+        let mut segments = Vec::with_capacity(hidden.len() + subs.len() * 2 + 1);
         let mut disp = 0usize;
-        let mut push = |src: std::ops::Range<usize>| {
+        let mut push = |src: std::ops::Range<usize>, disp_len: usize| {
             let start = disp;
-            disp += src.len();
+            disp += disp_len;
             segments.push((start..disp, src));
         };
         let mut cursor = line_start;
-        for &h in hidden {
-            let abs = h.to_abs(hidden_base);
-            let h_start = abs.start.clamp(line_start, line_end);
-            let h_end = abs.end.clamp(line_start, line_end);
-            if h_start > cursor {
-                push(cursor..h_start);
+        let mut hi = 0usize;
+        let mut si = 0usize;
+        while hi < hidden.len() || si < subs.len() {
+            let next_h = hidden.get(hi).map(|h| {
+                let abs = h.to_abs(hidden_base);
+                (
+                    abs.start.clamp(line_start, line_end),
+                    abs.end.clamp(line_start, line_end),
+                )
+            });
+            let next_s = subs.get(si).map(|s| {
+                let abs = s.range.to_abs(hidden_base);
+                (abs.start, abs.end, s.replacement.len())
+            });
+            let take_sub = match (next_h, next_s) {
+                (Some((hs, _)), Some((ss, _, _))) => ss < hs,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if take_sub {
+                let (ss, se, rlen) = next_s.unwrap();
+                si += 1;
+                if se <= cursor || ss < line_start || se > line_end {
+                    continue;
+                }
+                if ss > cursor {
+                    push(cursor..ss, ss - cursor);
+                }
+                push(ss..se, rlen);
+                cursor = cursor.max(se);
+            } else {
+                let (hs, he) = next_h.unwrap();
+                hi += 1;
+                if he <= cursor {
+                    continue;
+                }
+                if hs > cursor {
+                    push(cursor..hs, hs - cursor);
+                }
+                cursor = cursor.max(he);
             }
-            cursor = cursor.max(h_end);
         }
         if cursor < line_end {
-            push(cursor..line_end);
+            push(cursor..line_end, line_end - cursor);
         }
         let visible_start = visible_start.clamp(line_start, line_end);
         if segments.is_empty() {
@@ -694,6 +755,7 @@ impl RowOffsetMap {
         }
     }
 
+    #[cfg(test)]
     pub fn from_hidden(
         line_text: &str,
         line_start: usize,
@@ -701,46 +763,138 @@ impl RowOffsetMap {
         hidden_base: usize,
         hidden: &[LineRange],
     ) -> (String, Self) {
+        Self::from_hidden_with_subs(
+            line_text,
+            line_start,
+            visible_start,
+            hidden_base,
+            hidden,
+            &[],
+        )
+    }
+
+    pub fn from_hidden_with_subs(
+        line_text: &str,
+        line_start: usize,
+        visible_start: usize,
+        hidden_base: usize,
+        hidden: &[LineRange],
+        subs: &[LineSubstitution],
+    ) -> (String, Self) {
         let line_end = line_start + line_text.len();
-        // Walk the visible gaps twice: once to size the buffers exactly, once
-        // to fill them, so no temporary list is allocated.
-        let for_each_visible = |f: &mut dyn FnMut(std::ops::Range<usize>)| {
-            let mut cursor = line_start;
-            for &h in hidden {
-                let abs = h.to_abs(hidden_base);
-                let h_start = abs.start.clamp(line_start, line_end);
-                let h_end = abs.end.clamp(line_start, line_end);
-                if h_start > cursor {
-                    f(cursor..h_start);
+        if subs.is_empty() {
+            // Fast path: no substitutions — walk visible gaps twice to size exactly.
+            let for_each_visible = |f: &mut dyn FnMut(std::ops::Range<usize>)| {
+                let mut cursor = line_start;
+                for &h in hidden {
+                    let abs = h.to_abs(hidden_base);
+                    let h_start = abs.start.clamp(line_start, line_end);
+                    let h_end = abs.end.clamp(line_start, line_end);
+                    if h_start > cursor {
+                        f(cursor..h_start);
+                    }
+                    cursor = cursor.max(h_end);
                 }
-                cursor = cursor.max(h_end);
-            }
-            if cursor < line_end {
-                f(cursor..line_end);
-            }
-        };
+                if cursor < line_end {
+                    f(cursor..line_end);
+                }
+            };
 
-        let mut visible_bytes = 0usize;
-        let mut visible_count = 0usize;
-        for_each_visible(&mut |r| {
-            visible_bytes += r.len();
-            visible_count += 1;
-        });
+            let mut visible_bytes = 0usize;
+            let mut visible_count = 0usize;
+            for_each_visible(&mut |r| {
+                visible_bytes += r.len();
+                visible_count += 1;
+            });
 
-        let mut display = String::with_capacity(visible_bytes);
-        let mut segments = Vec::with_capacity(visible_count.max(1));
-        for_each_visible(&mut |src| {
-            let slice = &line_text[(src.start - line_start)..(src.end - line_start)];
+            let mut display = String::with_capacity(visible_bytes);
+            let mut segments = Vec::with_capacity(visible_count.max(1));
+            for_each_visible(&mut |src| {
+                let slice = &line_text[(src.start - line_start)..(src.end - line_start)];
+                let disp_start = display.len();
+                display.push_str(slice);
+                segments.push((disp_start..display.len(), src));
+            });
+
+            if segments.is_empty() {
+                let anchor = visible_start.clamp(line_start, line_end);
+                segments.push((0..0, anchor..anchor));
+            }
+
+            return (
+                display,
+                Self {
+                    segments,
+                    line_start,
+                    line_end,
+                    visible_start: visible_start.clamp(line_start, line_end),
+                },
+            );
+        }
+
+        let mut display = String::with_capacity(line_text.len());
+        let mut segments = Vec::with_capacity(hidden.len() + subs.len() * 2 + 1);
+        let mut cursor = line_start;
+        let mut hi = 0usize;
+        let mut si = 0usize;
+        while hi < hidden.len() || si < subs.len() {
+            let next_h = hidden.get(hi).map(|h| {
+                let abs = h.to_abs(hidden_base);
+                (
+                    abs.start.clamp(line_start, line_end),
+                    abs.end.clamp(line_start, line_end),
+                )
+            });
+            let next_s = subs.get(si).map(|s| {
+                let abs = s.range.to_abs(hidden_base);
+                (abs.start, abs.end, s.replacement.as_ref())
+            });
+            let take_sub = match (next_h, next_s) {
+                (Some((hs, _)), Some((ss, _, _))) => ss < hs,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if take_sub {
+                let (ss, se, repl) = next_s.unwrap();
+                si += 1;
+                if se <= cursor || ss < line_start || se > line_end {
+                    continue;
+                }
+                if ss > cursor {
+                    let slice = &line_text[(cursor - line_start)..(ss - line_start)];
+                    let disp_start = display.len();
+                    display.push_str(slice);
+                    segments.push((disp_start..display.len(), cursor..ss));
+                }
+                let disp_start = display.len();
+                display.push_str(repl);
+                segments.push((disp_start..display.len(), ss..se));
+                cursor = cursor.max(se);
+            } else {
+                let (hs, he) = next_h.unwrap();
+                hi += 1;
+                if he <= cursor {
+                    continue;
+                }
+                if hs > cursor {
+                    let slice = &line_text[(cursor - line_start)..(hs - line_start)];
+                    let disp_start = display.len();
+                    display.push_str(slice);
+                    segments.push((disp_start..display.len(), cursor..hs));
+                }
+                cursor = cursor.max(he);
+            }
+        }
+        if cursor < line_end {
+            let slice = &line_text[(cursor - line_start)..(line_end - line_start)];
             let disp_start = display.len();
             display.push_str(slice);
-            segments.push((disp_start..display.len(), src));
-        });
-
+            segments.push((disp_start..display.len(), cursor..line_end));
+        }
         if segments.is_empty() {
             let anchor = visible_start.clamp(line_start, line_end);
             segments.push((0..0, anchor..anchor));
         }
-
         (
             display,
             Self {
@@ -947,19 +1101,21 @@ pub struct ParsedLine {
 
 pub type LineLinkHits = Arc<[(LineRange, Arc<str>)]>;
 
-/// The inline data of a line that has any: styled text, links or hidden
-/// inline markup.
+/// The inline data of a line that has any: styled text, links, substitutions,
+/// or hidden inline markup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineInline {
     /// Paired inline delimiter ranges (line-relative) for atomic backspace & smart toggle-off
     pub inline_pairs: Box<[LineInlinePair]>,
     /// Visible text in WYSIWYG mode when it differs from `&content[prefix_end()..source.end]`
-    /// (e.g. inline hidden markup). `None` borrows zero-copy from the document.
+    /// (e.g. inline hidden markup or HTML entity substitutions). `None` borrows zero-copy.
     display_text_owned: Option<Box<str>>,
     pub styled_segments: Box<[StyledSegment]>,
     /// Line-relative link spans `(range, url)`, filled once when sealed so
     /// painting can share them instead of rebuilding them every frame.
     pub link_hits: Option<LineLinkHits>,
+    /// Atomic display substitutions on this line (e.g. `&mdash;` -> `—`), sorted by start.
+    pub substitutions: Box<[LineSubstitution]>,
 }
 
 impl LineInline {
@@ -969,8 +1125,13 @@ impl LineInline {
         inline_pairs: &[InlinePair],
         raw_segments: &mut Vec<RawStyledSegment>,
         display_text_owned: Option<Box<str>>,
+        substitutions: &mut Vec<LineSubstitution>,
     ) -> Option<Box<Self>> {
-        if inline_pairs.is_empty() && raw_segments.is_empty() && display_text_owned.is_none() {
+        if inline_pairs.is_empty()
+            && raw_segments.is_empty()
+            && display_text_owned.is_none()
+            && substitutions.is_empty()
+        {
             return None;
         }
         let inline_pairs: Box<[LineInlinePair]> =
@@ -1021,11 +1182,18 @@ impl LineInline {
         } else {
             Some(Arc::from(links))
         };
+        let substitutions: Box<[LineSubstitution]> = if substitutions.is_empty() {
+            Box::default()
+        } else {
+            substitutions.sort_by_key(|s| s.range.start);
+            std::mem::take(substitutions).into_boxed_slice()
+        };
         Some(Box::new(Self {
             inline_pairs,
             display_text_owned,
             styled_segments: styled_segments.into(),
             link_hits,
+            substitutions,
         }))
     }
 }
@@ -1144,24 +1312,56 @@ impl ParsedLine {
             .map(|(_, url)| url.as_ref())
     }
 
+    /// Atomic display substitutions on this line (e.g. HTML entities `&mdash;` -> `—`).
+    #[inline]
+    pub fn substitutions(&self) -> &[LineSubstitution] {
+        self.inline.as_deref().map_or(&[], |i| &i.substitutions)
+    }
+
+    /// If `offset` sits strictly inside or at the right edge of a substitution
+    /// span, return its document-absolute source byte range (for Left/Backspace).
+    pub fn substitution_ending_or_containing(
+        &self,
+        offset: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let base = self.source.start;
+        self.substitutions().iter().find_map(|s| {
+            let r = s.range.to_abs(base);
+            (offset > r.start && offset <= r.end).then_some(r)
+        })
+    }
+
+    /// If `offset` sits at the left edge or strictly inside a substitution span,
+    /// return its document-absolute source byte range (for Right/Delete).
+    pub fn substitution_starting_or_containing(
+        &self,
+        offset: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let base = self.source.start;
+        self.substitutions().iter().find_map(|s| {
+            let r = s.range.to_abs(base);
+            (offset >= r.start && offset < r.end).then_some(r)
+        })
+    }
+
     #[inline]
     pub(crate) fn display_text_owned(&self) -> Option<&str> {
         self.inline.as_deref()?.display_text_owned.as_deref()
     }
 
-    /// The explicit offset map of a line with inline hidden markup, rebuilt
-    /// from its hidden ranges. `None` means the O(1) prefix arithmetic
-    /// (`prefix_end()..source.end`) applies. Not stored: it costs a little to
-    /// build, so callers should reuse the result across several lookups.
+    /// The explicit offset map of a line with inline hidden markup or
+    /// substitutions, rebuilt on demand. `None` means the O(1) prefix
+    /// arithmetic (`prefix_end()..source.end`) applies.
     pub(crate) fn offset_map_cached(&self) -> Option<RowOffsetMap> {
         self.display_text_owned()?;
         let mut scratch = [LineRange::new(0, 0); 1];
-        Some(RowOffsetMap::from_hidden_ranges(
+        Some(RowOffsetMap::from_hidden_ranges_with_subs(
             self.source.start,
             self.source.end,
             self.prefix_end(),
             self.source.start,
             self.hidden_ranges_slice(&mut scratch),
+            self.substitutions(),
         ))
     }
 
@@ -1195,7 +1395,8 @@ impl ParsedLine {
 
     #[inline]
     fn has_only_prefix_hidden(&self) -> bool {
-        self.prefix_hidden || (self.hidden_ranges.is_empty() && self.prefix_len == 0)
+        self.substitutions().is_empty()
+            && (self.prefix_hidden || (self.hidden_ranges.is_empty() && self.prefix_len == 0))
     }
 
     #[inline]
@@ -1209,19 +1410,63 @@ impl ParsedLine {
         let mut cursor = line_start;
         let mut emitted = false;
         let mut scratch = [LineRange::new(0, 0); 1];
-        for &h in self.hidden_ranges_slice(&mut scratch) {
-            let abs = h.to_abs(line_start);
-            let h_start = abs.start.clamp(line_start, line_end);
-            let h_end = abs.end.clamp(line_start, line_end);
-            if h_start > cursor {
+        let hidden = self.hidden_ranges_slice(&mut scratch);
+        let subs = self.substitutions();
+        let mut hi = 0usize;
+        let mut si = 0usize;
+        while hi < hidden.len() || si < subs.len() {
+            let next_h = hidden.get(hi).map(|h| {
+                let abs = h.to_abs(line_start);
+                (
+                    abs.start.clamp(line_start, line_end),
+                    abs.end.clamp(line_start, line_end),
+                )
+            });
+            let next_s = subs.get(si).map(|s| {
+                let abs = s.range.to_abs(line_start);
+                (abs.start, abs.end, s.replacement.len())
+            });
+            let take_sub = match (next_h, next_s) {
+                (Some((hs, _)), Some((ss, _, _))) => ss < hs,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if take_sub {
+                let (ss, se, rlen) = next_s.unwrap();
+                si += 1;
+                if se <= cursor || ss < line_start || se > line_end {
+                    continue;
+                }
+                if ss > cursor {
+                    let start = disp;
+                    disp += ss - cursor;
+                    if !f(start..disp, cursor..ss) {
+                        return;
+                    }
+                }
                 let start = disp;
-                disp += h_start - cursor;
+                disp += rlen;
                 emitted = true;
-                if !f(start..disp, cursor..h_start) {
+                if !f(start..disp, ss..se) {
                     return;
                 }
+                cursor = cursor.max(se);
+            } else {
+                let (hs, he) = next_h.unwrap();
+                hi += 1;
+                if he <= cursor {
+                    continue;
+                }
+                if hs > cursor {
+                    let start = disp;
+                    disp += hs - cursor;
+                    emitted = true;
+                    if !f(start..disp, cursor..hs) {
+                        return;
+                    }
+                }
+                cursor = cursor.max(he);
             }
-            cursor = cursor.max(h_end);
         }
         if cursor < line_end {
             let start = disp;
@@ -1250,7 +1495,15 @@ impl ParsedLine {
                 return false;
             }
             if source_offset <= s.end {
-                result = d.start + (source_offset - s.start).min(d.len());
+                result = if d.len() != s.len() {
+                    if source_offset == s.end {
+                        d.end
+                    } else {
+                        d.start
+                    }
+                } else {
+                    d.start + (source_offset - s.start).min(d.len())
+                };
                 return false;
             }
             result = d.end;
@@ -1268,8 +1521,17 @@ impl ParsedLine {
         let mut result = self.prefix_end().clamp(self.source.start, self.source.end);
         self.visit_visible_segments(|d, s| {
             if display_offset < d.end {
-                let offset_in_seg = display_offset.saturating_sub(d.start).min(s.len());
-                result = s.start + offset_in_seg;
+                result = if d.len() != s.len() {
+                    let into = display_offset.saturating_sub(d.start);
+                    if into * 2 >= d.len() {
+                        s.end
+                    } else {
+                        s.start
+                    }
+                } else {
+                    let offset_in_seg = display_offset.saturating_sub(d.start).min(s.len());
+                    s.start + offset_in_seg
+                };
                 return false;
             }
             result = s.end;
@@ -1297,8 +1559,8 @@ impl ParsedLine {
             if overlap_end > overlap_start
                 || (d.start == d.end && d.start >= disp_range.start && d.start <= disp_range.end)
             {
-                first.get_or_insert_with(|| s.start + (overlap_start - d.start));
-                last = Some(s.start + (overlap_end - d.start));
+                first.get_or_insert_with(|| RowOffsetMap::slice_source(overlap_start, &d, &s));
+                last = Some(RowOffsetMap::slice_source(overlap_end, &d, &s));
             }
             true
         });
@@ -1349,19 +1611,21 @@ impl ParsedLine {
 }
 
 /// Build `display_text_owned` only when `hidden` hides bytes beyond the
-/// leading `0..prefix_len` prefix. Otherwise it stays `None` (zero heap
-/// allocations). The offset map is rebuilt from `hidden` when needed.
+/// leading `0..prefix_len` prefix or when `subs` has display substitutions.
+/// Otherwise it stays `None` (zero heap allocations).
 pub(super) fn build_display(
     line: &str,
     prefix_len: usize,
     hidden: &[LineRange],
+    subs: &[LineSubstitution],
 ) -> Option<Box<str>> {
-    let only_prefix = (hidden.is_empty() && prefix_len == 0)
-        || (hidden.len() == 1 && hidden[0].start == 0 && hidden[0].end as usize == prefix_len);
+    let only_prefix = subs.is_empty()
+        && ((hidden.is_empty() && prefix_len == 0)
+            || (hidden.len() == 1 && hidden[0].start == 0 && hidden[0].end as usize == prefix_len));
     if only_prefix {
         return None;
     }
-    let (display, _) = RowOffsetMap::from_hidden(line, 0, prefix_len, 0, hidden);
+    let (display, _) = RowOffsetMap::from_hidden_with_subs(line, 0, prefix_len, 0, hidden, subs);
     Some(display.into_boxed_str())
 }
 
@@ -1644,15 +1908,42 @@ impl ParsedDocument {
                     }
                     let mut cursor = clip.start;
                     let mut scratch = [LineRange::new(0, 0); 1];
-                    for &h in line.hidden_ranges_slice(&mut scratch) {
-                        let hidden = h.to_abs(line.source.start);
-                        if hidden.end <= cursor || hidden.start >= clip.end {
-                            continue;
+                    let hidden_slice = line.hidden_ranges_slice(&mut scratch);
+                    let subs = line.substitutions();
+                    let mut hi = 0usize;
+                    let mut si = 0usize;
+                    while hi < hidden_slice.len() || si < subs.len() {
+                        let next_h = hidden_slice.get(hi).map(|h| h.to_abs(line.source.start));
+                        let next_s = subs
+                            .get(si)
+                            .map(|s| (s.range.to_abs(line.source.start), s.replacement.as_ref()));
+                        let take_sub = match (&next_h, &next_s) {
+                            (Some(h), Some((s, _))) => s.start < h.start,
+                            (None, Some(_)) => true,
+                            _ => false,
+                        };
+                        if take_sub {
+                            let (sub_range, repl) = next_s.unwrap();
+                            si += 1;
+                            if sub_range.end <= cursor || sub_range.start >= clip.end {
+                                continue;
+                            }
+                            if sub_range.start > cursor {
+                                out.push_str(&content[cursor..sub_range.start]);
+                            }
+                            out.push_str(repl);
+                            cursor = cursor.max(sub_range.end.min(clip.end));
+                        } else {
+                            let hidden = next_h.unwrap();
+                            hi += 1;
+                            if hidden.end <= cursor || hidden.start >= clip.end {
+                                continue;
+                            }
+                            if hidden.start > cursor {
+                                out.push_str(&content[cursor..hidden.start]);
+                            }
+                            cursor = cursor.max(hidden.end);
                         }
-                        if hidden.start > cursor {
-                            out.push_str(&content[cursor..hidden.start]);
-                        }
-                        cursor = cursor.max(hidden.end);
                     }
                     if cursor < clip.end {
                         out.push_str(&content[cursor..clip.end]);
@@ -1974,10 +2265,12 @@ pub(super) struct InlineScratch {
     pub(super) raw_hidden: Vec<std::ops::Range<usize>>,
     pub(super) inline_pairs: Vec<InlinePair>,
     pub(super) styled_segments: Vec<RawStyledSegment>,
+    pub(super) substitutions: Vec<LineSubstitution>,
     pub(super) merged_hidden: Vec<LineRange>,
     table_hidden: Vec<std::ops::Range<usize>>,
     table_pairs: Vec<InlinePair>,
     table_segments: Vec<RawStyledSegment>,
+    table_substitutions: Vec<LineSubstitution>,
     blocked_ranges: Vec<std::ops::Range<usize>>,
     bold_stack: Vec<usize>,
     italic_stack: Vec<usize>,
@@ -1997,6 +2290,7 @@ impl InlineScratch {
         self.raw_hidden.clear();
         self.inline_pairs.clear();
         self.styled_segments.clear();
+        self.substitutions.clear();
         self.blocked_ranges.clear();
         self.bold_stack.clear();
         self.italic_stack.clear();
@@ -2014,6 +2308,7 @@ impl InlineScratch {
         self.table_hidden.clear();
         self.table_pairs.clear();
         self.table_segments.clear();
+        self.table_substitutions.clear();
     }
 }
 
@@ -2087,12 +2382,23 @@ fn parse_inline_syntax_inner(
 
 /// Text pulldown-cmark and the highlight pass would return as one unstyled run:
 /// no byte that can open inline syntax (`*`, `_`, `` ` ``, `[`, `<`, `\`),
-/// no `~~` strikethrough delimiter, and no `==` highlight delimiter.
+/// no `~~` strikethrough delimiter, no `==` highlight delimiter, and no
+/// `&...;` HTML entity candidate.
 fn is_plain_inline(input: &str) -> bool {
     let mut prev_eq = false;
     let mut prev_tilde = false;
+    let mut saw_amp = false;
     for &b in input.as_bytes() {
         if matches!(b, b'*' | b'_' | b'`' | b'[' | b'<' | b'\\') {
+            return false;
+        }
+        if b == b'&' {
+            saw_amp = true;
+            prev_eq = false;
+            prev_tilde = false;
+            continue;
+        }
+        if b == b';' && saw_amp {
             return false;
         }
         if b == b'=' {
@@ -2139,6 +2445,7 @@ pub(super) fn parse_inline_with_pulldown(
     let raw_hidden = &mut scratch.raw_hidden;
     let inline_pairs = &mut scratch.inline_pairs;
     let styled_segments = &mut scratch.styled_segments;
+    let substitutions = &mut scratch.substitutions;
     let blocked_ranges = &mut scratch.blocked_ranges;
     let bold_stack = &mut scratch.bold_stack;
     let italic_stack = &mut scratch.italic_stack;
@@ -2365,11 +2672,25 @@ pub(super) fn parse_inline_with_pulldown(
                     });
                 }
             }
-            pulldown_cmark::Event::Text(_t) => {
+            pulldown_cmark::Event::Text(t) => {
                 if let Some(last_link) = link_stack.last_mut() {
                     last_link.2 = last_link.2.max(abs_end);
                 }
                 if abs_end > abs_start {
+                    if let Some(raw_slice) = input.get(range.start..range.end) {
+                        if raw_slice.len() >= 4
+                            && raw_slice.starts_with('&')
+                            && raw_slice.ends_with(';')
+                            && t.as_ref() != raw_slice
+                            && !t.is_empty()
+                            && !t.contains(['\n', '\r'])
+                        {
+                            substitutions.push(LineSubstitution {
+                                range: LineRange::from_rel(abs_start..abs_end),
+                                replacement: t.as_ref().into(),
+                            });
+                        }
+                    }
                     styled_segments.push(RawStyledSegment {
                         source: abs_start..abs_end,
                         bold: !bold_stack.is_empty(),
@@ -3040,13 +3361,20 @@ pub(super) fn resolve_pending_inline(
                 scratch.table_hidden.append(&mut scratch.raw_hidden);
                 scratch.table_pairs.append(&mut scratch.inline_pairs);
                 scratch.table_segments.append(&mut scratch.styled_segments);
+                scratch
+                    .table_substitutions
+                    .append(&mut scratch.substitutions);
             }
         }
         merge_line_ranges_into(&mut scratch.table_hidden, &mut scratch.merged_hidden);
         line.prefix_hidden = false;
         line.hidden_ranges = scratch.merged_hidden.as_slice().into();
-        line.inline =
-            LineInline::boxed_slices(&scratch.table_pairs, &mut scratch.table_segments, None);
+        line.inline = LineInline::boxed_slices(
+            &scratch.table_pairs,
+            &mut scratch.table_segments,
+            None,
+            &mut scratch.table_substitutions,
+        );
         return;
     }
 
@@ -3076,7 +3404,12 @@ pub(super) fn resolve_pending_inline(
             .push((trail.start as usize)..(trail.end as usize));
     }
     merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-    let display_text_owned = build_display(raw_line, prefix_len, &scratch.merged_hidden);
+    let display_text_owned = build_display(
+        raw_line,
+        prefix_len,
+        &scratch.merged_hidden,
+        &scratch.substitutions,
+    );
     let (prefix_hidden, hidden_ranges) =
         pack_hidden_ranges(line.prefix_len, &scratch.merged_hidden);
     line.prefix_hidden = prefix_hidden;
@@ -3085,6 +3418,7 @@ pub(super) fn resolve_pending_inline(
         &scratch.inline_pairs,
         &mut scratch.styled_segments,
         display_text_owned,
+        &mut scratch.substitutions,
     );
 }
 
@@ -4324,6 +4658,9 @@ fn parse_lines(
                             scratch.table_hidden.append(&mut scratch.raw_hidden);
                             scratch.table_pairs.append(&mut scratch.inline_pairs);
                             scratch.table_segments.append(&mut scratch.styled_segments);
+                            scratch
+                                .table_substitutions
+                                .append(&mut scratch.substitutions);
                         }
                     }
                     while cells.len() < cols {
@@ -4352,6 +4689,7 @@ fn parse_lines(
                             &scratch.table_pairs,
                             &mut scratch.table_segments,
                             None,
+                            &mut scratch.table_substitutions,
                         ),
                     });
                 }
@@ -4572,7 +4910,12 @@ fn parse_lines(
         }
         merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
 
-        let display_text_owned = build_display(line, prefix_len, &scratch.merged_hidden);
+        let display_text_owned = build_display(
+            line,
+            prefix_len,
+            &scratch.merged_hidden,
+            &scratch.substitutions,
+        );
         let (prefix_hidden, hidden_ranges) =
             pack_hidden_ranges(prefix_len as u32, &scratch.merged_hidden);
 
@@ -4589,6 +4932,7 @@ fn parse_lines(
                 &scratch.inline_pairs,
                 &mut scratch.styled_segments,
                 display_text_owned,
+                &mut scratch.substitutions,
             ),
         });
     }
