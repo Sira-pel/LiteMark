@@ -265,6 +265,41 @@ struct ActiveTable {
     in_cell: bool,
 }
 
+#[derive(Default)]
+struct StyleState {
+    bold: u16,
+    italic: u16,
+    underline: u16,
+    strikethrough: u16,
+    highlight: u16,
+    link_stack: Vec<Option<LinkTarget>>,
+}
+
+impl StyleState {
+    fn link(&self) -> Option<LinkTarget> {
+        self.link_stack.last().cloned().flatten()
+    }
+
+    fn current(&self) -> InlineStyle {
+        InlineStyle {
+            bold: self.bold > 0,
+            italic: self.italic > 0,
+            underline: self.underline > 0,
+            strikethrough: self.strikethrough > 0,
+            highlight: self.highlight > 0,
+            code: false,
+            link: self.link(),
+        }
+    }
+
+    /// Clear HTML-toggled inline styles (`<u>`, `<mark>`) at block boundaries
+    /// so an unclosed tag never leaks across the rest of the document.
+    fn reset_html(&mut self) {
+        self.underline = 0;
+        self.highlight = 0;
+    }
+}
+
 fn build_markdown_model(
     markdown: &str,
     base_dir: Option<&Path>,
@@ -283,7 +318,7 @@ fn build_markdown_model(
     let mut footnotes: Vec<FootnoteEntry> = Vec::new();
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
 
-    let mut style = InlineStyle::default();
+    let mut style = StyleState::default();
     let mut inline_buf: Vec<InlineSpan> = Vec::new();
     let mut in_paragraph = false;
     let mut active_heading: Option<u8> = None;
@@ -374,15 +409,15 @@ fn build_markdown_model(
                             if in_paragraph
                                 && !para_has_non_image_content
                                 && inline_buf.is_empty()
-                                && style.link.is_none()
+                                && style.link().is_none()
                             {
-                                standalone_images_in_para.push((built, style.clone()));
+                                standalone_images_in_para.push((built, style.current()));
                             } else {
                                 demote_standalone_images(
                                     &mut standalone_images_in_para,
                                     &mut inline_buf,
                                 );
-                                push_inline_image(&mut inline_buf, built, &style);
+                                push_inline_image(&mut inline_buf, built, &style.current());
                                 para_has_non_image_content = true;
                             }
                         }
@@ -425,12 +460,14 @@ fn build_markdown_model(
         match event {
             Event::Start(Tag::Paragraph) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 in_paragraph = true;
                 para_has_non_image_content = false;
                 standalone_images_in_para.clear();
             }
             Event::End(TagEnd::Paragraph) => {
                 in_paragraph = false;
+                style.reset_html();
                 if !para_has_non_image_content && !standalone_images_in_para.is_empty() {
                     for (img, _) in standalone_images_in_para.drain(..) {
                         if let Some(top) = containers.last_mut() {
@@ -451,9 +488,11 @@ fn build_markdown_model(
 
             Event::Start(Tag::Heading { level, .. }) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 active_heading = Some(level as u8);
             }
             Event::End(TagEnd::Heading(_)) => {
+                style.reset_html();
                 if let Some(level) = active_heading.take() {
                     let spans = std::mem::take(&mut inline_buf);
                     let plain_text: String = spans.iter().map(|s| s.text.as_str()).collect();
@@ -472,6 +511,7 @@ fn build_markdown_model(
 
             Event::Start(Tag::CodeBlock(kind)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 let lang = match kind {
                     CodeBlockKind::Fenced(info) => {
                         let first = info.split_whitespace().next().unwrap_or("").trim();
@@ -484,10 +524,12 @@ fn build_markdown_model(
 
             Event::Start(Tag::BlockQuote(_)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 containers.push(Container::BlockQuote(Vec::new()));
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 if let Some(Container::BlockQuote(blocks)) = containers.pop() {
                     if let Some(top) = containers.last_mut() {
                         top.push_block(PdfBlock::BlockQuote(blocks));
@@ -497,6 +539,7 @@ fn build_markdown_model(
 
             Event::Start(Tag::List(start)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 containers.push(Container::List {
                     ordered_start: start,
                     items: Vec::new(),
@@ -504,6 +547,7 @@ fn build_markdown_model(
             }
             Event::End(TagEnd::List(_)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 if let Some(Container::List {
                     ordered_start,
                     items,
@@ -520,6 +564,7 @@ fn build_markdown_model(
 
             Event::Start(Tag::Item) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 containers.push(Container::ListItem {
                     task: None,
                     blocks: Vec::new(),
@@ -527,6 +572,7 @@ fn build_markdown_model(
             }
             Event::End(TagEnd::Item) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 if let Some(Container::ListItem { task, blocks }) = containers.pop() {
                     if let Some(Container::List { items, .. }) = containers.last_mut() {
                         items.push(ListItem { task, blocks });
@@ -578,18 +624,21 @@ fn build_markdown_model(
             }
             Event::Start(Tag::TableCell) => {
                 inline_buf.clear();
+                style.reset_html();
                 if let Some(t) = active_table.as_mut() {
                     t.in_cell = true;
                 }
             }
             Event::End(TagEnd::TableCell) => {
                 let cell = std::mem::take(&mut inline_buf);
+                style.reset_html();
                 if let Some(t) = active_table.as_mut() {
                     t.current_row.push(cell);
                     t.in_cell = false;
                 }
             }
             Event::End(TagEnd::Table) => {
+                style.reset_html();
                 if let Some(t) = active_table.take() {
                     if let Some(top) = containers.last_mut() {
                         top.push_block(PdfBlock::Table {
@@ -603,6 +652,7 @@ fn build_markdown_model(
 
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 containers.push(Container::Footnote {
                     label: label.into_string(),
                     blocks: Vec::new(),
@@ -610,13 +660,17 @@ fn build_markdown_model(
             }
             Event::End(TagEnd::FootnoteDefinition) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 if let Some(Container::Footnote { label, blocks }) = containers.pop() {
                     footnotes.push(FootnoteEntry { label, blocks });
                 }
             }
 
             Event::FootnoteReference(label) => {
-                let mut ref_style = style.clone();
+                if !standalone_images_in_para.is_empty() {
+                    demote_standalone_images(&mut standalone_images_in_para, &mut inline_buf);
+                }
+                let mut ref_style = style.current();
                 ref_style.bold = true;
                 push_inline(&mut inline_buf, &format!("[{label}]"), &ref_style);
                 para_has_non_image_content = true;
@@ -632,35 +686,47 @@ fn build_markdown_model(
 
             Event::Rule => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
+                style.reset_html();
                 if let Some(top) = containers.last_mut() {
                     top.push_block(PdfBlock::HorizontalRule);
                 }
             }
 
-            // Inline style tags
-            Event::Start(Tag::Strong) => style.bold = true,
-            Event::End(TagEnd::Strong) => style.bold = false,
-            Event::Start(Tag::Emphasis) => style.italic = true,
-            Event::End(TagEnd::Emphasis) => style.italic = false,
-            Event::Start(Tag::Strikethrough) => style.strikethrough = true,
-            Event::End(TagEnd::Strikethrough) => style.strikethrough = false,
+            // Inline style tags (tracked as nesting counts so e.g. `*a _b_ c*`
+            // keeps the outer style active after the inner closing delimiter).
+            Event::Start(Tag::Strong) => style.bold = style.bold.saturating_add(1),
+            Event::End(TagEnd::Strong) => style.bold = style.bold.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => style.italic = style.italic.saturating_add(1),
+            Event::End(TagEnd::Emphasis) => style.italic = style.italic.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => {
+                style.strikethrough = style.strikethrough.saturating_add(1);
+            }
+            Event::End(TagEnd::Strikethrough) => {
+                style.strikethrough = style.strikethrough.saturating_sub(1);
+            }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                style.link = classify_link(&dest_url);
+                style.link_stack.push(classify_link(&dest_url));
             }
             Event::End(TagEnd::Link) => {
-                style.link = None;
+                style.link_stack.pop();
             }
 
             // Inline HTML emitted by LiteMark (`<u>`, `<mark>`, `<br>`).
             Event::Html(tag) | Event::InlineHtml(tag) => {
                 let trimmed = tag.trim().to_ascii_lowercase();
                 match trimmed.as_str() {
-                    "<mark>" => style.highlight = true,
-                    "</mark>" => style.highlight = false,
-                    "<u>" => style.underline = true,
-                    "</u>" => style.underline = false,
+                    "<mark>" => style.highlight = style.highlight.saturating_add(1),
+                    "</mark>" => style.highlight = style.highlight.saturating_sub(1),
+                    "<u>" => style.underline = style.underline.saturating_add(1),
+                    "</u>" => style.underline = style.underline.saturating_sub(1),
                     "<br>" | "<br/>" | "<br />" => {
-                        push_inline(&mut inline_buf, "\n", &style);
+                        if !standalone_images_in_para.is_empty() {
+                            demote_standalone_images(
+                                &mut standalone_images_in_para,
+                                &mut inline_buf,
+                            );
+                        }
+                        push_inline(&mut inline_buf, "\n", &style.current());
                         para_has_non_image_content = true;
                     }
                     _ => {}
@@ -677,14 +743,14 @@ fn build_markdown_model(
                     if !text.trim().is_empty() {
                         para_has_non_image_content = true;
                     }
-                    push_inline(&mut inline_buf, &text, &style);
+                    push_inline(&mut inline_buf, &text, &style.current());
                 }
             }
             Event::Code(code) => {
                 if !standalone_images_in_para.is_empty() {
                     demote_standalone_images(&mut standalone_images_in_para, &mut inline_buf);
                 }
-                let mut code_style = style.clone();
+                let mut code_style = style.current();
                 code_style.code = true;
                 push_inline(&mut inline_buf, &code, &code_style);
                 para_has_non_image_content = true;
@@ -693,13 +759,13 @@ fn build_markdown_model(
                 if !standalone_images_in_para.is_empty() {
                     demote_standalone_images(&mut standalone_images_in_para, &mut inline_buf);
                 }
-                push_inline(&mut inline_buf, " ", &style);
+                push_inline(&mut inline_buf, " ", &style.current());
             }
             Event::HardBreak => {
                 if !standalone_images_in_para.is_empty() {
                     demote_standalone_images(&mut standalone_images_in_para, &mut inline_buf);
                 }
-                push_inline(&mut inline_buf, "\n", &style);
+                push_inline(&mut inline_buf, "\n", &style.current());
                 para_has_non_image_content = true;
             }
             _ => {}
@@ -915,5 +981,74 @@ mod tests {
     fn a_lone_image_is_still_a_block() {
         let doc = build_markdown_model("![a](x.png)", None, None);
         assert!(matches!(doc.blocks.as_slice(), [PdfBlock::Image(_)]));
+    }
+
+    #[test]
+    fn image_before_br_or_footnote_stays_in_source_order() {
+        assert_eq!(
+            paragraph_text("![a](x.png)<br>caption"),
+            "[Image: a]\ncaption"
+        );
+        let doc = build_markdown_model("![a](x.png)[^1]\n\n[^1]: note", None, None);
+        let PdfBlock::Paragraph(spans) = &doc.blocks[0] else {
+            panic!("expected leading paragraph");
+        };
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "[Image: a][1]");
+    }
+
+    #[test]
+    fn nested_inline_styles_keep_outer_style_after_inner_closes() {
+        let doc = build_markdown_model("*outer _inner_ tail*", None, None);
+        let [PdfBlock::Paragraph(spans)] = doc.blocks.as_slice() else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            spans.iter().all(|s| s.style.italic),
+            "all spans should remain italic: {spans:?}"
+        );
+
+        let doc = build_markdown_model("**outer __inner__ tail**", None, None);
+        let [PdfBlock::Paragraph(spans)] = doc.blocks.as_slice() else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            spans.iter().all(|s| s.style.bold),
+            "all spans should remain bold: {spans:?}"
+        );
+
+        let doc = build_markdown_model("<u>a <u>b</u> c</u>", None, None);
+        let [PdfBlock::Paragraph(spans)] = doc.blocks.as_slice() else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            spans.iter().all(|s| s.style.underline),
+            "all spans should remain underlined: {spans:?}"
+        );
+    }
+
+    #[test]
+    fn unclosed_html_inline_tags_do_not_leak_to_next_block() {
+        let doc = build_markdown_model("<u>unclosed\n\nSecond paragraph", None, None);
+        let [PdfBlock::Paragraph(first), PdfBlock::Paragraph(second)] = doc.blocks.as_slice()
+        else {
+            panic!("expected two paragraphs");
+        };
+        assert!(first.iter().all(|s| s.style.underline));
+        assert!(
+            second.iter().all(|s| !s.style.underline),
+            "underline leaked into next paragraph: {second:?}"
+        );
+
+        let doc = build_markdown_model("<mark>unclosed\n\n# Next Heading", None, None);
+        let [PdfBlock::Paragraph(first), PdfBlock::Heading { spans, .. }] = doc.blocks.as_slice()
+        else {
+            panic!("expected paragraph and heading");
+        };
+        assert!(first.iter().all(|s| s.style.highlight));
+        assert!(
+            spans.iter().all(|s| !s.style.highlight),
+            "highlight leaked into next heading: {spans:?}"
+        );
     }
 }
