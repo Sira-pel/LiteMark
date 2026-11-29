@@ -26,6 +26,63 @@ impl RefIndex {
     pub(crate) fn defs_equal(&self, other: &Self) -> bool {
         self.links == other.links && self.footnotes == other.footnotes
     }
+
+    /// When `new` defines exactly the same labels and footnotes and only some
+    /// destinations changed, the `(old, new)` URL pairs that changed. Which
+    /// references resolve depends only on the labels, so such an edit can be
+    /// applied by swapping URLs instead of re-parsing every line.
+    ///
+    /// On success, `new` keeps this index's `Arc` for every unchanged URL, so
+    /// resolved lines (which share those `Arc`s) stay pointer-equal to it.
+    pub(crate) fn url_only_changes(&self, new: &mut Self) -> Option<Vec<(Arc<str>, Arc<str>)>> {
+        if self.links.len() != new.links.len()
+            || self.footnotes != new.footnotes
+            || !self.links.keys().all(|label| new.links.contains_key(label))
+        {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for (label, old_url) in &self.links {
+            let new_url = new.links.get_mut(label).expect("checked above");
+            if old_url == new_url {
+                *new_url = Arc::clone(old_url);
+            } else {
+                changes.push((Arc::clone(old_url), Arc::clone(new_url)));
+            }
+        }
+        Some(changes)
+    }
+}
+
+/// Point every resolved reference link that uses one of the `old` URLs of
+/// `changes` at its `new` URL. Reference links share the index's `Arc`, so a
+/// pointer match never touches an inline link that merely has the same text.
+pub(crate) fn patch_ref_urls(lines: &mut [ParsedLine], changes: &[(Arc<str>, Arc<str>)]) {
+    if changes.is_empty() {
+        return;
+    }
+    let replacement = |url: &Arc<str>| {
+        changes
+            .iter()
+            .find(|(old, _)| Arc::ptr_eq(old, url))
+            .map(|(_, new)| Arc::clone(new))
+    };
+    for line in lines {
+        let Some(inline) = line.inline.as_deref_mut() else {
+            continue;
+        };
+        let Some(hits) = &inline.link_hits else {
+            continue;
+        };
+        if !hits.iter().any(|(_, url)| replacement(url).is_some()) {
+            continue;
+        }
+        let patched: LineLinkHits = hits
+            .iter()
+            .map(|(range, url)| (*range, replacement(url).unwrap_or_else(|| Arc::clone(url))))
+            .collect();
+        inline.link_hits = Some(patched);
+    }
 }
 
 /// CommonMark §4.7 link reference label normalization: trim surrounding
@@ -1327,6 +1384,48 @@ mod tests {
         let par = parse_document_with_parallel(&md, true);
         let seq = parse_document_with_parallel(&md, false);
         assert_eq!(par, seq);
+    }
+
+    /// Entities whose decoded text has exactly as many UTF-8 bytes as the raw
+    /// entity (`&caps;` -> "∩︀" is 6 bytes both ways) must still map as one
+    /// atomic unit, never into the middle of a character.
+    #[test]
+    fn same_length_entities_map_atomically() {
+        for (entity, decoded) in [
+            ("&caps;", "\u{2229}\u{FE00}"),
+            ("&nvle;", "\u{2264}\u{20D2}"),
+            ("&nang;", "\u{2220}\u{20D2}"),
+            ("&mdash;", "\u{2014}"),
+        ] {
+            let md = format!("a {entity} b");
+            let doc = parse_document(&md);
+            let line = &doc.lines[0];
+            let display = line.display_text(&md).to_string();
+            assert_eq!(display, format!("a {decoded} b"), "{entity}");
+            let (start, end) = (2, 2 + entity.len());
+            let (d_start, d_end) = (2, 2 + decoded.len());
+            let map = line.to_offset_map();
+            for src in 0..=md.len() {
+                for d in [line.source_to_display(src), map.source_to_display(src)] {
+                    assert!(display.is_char_boundary(d), "{entity}: src {src} -> {d}");
+                    assert!(d <= d_start || d >= d_end, "{entity}: src {src} -> {d}");
+                }
+            }
+            for d in 0..=display.len() {
+                for src in [line.display_to_source(d), map.display_to_source(d)] {
+                    assert!(md.is_char_boundary(src), "{entity}: disp {d} -> {src}");
+                    assert!(src <= start || src >= end, "{entity}: disp {d} -> {src}");
+                }
+                let row = map.slice_display(0..d);
+                assert!(
+                    row.line_end <= start || row.line_end >= end,
+                    "{entity}: slice to {d}"
+                );
+            }
+            assert_eq!(line.source_to_display(start + 1), d_start, "{entity}");
+            assert_eq!(line.source_to_display(end), d_end, "{entity}");
+            assert_eq!(line.display_to_source(d_end), end, "{entity}");
+        }
     }
 
     #[test]

@@ -642,8 +642,12 @@ pub struct LineSubstitution {
 /// Maps between a visible WYSIWYG display string and original source byte offsets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowOffsetMap {
-    /// Visible slices from the source buffer: `(display_range, source_range)`
-    pub segments: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    /// Visible slices from the source buffer: `(display_range, source_range, atomic)`.
+    /// An atomic slice (an HTML entity substitution or a tab shown as spaces)
+    /// is one indivisible unit: offsets map only to its edges, never inside.
+    /// It is an explicit flag because a substitution can have exactly as many
+    /// bytes as its source (`&caps;` is 6 bytes, and so is its decoded text).
+    pub segments: Vec<(std::ops::Range<usize>, std::ops::Range<usize>, bool)>,
     pub line_start: usize,
     pub line_end: usize,
     pub visible_start: usize,
@@ -653,7 +657,7 @@ impl RowOffsetMap {
     pub fn identity(start: usize, end: usize) -> Self {
         let len = end.saturating_sub(start);
         Self {
-            segments: vec![(0..len, start..end)],
+            segments: vec![(0..len, start..end, false)],
             line_start: start,
             line_end: end,
             visible_start: start,
@@ -691,10 +695,10 @@ impl RowOffsetMap {
     ) -> Self {
         let mut segments = Vec::with_capacity(hidden.len() + subs.len() * 2 + 1);
         let mut disp = 0usize;
-        let mut push = |src: std::ops::Range<usize>, disp_len: usize| {
+        let mut push = |src: std::ops::Range<usize>, disp_len: usize, atomic: bool| {
             let start = disp;
             disp += disp_len;
-            segments.push((start..disp, src));
+            segments.push((start..disp, src, atomic));
         };
         let mut cursor = line_start;
         let mut hi = 0usize;
@@ -723,9 +727,9 @@ impl RowOffsetMap {
                     continue;
                 }
                 if ss > cursor {
-                    push(cursor..ss, ss - cursor);
+                    push(cursor..ss, ss - cursor, false);
                 }
-                push(ss..se, rlen);
+                push(ss..se, rlen, true);
                 cursor = cursor.max(se);
             } else {
                 let (hs, he) = next_h.unwrap();
@@ -734,18 +738,18 @@ impl RowOffsetMap {
                     continue;
                 }
                 if hs > cursor {
-                    push(cursor..hs, hs - cursor);
+                    push(cursor..hs, hs - cursor, false);
                 }
                 cursor = cursor.max(he);
             }
         }
         if cursor < line_end {
-            push(cursor..line_end, line_end - cursor);
+            push(cursor..line_end, line_end - cursor, false);
         }
         let visible_start = visible_start.clamp(line_start, line_end);
         if segments.is_empty() {
             let anchor = visible_start;
-            segments.push((0..0, anchor..anchor));
+            segments.push((0..0, anchor..anchor, false));
         }
         Self {
             segments,
@@ -813,12 +817,12 @@ impl RowOffsetMap {
                 let slice = &line_text[(src.start - line_start)..(src.end - line_start)];
                 let disp_start = display.len();
                 display.push_str(slice);
-                segments.push((disp_start..display.len(), src));
+                segments.push((disp_start..display.len(), src, false));
             });
 
             if segments.is_empty() {
                 let anchor = visible_start.clamp(line_start, line_end);
-                segments.push((0..0, anchor..anchor));
+                segments.push((0..0, anchor..anchor, false));
             }
 
             return (
@@ -864,11 +868,11 @@ impl RowOffsetMap {
                     let slice = &line_text[(cursor - line_start)..(ss - line_start)];
                     let disp_start = display.len();
                     display.push_str(slice);
-                    segments.push((disp_start..display.len(), cursor..ss));
+                    segments.push((disp_start..display.len(), cursor..ss, false));
                 }
                 let disp_start = display.len();
                 display.push_str(repl);
-                segments.push((disp_start..display.len(), ss..se));
+                segments.push((disp_start..display.len(), ss..se, true));
                 cursor = cursor.max(se);
             } else {
                 let (hs, he) = next_h.unwrap();
@@ -880,7 +884,7 @@ impl RowOffsetMap {
                     let slice = &line_text[(cursor - line_start)..(hs - line_start)];
                     let disp_start = display.len();
                     display.push_str(slice);
-                    segments.push((disp_start..display.len(), cursor..hs));
+                    segments.push((disp_start..display.len(), cursor..hs, false));
                 }
                 cursor = cursor.max(he);
             }
@@ -889,11 +893,11 @@ impl RowOffsetMap {
             let slice = &line_text[(cursor - line_start)..(line_end - line_start)];
             let disp_start = display.len();
             display.push_str(slice);
-            segments.push((disp_start..display.len(), cursor..line_end));
+            segments.push((disp_start..display.len(), cursor..line_end, false));
         }
         if segments.is_empty() {
             let anchor = visible_start.clamp(line_start, line_end);
-            segments.push((0..0, anchor..anchor));
+            segments.push((0..0, anchor..anchor, false));
         }
         (
             display,
@@ -925,12 +929,20 @@ impl RowOffsetMap {
                 continue;
             }
             if i > run_src {
-                segments.push((run_disp..display.len(), row_start + run_src..row_start + i));
+                segments.push((
+                    run_disp..display.len(),
+                    row_start + run_src..row_start + i,
+                    false,
+                ));
             }
             let width = tab_width - col % tab_width;
             let disp_start = display.len();
             display.extend(std::iter::repeat_n(' ', width));
-            segments.push((disp_start..display.len(), row_start + i..row_start + i + 1));
+            segments.push((
+                disp_start..display.len(),
+                row_start + i..row_start + i + 1,
+                true,
+            ));
             col += width;
             run_src = i + 1;
             run_disp = display.len();
@@ -939,6 +951,7 @@ impl RowOffsetMap {
             segments.push((
                 run_disp..display.len(),
                 row_start + run_src..row_start + text.len(),
+                false,
             ));
         }
         let end = row_start + text.len();
@@ -958,12 +971,12 @@ impl RowOffsetMap {
         if self.segments.is_empty() {
             return 0;
         }
-        for (disp, s) in &self.segments {
+        for (disp, s, atomic) in &self.segments {
             if src < s.start {
                 return disp.start;
             }
             if src >= s.start && src <= s.end {
-                if disp.len() != s.len() {
+                if *atomic {
                     // An expanded span (a tab shown as spaces): the caret sits at
                     // one edge of it, never inside.
                     return if src == s.end { disp.end } else { disp.start };
@@ -971,7 +984,7 @@ impl RowOffsetMap {
                 return disp.start + (src - s.start).min(disp.len());
             }
         }
-        self.segments.last().map(|(d, _)| d.end).unwrap_or(0)
+        self.segments.last().map(|(d, _, _)| d.end).unwrap_or(0)
     }
 
     /// Map a byte offset in `ShapedLine` back to source Markdown.
@@ -979,9 +992,9 @@ impl RowOffsetMap {
         if self.segments.is_empty() {
             return self.visible_start;
         }
-        for (d, s) in &self.segments {
+        for (d, s, atomic) in &self.segments {
             if disp < d.end {
-                if d.len() != s.len() {
+                if *atomic {
                     // Inside an expanded span, snap to the nearer edge.
                     let into = disp.saturating_sub(d.start);
                     return if into * 2 >= d.len() { s.end } else { s.start };
@@ -992,12 +1005,17 @@ impl RowOffsetMap {
         }
         self.segments
             .last()
-            .map(|(_, s)| s.end)
+            .map(|(_, s, _)| s.end)
             .unwrap_or(self.line_end)
     }
 
-    fn slice_source(pos: usize, d: &std::ops::Range<usize>, s: &std::ops::Range<usize>) -> usize {
-        if d.len() != s.len() {
+    fn slice_source(
+        pos: usize,
+        d: &std::ops::Range<usize>,
+        s: &std::ops::Range<usize>,
+        atomic: bool,
+    ) -> usize {
+        if atomic {
             if pos <= d.start {
                 s.start
             } else if pos >= d.end || (pos - d.start) * 2 >= d.len() {
@@ -1017,7 +1035,7 @@ impl RowOffsetMap {
     pub fn slice_bounds(&self, disp_range: std::ops::Range<usize>) -> (usize, usize) {
         let mut first = None;
         let mut last = None;
-        for (d, s) in &self.segments {
+        for (d, s, atomic) in &self.segments {
             if d.end <= disp_range.start || d.start >= disp_range.end {
                 continue;
             }
@@ -1026,8 +1044,8 @@ impl RowOffsetMap {
             if overlap_end > overlap_start
                 || (d.start == d.end && d.start >= disp_range.start && d.start <= disp_range.end)
             {
-                first.get_or_insert_with(|| Self::slice_source(overlap_start, d, s));
-                last = Some(Self::slice_source(overlap_end, d, s));
+                first.get_or_insert_with(|| Self::slice_source(overlap_start, d, s, *atomic));
+                last = Some(Self::slice_source(overlap_end, d, s, *atomic));
             }
         }
         (
@@ -1038,7 +1056,7 @@ impl RowOffsetMap {
 
     pub fn slice_display(&self, disp_range: std::ops::Range<usize>) -> Self {
         let mut sub_segments = Vec::new();
-        for (d, s) in &self.segments {
+        for (d, s, atomic) in &self.segments {
             if d.end <= disp_range.start || d.start >= disp_range.end {
                 continue;
             }
@@ -1047,23 +1065,23 @@ impl RowOffsetMap {
             if overlap_end > overlap_start
                 || (d.start == d.end && d.start >= disp_range.start && d.start <= disp_range.end)
             {
-                let src_start = Self::slice_source(overlap_start, d, s);
-                let src_end = Self::slice_source(overlap_end, d, s);
+                let src_start = Self::slice_source(overlap_start, d, s, *atomic);
+                let src_end = Self::slice_source(overlap_end, d, s, *atomic);
                 let new_d_start = overlap_start - disp_range.start;
                 let new_d_end = overlap_end - disp_range.start;
-                sub_segments.push((new_d_start..new_d_end, src_start..src_end));
+                sub_segments.push((new_d_start..new_d_end, src_start..src_end, *atomic));
             }
         }
         let line_start = sub_segments
             .first()
-            .map(|(_, s)| s.start)
+            .map(|(_, s, _)| s.start)
             .unwrap_or_else(|| self.display_to_source(disp_range.start));
         let line_end = sub_segments
             .last()
-            .map(|(_, s)| s.end)
+            .map(|(_, s, _)| s.end)
             .unwrap_or_else(|| self.display_to_source(disp_range.end));
         if sub_segments.is_empty() {
-            sub_segments.push((0..0, line_start..line_start));
+            sub_segments.push((0..0, line_start..line_start, false));
         }
         Self {
             segments: sub_segments,
@@ -1402,7 +1420,7 @@ impl ParsedLine {
     #[inline]
     fn visit_visible_segments(
         &self,
-        mut f: impl FnMut(std::ops::Range<usize>, std::ops::Range<usize>) -> bool,
+        mut f: impl FnMut(std::ops::Range<usize>, std::ops::Range<usize>, bool) -> bool,
     ) {
         let line_start = self.source.start;
         let line_end = self.source.end;
@@ -1440,14 +1458,14 @@ impl ParsedLine {
                 if ss > cursor {
                     let start = disp;
                     disp += ss - cursor;
-                    if !f(start..disp, cursor..ss) {
+                    if !f(start..disp, cursor..ss, false) {
                         return;
                     }
                 }
                 let start = disp;
                 disp += rlen;
                 emitted = true;
-                if !f(start..disp, ss..se) {
+                if !f(start..disp, ss..se, true) {
                     return;
                 }
                 cursor = cursor.max(se);
@@ -1461,7 +1479,7 @@ impl ParsedLine {
                     let start = disp;
                     disp += hs - cursor;
                     emitted = true;
-                    if !f(start..disp, cursor..hs) {
+                    if !f(start..disp, cursor..hs, false) {
                         return;
                     }
                 }
@@ -1472,11 +1490,11 @@ impl ParsedLine {
             let start = disp;
             disp += line_end - cursor;
             emitted = true;
-            let _ = f(start..disp, cursor..line_end);
+            let _ = f(start..disp, cursor..line_end, false);
         }
         if !emitted {
             let anchor = self.prefix_end().clamp(line_start, line_end);
-            let _ = f(0..0, anchor..anchor);
+            let _ = f(0..0, anchor..anchor, false);
         }
     }
 
@@ -1489,13 +1507,13 @@ impl ParsedLine {
                 .min(self.source.end.saturating_sub(vis));
         }
         let mut result = 0usize;
-        self.visit_visible_segments(|d, s| {
+        self.visit_visible_segments(|d, s, atomic| {
             if source_offset < s.start {
                 result = d.start;
                 return false;
             }
             if source_offset <= s.end {
-                result = if d.len() != s.len() {
+                result = if atomic {
                     if source_offset == s.end {
                         d.end
                     } else {
@@ -1519,9 +1537,9 @@ impl ParsedLine {
             return (vis + display_offset).min(self.source.end);
         }
         let mut result = self.prefix_end().clamp(self.source.start, self.source.end);
-        self.visit_visible_segments(|d, s| {
+        self.visit_visible_segments(|d, s, atomic| {
             if display_offset < d.end {
-                result = if d.len() != s.len() {
+                result = if atomic {
                     let into = display_offset.saturating_sub(d.start);
                     if into * 2 >= d.len() {
                         s.end
@@ -1550,7 +1568,7 @@ impl ParsedLine {
         }
         let mut first = None;
         let mut last = None;
-        self.visit_visible_segments(|d, s| {
+        self.visit_visible_segments(|d, s, atomic| {
             if d.end <= disp_range.start || d.start >= disp_range.end {
                 return true;
             }
@@ -1559,8 +1577,10 @@ impl ParsedLine {
             if overlap_end > overlap_start
                 || (d.start == d.end && d.start >= disp_range.start && d.start <= disp_range.end)
             {
-                first.get_or_insert_with(|| RowOffsetMap::slice_source(overlap_start, &d, &s));
-                last = Some(RowOffsetMap::slice_source(overlap_end, &d, &s));
+                first.get_or_insert_with(|| {
+                    RowOffsetMap::slice_source(overlap_start, &d, &s, atomic)
+                });
+                last = Some(RowOffsetMap::slice_source(overlap_end, &d, &s, atomic));
             }
             true
         });
@@ -1588,7 +1608,7 @@ impl ParsedLine {
         let vis = self.prefix_end().min(self.source.end);
         let len = self.source.end.saturating_sub(vis);
         Arc::new(RowOffsetMap {
-            segments: vec![(0..len, vis..self.source.end)],
+            segments: vec![(0..len, vis..self.source.end, false)],
             line_start: self.source.start,
             line_end: self.source.end,
             visible_start: vis,
@@ -3842,8 +3862,7 @@ impl ParsedDocument {
             );
             let Some((i, k, _, _)) = &resync else { break };
             let (i, k) = (*i, *k);
-            let mid_para =
-                k > 0 && could_be_para_continuation(&old_lines[k - 1], &old_lines[k]);
+            let mid_para = k > 0 && could_be_para_continuation(&old_lines[k - 1], &old_lines[k]);
             if !allow_mid_para || !mid_para {
                 break;
             }
@@ -3969,32 +3988,49 @@ impl ParsedDocument {
             .any(|l| is_ref_def_candidate(&text[l.source.clone()]));
         if old_touched_def || new_touched_def {
             let new_ref_index = build_ref_index(&self.lines, text);
-            if !new_ref_index.defs_equal(&ref_index) {
-                let total = self.lines.len();
-                resolve_ref_lines(
-                    &mut self.lines,
-                    text,
-                    0..total,
-                    &new_ref_index,
-                    &mut scratch,
-                );
-                resolve_multiline_inline_paragraphs(
-                    &mut self.lines,
-                    text,
-                    0..total,
-                    &new_ref_index,
-                    &mut scratch,
-                );
-            } else {
+            if new_ref_index.defs_equal(&ref_index) {
+                // Same definitions: keep the old index's `Arc`s, which resolved
+                // lines share, and only take the moved definition lines.
+                ref_index.def_lines = new_ref_index.def_lines;
                 resolve_multiline_inline_paragraphs(
                     &mut self.lines,
                     text,
                     restart..restart + inserted,
-                    &new_ref_index,
+                    &ref_index,
                     &mut scratch,
                 );
+            } else {
+                let mut new_ref_index = new_ref_index;
+                if let Some(changes) = ref_index.url_only_changes(&mut new_ref_index) {
+                    // Only destinations changed (typing in a definition's URL):
+                    // swap the URLs instead of re-resolving every line.
+                    patch_ref_urls(&mut self.lines, &changes);
+                    resolve_multiline_inline_paragraphs(
+                        &mut self.lines,
+                        text,
+                        restart..restart + inserted,
+                        &new_ref_index,
+                        &mut scratch,
+                    );
+                } else {
+                    let total = self.lines.len();
+                    resolve_ref_lines(
+                        &mut self.lines,
+                        text,
+                        0..total,
+                        &new_ref_index,
+                        &mut scratch,
+                    );
+                    resolve_multiline_inline_paragraphs(
+                        &mut self.lines,
+                        text,
+                        0..total,
+                        &new_ref_index,
+                        &mut scratch,
+                    );
+                }
+                ref_index = new_ref_index;
             }
-            ref_index = new_ref_index;
         } else {
             if line_delta != 0 && !ref_index.def_lines.is_empty() {
                 let p = ref_index

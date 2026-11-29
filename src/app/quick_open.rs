@@ -176,14 +176,6 @@ impl LiteMarkApp {
         if let Some(open) = self.quick_open.as_mut() {
             open.searching = true;
         }
-        let files: Vec<PathBuf> = self
-            .workspace
-            .files
-            .iter()
-            .filter(|file| file.file_type != FileType::Pdf)
-            .map(|file| file.path.clone())
-            .collect();
-        let root = self.workspace.folder_path.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(CONTENT_SEARCH_DEBOUNCE_MS))
@@ -191,6 +183,20 @@ impl LiteMarkApp {
             if epoch.load(Ordering::SeqCst) != ticket {
                 return;
             }
+            // Snapshot the file list only for the query that survived the
+            // debounce, not on every keystroke.
+            let Ok((files, root)) = this.update(cx, |this, _| {
+                let files: Vec<PathBuf> = this
+                    .workspace
+                    .files
+                    .iter()
+                    .filter(|file| file.file_type != FileType::Pdf)
+                    .map(|file| file.path.clone())
+                    .collect();
+                (files, this.workspace.folder_path.clone())
+            }) else {
+                return;
+            };
             let search_query = query.clone();
             let stale = epoch.clone();
             let hits = cx

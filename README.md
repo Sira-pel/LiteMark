@@ -38,6 +38,7 @@ Windows and macOS builds are produced by CI and have had little hands-on testing
 
 - **Two views of one document:** raw Markdown or WYSIWYG, with optional line numbers in raw view.
 - **Rich formatting:** headings, bold, italic, underline, strikethrough, highlight, links, lists, task lists, quotes, inline code, code blocks and tables.
+  In WYSIWYG view, bold, italic and other inline styles can continue onto the next line, except in a run of more than 64 lines with no blank line between them. There, each line is styled on its own, so typing stays fast in long logs and lists. Exports are not affected.
 - **Notes sidebar:** create, rename, move and trash notes and folders. Notes live in `~/Documents/Notes` by default.
 - **Find and replace** with match case.
 - **Files:** open `.md`, `.txt` and `.pdf` (as extracted text). Export to PDF, HTML, Markdown or plain text.

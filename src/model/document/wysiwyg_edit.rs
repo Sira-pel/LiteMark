@@ -1503,6 +1503,51 @@ mod tests {
         assert_eq!(tab.content, "see plain docs now");
     }
 
+    /// `&caps;`, `&nvle;` and `&nang;` decode to text with the same byte length
+    /// as the entity, which once made the caret land inside a character.
+    #[test]
+    fn same_length_entities_navigate_select_and_delete_atomically() {
+        for (entity, decoded) in [
+            ("&caps;", "\u{2229}\u{FE00}"),
+            ("&nvle;", "\u{2264}\u{20D2}"),
+            ("&nang;", "\u{2220}\u{20D2}"),
+        ] {
+            let md = format!("a {entity} b");
+            let end = 2 + entity.len();
+            let mut tab = wysiwyg_tab(&md);
+            assert_eq!(display(&mut tab), format!("a {decoded} b"));
+
+            tab.place(2, false);
+            tab.move_right_in_mode(false, ViewMode::Wysiwyg);
+            assert_eq!(tab.cursor_offset(), end, "{entity}");
+            tab.move_left_in_mode(false, ViewMode::Wysiwyg);
+            assert_eq!(tab.cursor_offset(), 2, "{entity}");
+
+            tab.move_right_in_mode(true, ViewMode::Wysiwyg);
+            assert_eq!(tab.selection_range(), 2..end, "{entity}");
+            assert_eq!(tab.selected_visible_text(), decoded, "{entity}");
+            assert_eq!(tab.selected_markdown_for_clipboard(), entity, "{entity}");
+
+            for inside in 3..end {
+                tab.place(inside, false);
+                let at = tab.cursor_offset();
+                assert!(at == 2 || at == end, "{entity}: placed at {inside} -> {at}");
+                // Selecting from any caret position must slice on char boundaries.
+                tab.move_right_in_mode(true, ViewMode::Wysiwyg);
+                let _ = tab.selected_visible_text();
+            }
+
+            tab.place(end, false);
+            tab.smart_backspace_in_mode(ViewMode::Wysiwyg);
+            assert_eq!(tab.content, "a  b", "{entity}");
+
+            let mut tab = wysiwyg_tab(&md);
+            tab.place(2, false);
+            tab.delete_forward_in_mode(ViewMode::Wysiwyg);
+            assert_eq!(tab.content, "a  b", "{entity}");
+        }
+    }
+
     #[test]
     fn flanking_space_split_formatted_link_crlf_and_code_in_link_edge_cases() {
         // 1. Deleting/copying half of a bold span peels flanking spaces cleanly (no `**hello **`).
