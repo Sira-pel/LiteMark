@@ -677,6 +677,12 @@ pub(crate) fn resolve_ref_lines(
     }
 }
 
+/// Longest soft-break chain (consecutive paragraph / quote lines with no blank
+/// line between them) whose inline spans may cross line breaks. Longer chains
+/// keep per-line inline parsing, so an edit never has to re-read more than
+/// this many lines on either side of it.
+pub(crate) const MAX_SOFT_RUN_LINES: usize = 64;
+
 /// Structural check (without needing `text`) whether `cur` could be a
 /// soft-break paragraph continuation of `prev`. Used by incremental
 /// `apply_edit` to avoid splitting a multi-line paragraph at `restart` or
@@ -793,28 +799,45 @@ pub(crate) fn resolve_multiline_inline_paragraphs(
     ref_index: &RefIndex,
     scratch: &mut InlineScratch,
 ) {
-    if lines.len() < 2 || range.start >= range.end {
+    let len = lines.len();
+    if len < 2 || range.start >= range.end {
         return;
     }
-    let mut i = range.start.min(lines.len());
-    // Expand `i` backwards to the start of any enclosing paragraph run.
+    let limit = range.end.min(len);
+    // Expand backwards to the top of the enclosing soft-break chain, but never
+    // more than `MAX_SOFT_RUN_LINES` lines: a longer chain is never resolved,
+    // so the walk can stop there and cost stays local to the edit.
+    let mut i = range.start.min(len);
+    let mut long = false;
     while i > 0 && is_soft_para_continuation(&lines[i - 1], &lines[i], text) {
+        if range.start - i >= MAX_SOFT_RUN_LINES {
+            long = true;
+            break;
+        }
         i -= 1;
     }
-    let limit = range.end.min(lines.len());
     while i < limit {
-        if !is_soft_para_start(&lines[i], text) {
-            i += 1;
+        // `i` is the top of a chain (or inside a chain already known to be long).
+        let chain_start = i;
+        let mut end = i + 1;
+        while end < len && is_soft_para_continuation(&lines[end - 1], &lines[end], text) {
+            end += 1;
+            if end - chain_start > MAX_SOFT_RUN_LINES {
+                long = true;
+            }
+            if long && end >= limit {
+                break;
+            }
+        }
+        i = end;
+        if std::mem::take(&mut long) {
             continue;
         }
-        let run_start = i;
-        let mut run_end = i + 1;
-        while run_end < lines.len()
-            && is_soft_para_continuation(&lines[run_end - 1], &lines[run_end], text)
-        {
-            run_end += 1;
-        }
-        i = run_end;
+        let Some(run_start) = (chain_start..end).find(|&k| is_soft_para_start(&lines[k], text))
+        else {
+            continue;
+        };
+        let run_end = end;
         if run_end - run_start < 2 {
             continue;
         }

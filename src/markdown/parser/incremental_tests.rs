@@ -57,6 +57,22 @@ const LINES: &[&str] = &[
     "+ plus",
     "* star item",
     "line\\",
+    "[ref]: https://a.b",
+    "[Ref]: <https://c.d> \"t\"",
+    "[^1]: note",
+    "see [ref] and [^1] and [x][ref] and [ref][]",
+    "a &mdash; b &amp; &#169; &#x2014;",
+    "> - quoted item",
+    ">   - deeper quoted",
+    "> ```",
+    "> > ```",
+    "> code in quote",
+    "- > quote in list",
+    "**multi",
+    "line**",
+    "*open",
+    "close*",
+    "title: x",
 ];
 
 const SNIPPETS: &[&str] = &[
@@ -85,6 +101,17 @@ const SNIPPETS: &[&str] = &[
     "\r",
     "| --- |",
     "x\n| --- | --- |\n",
+    "[ref]",
+    "]: u",
+    "[ref]: ",
+    "[^",
+    "[^1]",
+    "&mdash;",
+    "&",
+    ";",
+    "> ",
+    "> - ",
+    "---\n",
 ];
 
 fn random_doc(rng: &mut Lcg) -> String {
@@ -93,6 +120,16 @@ fn random_doc(rng: &mut Lcg) -> String {
     let mixed = rng.next(4) == 0;
     let ending = endings[rng.next(3)];
     let mut s = String::new();
+    if rng.next(4) == 0 {
+        s.push_str("---");
+        s.push_str(ending);
+        s.push_str("title: x");
+        s.push_str(ending);
+        if rng.next(2) == 0 {
+            s.push_str("---");
+            s.push_str(ending);
+        }
+    }
     for _ in 0..n {
         s.push_str(LINES[rng.next(LINES.len())]);
         s.push_str(if mixed {
@@ -214,6 +251,146 @@ fn incremental_parse_matches_a_full_parse() {
     );
 }
 
+const PARA_LINES: &[&str] = &[
+    "plain words here",
+    "a **bold** word",
+    "**open bold",
+    "close bold** end",
+    "*it",
+    "alic* x",
+    "`code",
+    "span` y",
+    "[link",
+    "text](u)",
+    "> quoted **x",
+    "- item *y",
+];
+
+const PARA_SNIPPETS: &[&str] = &[
+    "x", "**", "*", "`", "[", "](u)", "
+
+", "
+", "> ", "- ", " ",
+];
+
+fn long_paragraph_doc(rng: &mut Lcg) -> String {
+    let mut s = String::new();
+    for _ in 0..1 + rng.next(4) {
+        let run = 1 + rng.next(199);
+        for _ in 0..run {
+            s.push_str(PARA_LINES[rng.next(PARA_LINES.len())]);
+            s.push('\n');
+        }
+        s.push('\n');
+        if rng.next(3) == 0 {
+            s.push('\n');
+        }
+    }
+    s
+}
+
+fn long_paragraph_edit(rng: &mut Lcg, text: &str) -> (std::ops::Range<usize>, String) {
+    // Bias toward the middle half of the document.
+    let pos = floor(text, text.len() / 4 + rng.next(text.len() / 2 + 1));
+    let nl = text[pos..].find('\n').map(|i| pos + i);
+    match (rng.next(6), nl) {
+        // Split a run with a blank line.
+        (0, Some(nl)) => (
+            nl..nl,
+            "
+
+"
+            .to_string(),
+        ),
+        (1, Some(nl)) => (
+            nl..nl,
+            "
+"
+            .to_string(),
+        ),
+        // Remove a newline: merges a blank line away / joins runs.
+        (2 | 3, Some(nl)) => (nl..nl + 1, String::new()),
+        (4, _) => {
+            let end = floor(text, pos + rng.next(20));
+            (pos..end, String::new())
+        }
+        _ => {
+            let mut insert = String::new();
+            for _ in 0..1 + rng.next(2) {
+                insert.push_str(PARA_SNIPPETS[rng.next(PARA_SNIPPETS.len())]);
+            }
+            (pos..pos, insert)
+        }
+    }
+}
+
+#[test]
+fn incremental_parse_matches_full_parse_in_long_paragraphs() {
+    let mut rng = Lcg(0x10a6_9a2a_0000_0007);
+    let cases: usize = std::env::var("INCR_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
+    for case in 0..cases {
+        let mut text = long_paragraph_doc(&mut rng);
+        let mut doc = parse_document(&text);
+        for step in 0..12 {
+            let (range, insert) = long_paragraph_edit(&mut rng, &text);
+            let mut next = text.clone();
+            next.replace_range(range.clone(), &insert);
+            doc.apply_edit(&next, range.clone(), insert.len());
+            let full = parse_document(&next);
+            if doc != full {
+                let ix = doc.lines.iter().zip(&full.lines).position(|(a, b)| a != b);
+                let detail = match ix {
+                    Some(ix) => format!(
+                        "first different line {ix} (of {} vs {})
+incremental: {:?}
+full:        {:?}
+splice: {:?}",
+                        doc.lines.len(),
+                        full.lines.len(),
+                        doc.lines[ix],
+                        full.lines[ix],
+                        doc.meta.last_splice
+                    ),
+                    None => format!(
+                        "line counts {} vs {}, code blocks equal: {}",
+                        doc.lines.len(),
+                        full.lines.len(),
+                        doc.code_blocks == full.code_blocks
+                    ),
+                };
+                panic!(
+                    "case {case} step {step}: edit {range:?} -> {insert:?}
+{detail}"
+                );
+            }
+            text = next;
+        }
+    }
+}
+
+#[test]
+fn typing_in_a_long_paragraph_reparses_a_few_lines() {
+    let mut text = "line with **bold** text
+"
+    .repeat(20_000);
+    let mut doc = parse_document(&text);
+    let line_len = "line with **bold** text
+"
+    .len();
+    let at = line_len * 10_000 + 5;
+    text.insert(at, 'x');
+    doc.apply_edit(&text, at..at, 1);
+    assert_eq!(doc, parse_document(&text));
+    let (_, _, removed, inserted) = doc.meta.last_splice.unwrap();
+    assert!(
+        removed <= 300 && inserted <= 300,
+        "re-parsed {removed} lines, inserted {inserted}"
+    );
+}
+
 #[test]
 fn typing_into_a_large_document_reparses_a_few_lines() {
     let mut text = String::new();
@@ -297,4 +474,66 @@ fn bench_apply_edit_at_top_of_a_large_note() {
             t.elapsed()
         );
     }
+}
+
+fn best_of_20(text: &mut String, doc: &mut ParsedDocument, at: usize) -> std::time::Duration {
+    use std::time::Instant;
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..20 {
+        text.insert(at, 'x');
+        let start = Instant::now();
+        doc.apply_edit(text, at..at, 1);
+        best = best.min(start.elapsed());
+    }
+    best
+}
+
+/// Manual benchmark of typing in realistic large notes.
+/// `cargo test --release bench_typing_realistic -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_typing_realistic_large_note() {
+    // (a) prose paragraphs separated by blank lines, with a ref definition.
+    let mut text = String::from(
+        "[ref]: https://example.com/a
+
+",
+    );
+    for i in 0..50_000 {
+        if i % 5 == 0 {
+            text.push_str(&format!(
+                "Paragraph {i} with **bold** and a [ref] use.
+
+"
+            ));
+        } else {
+            text.push_str(&format!(
+                "Plain prose paragraph number {i} of the note.
+
+"
+            ));
+        }
+    }
+    let mut doc = parse_document(&text);
+    let mid = text.len() / 2;
+    let mid = text[..mid]
+        .rfind("Paragraph")
+        .unwrap_or_else(|| text[..mid].rfind("Plain").unwrap())
+        + 3;
+    let body = best_of_20(&mut text, &mut doc, mid);
+    let url = text.find("example.com").unwrap() + 3;
+    let def = best_of_20(&mut text, &mut doc, url);
+    eprintln!("(a) prose + blank lines: type in body = {body:?}, type in def URL = {def:?}");
+    assert_eq!(doc, parse_document(&text));
+
+    // (b) 100k consecutive lines, no blank lines.
+    let line = "a **bold** and *italic* [link](https://example.com/x) with `code` bits
+";
+    let mut text = line.repeat(100_000);
+    let mut doc = parse_document(&text);
+    let top = best_of_20(&mut text, &mut doc, 5);
+    let mid = line.len() * 50_000 + 5;
+    let middle = best_of_20(&mut text, &mut doc, mid);
+    eprintln!("(b) 100k lines, one paragraph: type at top = {top:?}, in middle = {middle:?}");
+    assert_eq!(doc, parse_document(&text));
 }

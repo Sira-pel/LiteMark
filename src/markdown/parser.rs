@@ -3753,9 +3753,12 @@ impl ParsedDocument {
             (0, ParseState::default())
         } else {
             // Walk back to the start of any enclosing soft-break paragraph so
-            // multi-line inline spans reparse atomically.
+            // multi-line inline spans reparse atomically. Spans never cross a
+            // chain longer than `MAX_SOFT_RUN_LINES`, so lines further back
+            // than that cannot change and the walk stops there.
             let mut para_start = first;
             while para_start > 0
+                && first - para_start <= MAX_SOFT_RUN_LINES
                 && could_be_para_continuation(&self.lines[para_start - 1], &self.lines[para_start])
             {
                 para_start -= 1;
@@ -3769,61 +3772,96 @@ impl ParsedDocument {
                     state.table.is_none()
                         && state.frontmatter_close.is_none()
                         && (*l == 0
+                            || first - *l > MAX_SOFT_RUN_LINES + 1
                             || !could_be_para_continuation(&self.lines[*l - 1], &self.lines[*l]))
                 })
                 .cloned()
                 .unwrap_or_else(|| (0, ParseState::default()))
         };
         let restart_byte = self.lines[restart].source.start;
-        let mut raw = LineSource::from(text, restart_byte);
 
         let old_lines = &self.lines;
         let old_ref_index = &self.meta.ref_index;
         let mut new_lines = Vec::new();
         let mut new_checkpoints = Vec::new();
         let mut resync = None;
-        let mut state = restart_state;
         let mut scratch = InlineScratch::default();
-        parse_lines(
-            &mut raw,
-            restart,
-            &mut state,
-            &mut new_lines,
-            old_ref_index,
-            &mut scratch,
-            None,
-            |i, start, now| {
-                if start >= new_edit_end && i > restart {
-                    let old_start = (start as isize - delta) as usize;
-                    let k = old_lines.partition_point(|l| l.source.start < old_start);
-                    let at_line_start = old_lines
-                        .get(k)
-                        .is_some_and(|l| l.source.start == old_start);
-                    let mid_para = k > 0
-                        && old_lines
+        // First try resyncing inside a long paragraph once the parse is more
+        // than `MAX_SOFT_RUN_LINES` lines past the edit; if the line structure
+        // just before that point changed, parse again without it.
+        for allow_mid_para in [true, false] {
+            new_lines.clear();
+            new_checkpoints.clear();
+            resync = None;
+            let mut raw = LineSource::from(text, restart_byte);
+            let mut state = restart_state.clone();
+            let mut after_edit: Option<usize> = None;
+            parse_lines(
+                &mut raw,
+                restart,
+                &mut state,
+                &mut new_lines,
+                old_ref_index,
+                &mut scratch,
+                None,
+                |i, start, now| {
+                    if start >= new_edit_end && i > restart {
+                        let after = *after_edit.get_or_insert(i);
+                        let old_start = (start as isize - delta) as usize;
+                        let k = old_lines.partition_point(|l| l.source.start < old_start);
+                        let at_line_start = old_lines
                             .get(k)
-                            .is_some_and(|cur| could_be_para_continuation(&old_lines[k - 1], cur));
-                    if at_line_start && !mid_para {
-                        if let Ok(ix) = checkpoints.binary_search_by_key(&k, |(l, _)| *l) {
-                            let shift = Shift {
-                                old_end: old.end,
-                                delta,
-                                old_line: k,
-                                line_delta: i as isize - k as isize,
-                            };
-                            if shift.state(&checkpoints[ix].1) == *now {
-                                resync = Some((i, k, ix, shift));
-                                return Step::Stop;
+                            .is_some_and(|l| l.source.start == old_start);
+                        let mid_para = k > 0
+                            && old_lines.get(k).is_some_and(|cur| {
+                                could_be_para_continuation(&old_lines[k - 1], cur)
+                            });
+                        let far_enough = allow_mid_para
+                            && i - after > MAX_SOFT_RUN_LINES + 1
+                            && k > MAX_SOFT_RUN_LINES + 1;
+                        if at_line_start && (!mid_para || far_enough) {
+                            if let Ok(ix) = checkpoints.binary_search_by_key(&k, |(l, _)| *l) {
+                                let shift = Shift {
+                                    old_end: old.end,
+                                    delta,
+                                    old_line: k,
+                                    line_delta: i as isize - k as isize,
+                                };
+                                if shift.state(&checkpoints[ix].1) == *now {
+                                    resync = Some((i, k, ix, shift));
+                                    return Step::Stop;
+                                }
                             }
                         }
                     }
-                }
-                if (i - restart) % CHECKPOINT_EVERY == 0 {
-                    new_checkpoints.push((i, now.clone()));
-                }
-                Step::Parse
-            },
-        );
+                    if (i - restart) % CHECKPOINT_EVERY == 0 {
+                        new_checkpoints.push((i, now.clone()));
+                    }
+                    Step::Parse
+                },
+            );
+            let Some((i, k, _, _)) = &resync else { break };
+            let (i, k) = (*i, *k);
+            let mid_para =
+                k > 0 && could_be_para_continuation(&old_lines[k - 1], &old_lines[k]);
+            if !allow_mid_para || !mid_para {
+                break;
+            }
+            // Lines after the resync point keep their old parse, which is only
+            // right if the chain leading into them looks the same as before.
+            let n = MAX_SOFT_RUN_LINES + 1;
+            let same_shape = new_lines[i - restart - n..i - restart]
+                .iter()
+                .zip(&old_lines[k - n..k])
+                .all(|(a, b)| {
+                    a.kind == b.kind
+                        && a.quote_depth == b.quote_depth
+                        && a.prefix_len == b.prefix_len
+                });
+            if same_shape {
+                break;
+            }
+        }
 
         let inserted = new_lines.len();
         let old_generation = self.meta.generation;
