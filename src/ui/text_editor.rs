@@ -4663,6 +4663,9 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 self.border_color,
                             ));
                         }
+                        let quote_bg_offset = px(16.0 * parsed_line.quote_depth as f32);
+                        let code_bg_x = base_x + quote_bg_offset;
+                        let code_bg_w = (content_width - quote_bg_offset).max(px(0.0));
                         match &parsed_line.kind {
                             LineKind::CodeFence {
                                 language,
@@ -4670,13 +4673,13 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             } => {
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y),
-                                        size(content_width, row_line_height),
+                                        point(code_bg_x, cur_y),
+                                        size(code_bg_w, row_line_height),
                                     ),
                                     self.surface_bg,
                                 ));
                                 bg_quads.push(fill(
-                                    Bounds::new(point(base_x, cur_y), size(content_width, px(1.0))),
+                                    Bounds::new(point(code_bg_x, cur_y), size(code_bg_w, px(1.0))),
                                     self.border_color,
                                 ));
                                 if sub_idx == 0 {
@@ -4699,7 +4702,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                         );
                                         decor_lines.push((
                                             point(
-                                                base_x + content_width
+                                                code_bg_x + code_bg_w
                                                     - shaped_badge.width
                                                     - px(10.0),
                                                 cur_y,
@@ -4713,8 +4716,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             LineKind::CodeLine => {
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y),
-                                        size(content_width, row_line_height),
+                                        point(code_bg_x, cur_y),
+                                        size(code_bg_w, row_line_height),
                                     ),
                                     self.surface_bg,
                                 ));
@@ -4722,15 +4725,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             LineKind::CodeFence { opening: false, .. } => {
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y),
-                                        size(content_width, row_line_height),
+                                        point(code_bg_x, cur_y),
+                                        size(code_bg_w, row_line_height),
                                     ),
                                     self.surface_bg,
                                 ));
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y + row_line_height - px(1.0)),
-                                        size(content_width, px(1.0)),
+                                        point(code_bg_x, cur_y + row_line_height - px(1.0)),
+                                        size(code_bg_w, px(1.0)),
                                     ),
                                     self.border_color,
                                 ));

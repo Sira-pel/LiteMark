@@ -71,8 +71,10 @@ fn line_marker(
         return None;
     }
     let text = &src[line.source.clone()];
-    let (_, q_len) = crate::markdown::strip_blockquote_markers(text, 64)?;
-    crate::markdown::scan_list_marker(&text[q_len..]).map(|m| (q_len, m))
+    if let Some((_, q_len)) = crate::markdown::strip_blockquote_markers(text, 64) {
+        return crate::markdown::scan_list_marker(&text[q_len..]).map(|m| (q_len, m));
+    }
+    accepted_list_marker_in(parsed, src, line.source.start).map(|m| (0, m))
 }
 
 /// What `line` of `parsed` (a parse of `src`, which starts at `base` in the

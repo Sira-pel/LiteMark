@@ -10,6 +10,8 @@ pub(super) struct OpenFence {
     pub(super) marker: u8,
     pub(super) len: usize,
     pub(super) indent: usize,
+    /// Blockquote nesting depth enclosing this fence (`0` for top-level/list fences).
+    pub(super) quote_depth: u8,
     pub(super) open_range: std::ops::Range<usize>,
 }
 
@@ -310,13 +312,14 @@ pub(super) fn fence_marker_line(
     source: std::ops::Range<usize>,
     line: &str,
     kind: LineKind,
+    quote_depth: u8,
 ) -> ParsedLine {
     ParsedLine {
         line_index: index as u32,
         source,
         content_end: line.len() as u32,
         prefix_len: line.len() as u32,
-        quote_depth: 0,
+        quote_depth,
         prefix_hidden: !line.is_empty(),
         kind,
         hidden_ranges: Box::default(),
@@ -329,13 +332,14 @@ pub(super) fn code_content_line(
     source: std::ops::Range<usize>,
     line: &str,
     strip: usize,
+    quote_depth: u8,
 ) -> ParsedLine {
     ParsedLine {
         line_index: index as u32,
         source,
         content_end: line.len() as u32,
         prefix_len: strip as u32,
-        quote_depth: 0,
+        quote_depth,
         prefix_hidden: strip > 0,
         kind: LineKind::CodeLine,
         hidden_ranges: Box::default(),
@@ -349,6 +353,7 @@ pub(super) fn atx_line(
     line: &str,
     level: u8,
     content: std::ops::Range<usize>,
+    ref_index: &RefIndex,
     scratch: &mut InlineScratch,
 ) -> ParsedLine {
     let prefix_len = content.start as u32;
@@ -376,7 +381,12 @@ pub(super) fn atx_line(
             inline: LineInline::boxed_slices(&[], &mut scratch.styled_segments, display_text_owned),
         };
     }
-    parse_inline_syntax(&line[content.start..content.end], content.start, scratch);
+    parse_inline_syntax(
+        &line[content.start..content.end],
+        content.start,
+        ref_index,
+        scratch,
+    );
     if content.start > 0 {
         scratch.raw_hidden.push(0..content.start);
     }

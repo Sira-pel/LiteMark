@@ -23,21 +23,22 @@ fn plain_inline_shortcut_matches_pulldown() {
     ];
     let mut s1 = InlineScratch::default();
     let mut s2 = InlineScratch::default();
+    let empty_refs = RefIndex::default();
     let mut checked = 0usize;
     for text in named {
         assert!(is_plain_inline(text), "{text:?} should take the shortcut");
         for base in [0, 7] {
-            parse_inline_syntax(text, base, &mut s1);
+            parse_inline_syntax(text, base, &empty_refs, &mut s1);
             s2.clear_inline();
-            parse_inline_with_pulldown(text, base, false, false, &mut s2);
+            parse_inline_with_pulldown(text, base, false, false, &empty_refs, &mut s2);
             assert_eq!(
                 (&s1.raw_hidden, &s1.inline_pairs, &s1.styled_segments),
                 (&s2.raw_hidden, &s2.inline_pairs, &s2.styled_segments),
                 "{text:?}"
             );
-            parse_inline_syntax_cell(text, base, &mut s1);
+            parse_inline_syntax_cell(text, base, &empty_refs, &mut s1);
             s2.clear_inline();
-            parse_inline_with_pulldown(text, base, true, false, &mut s2);
+            parse_inline_with_pulldown(text, base, true, false, &empty_refs, &mut s2);
             assert_eq!(
                 (&s1.raw_hidden, &s1.inline_pairs, &s1.styled_segments),
                 (&s2.raw_hidden, &s2.inline_pairs, &s2.styled_segments),
@@ -66,17 +67,17 @@ fn plain_inline_shortcut_matches_pulldown() {
             text.push(alphabet[(s >> 33) as usize % alphabet.len()]);
         }
         if is_plain_inline(&text) {
-            parse_inline_syntax(&text, 3, &mut s1);
+            parse_inline_syntax(&text, 3, &empty_refs, &mut s1);
             s2.clear_inline();
-            parse_inline_with_pulldown(&text, 3, false, false, &mut s2);
+            parse_inline_with_pulldown(&text, 3, false, false, &empty_refs, &mut s2);
             assert_eq!(
                 (&s1.raw_hidden, &s1.inline_pairs, &s1.styled_segments),
                 (&s2.raw_hidden, &s2.inline_pairs, &s2.styled_segments),
                 "{text:?}"
             );
-            parse_inline_syntax_cell(&text, 3, &mut s1);
+            parse_inline_syntax_cell(&text, 3, &empty_refs, &mut s1);
             s2.clear_inline();
-            parse_inline_with_pulldown(&text, 3, true, false, &mut s2);
+            parse_inline_with_pulldown(&text, 3, true, false, &empty_refs, &mut s2);
             assert_eq!(
                 (&s1.raw_hidden, &s1.inline_pairs, &s1.styled_segments),
                 (&s2.raw_hidden, &s2.inline_pairs, &s2.styled_segments),

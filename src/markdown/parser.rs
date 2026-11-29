@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 mod blocks;
 mod lists;
+mod rich;
 mod tables;
 
 pub(crate) use blocks::*;
 pub use lists::*;
+use rich::*;
 pub use tables::*;
 
 #[derive(Clone, Copy)]
@@ -1395,6 +1397,9 @@ pub struct ParseMeta {
     /// Byte delta of the last incremental edit (`new_len - old_len`), used
     /// by caches that also store byte offsets (e.g. `outline_cache`).
     pub last_byte_delta: isize,
+    /// Document-level link reference definitions (`[ref]: url`) and footnote
+    /// definitions (`[^1]: note`) for WYSIWYG resolution & incremental updates.
+    pub(crate) ref_index: RefIndex,
 }
 
 impl PartialEq for ParseMeta {
@@ -1445,11 +1450,13 @@ impl ParsedDocument {
         let mut raw = LineSource::all(window_text);
         let mut lines = Vec::with_capacity(raw.len_hint());
         let mut scratch = InlineScratch::default();
+        let empty_refs = RefIndex::default();
         parse_lines(
             &mut raw,
             base_line,
             &mut state,
             &mut lines,
+            &empty_refs,
             &mut scratch,
             None,
             |_, _, _| Step::Parse,
@@ -1938,21 +1945,32 @@ impl InlineScratch {
     }
 }
 
-pub(super) fn parse_inline_syntax(input: &str, base: usize, scratch: &mut InlineScratch) {
-    parse_inline_syntax_inner(input, base, false, false, scratch)
+pub(super) fn parse_inline_syntax(
+    input: &str,
+    base: usize,
+    ref_index: &RefIndex,
+    scratch: &mut InlineScratch,
+) {
+    parse_inline_syntax_inner(input, base, false, false, ref_index, scratch)
 }
 
 fn parse_inline_syntax_line(
     input: &str,
     base: usize,
     allow_hard_break: bool,
+    ref_index: &RefIndex,
     scratch: &mut InlineScratch,
 ) {
-    parse_inline_syntax_inner(input, base, false, allow_hard_break, scratch)
+    parse_inline_syntax_inner(input, base, false, allow_hard_break, ref_index, scratch)
 }
 
-fn parse_inline_syntax_cell(input: &str, base: usize, scratch: &mut InlineScratch) {
-    parse_inline_syntax_inner(input, base, true, false, scratch)
+fn parse_inline_syntax_cell(
+    input: &str,
+    base: usize,
+    ref_index: &RefIndex,
+    scratch: &mut InlineScratch,
+) {
+    parse_inline_syntax_inner(input, base, true, false, ref_index, scratch)
 }
 
 fn parse_inline_syntax_inner(
@@ -1960,6 +1978,7 @@ fn parse_inline_syntax_inner(
     base: usize,
     in_table_cell: bool,
     allow_hard_break: bool,
+    ref_index: &RefIndex,
     scratch: &mut InlineScratch,
 ) {
     scratch.clear_inline();
@@ -1977,13 +1996,21 @@ fn parse_inline_syntax_inner(
             base + lead,
             in_table_cell,
             allow_hard_break,
+            ref_index,
             scratch,
         );
     }
     if is_plain_inline(input) {
         return;
     }
-    parse_inline_with_pulldown(input, base, in_table_cell, allow_hard_break, scratch)
+    parse_inline_with_pulldown(
+        input,
+        base,
+        in_table_cell,
+        allow_hard_break,
+        ref_index,
+        scratch,
+    )
 }
 
 /// Text pulldown-cmark and the highlight pass would return as one unstyled run:
@@ -2016,11 +2043,12 @@ fn is_plain_inline(input: &str) -> bool {
     true
 }
 
-fn parse_inline_with_pulldown(
+pub(super) fn parse_inline_with_pulldown(
     input: &str,
     base: usize,
     in_table_cell: bool,
     allow_hard_break: bool,
+    ref_index: &RefIndex,
     scratch: &mut InlineScratch,
 ) {
     let prepared = prepare_for_pulldown(input);
@@ -2309,6 +2337,15 @@ fn parse_inline_with_pulldown(
         styled_segments,
     );
     normalize_shared_run_pairs(inline_pairs);
+    apply_ref_links_and_footnotes(
+        input,
+        base,
+        ref_index,
+        blocked_ranges,
+        raw_hidden,
+        inline_pairs,
+        styled_segments,
+    );
 
     // Backslash escapes: the parser consumes `\X` (X an ASCII punctuation
     // character) and shows only `X`, so the backslash is hidden in the
@@ -2908,10 +2945,11 @@ pub(super) struct PendingInline {
     allow_hard_break: bool,
 }
 
-fn resolve_pending_inline(
+pub(super) fn resolve_pending_inline(
     line: &mut ParsedLine,
     raw_line: &str,
     pending: &PendingInline,
+    ref_index: &RefIndex,
     scratch: &mut InlineScratch,
 ) {
     if let LineKind::TableRow { body, .. } = &line.kind {
@@ -2921,7 +2959,12 @@ fn resolve_pending_inline(
             let c_start_rel = cell.start - line_start;
             let c_end_rel = cell.end - line_start;
             if c_end_rel > c_start_rel {
-                parse_inline_syntax_cell(&raw_line[c_start_rel..c_end_rel], c_start_rel, scratch);
+                parse_inline_syntax_cell(
+                    &raw_line[c_start_rel..c_end_rel],
+                    c_start_rel,
+                    ref_index,
+                    scratch,
+                );
                 scratch.table_hidden.append(&mut scratch.raw_hidden);
                 scratch.table_pairs.append(&mut scratch.inline_pairs);
                 scratch.table_segments.append(&mut scratch.styled_segments);
@@ -2941,6 +2984,7 @@ fn resolve_pending_inline(
         &raw_line[prefix_len..content_end],
         prefix_len,
         pending.allow_hard_break,
+        ref_index,
         scratch,
     );
     if pending.allow_hard_break
@@ -2992,6 +3036,7 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
         1
     };
 
+    let empty_refs = RefIndex::default();
     if workers >= 2 {
         let mut pending = Vec::new();
         parse_lines(
@@ -2999,6 +3044,7 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
             0,
             &mut state,
             &mut lines,
+            &empty_refs,
             &mut scratch,
             Some(&mut pending),
             |i, _, state| {
@@ -3014,6 +3060,7 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
                 let mut rest: &mut [ParsedLine] = lines.as_mut_slice();
                 let mut base_line = 0usize;
                 let mut offset = 0usize;
+                let empty_refs_ref = &empty_refs;
                 while offset < pending.len() {
                     let end = (offset + chunk_size).min(pending.len());
                     let chunk = &pending[offset..end];
@@ -3029,7 +3076,13 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
                         for p in chunk {
                             let line = &mut left[p.line_idx - chunk_base];
                             let raw_line = &markdown[line.source.clone()];
-                            resolve_pending_inline(line, raw_line, p, &mut worker_scratch);
+                            resolve_pending_inline(
+                                line,
+                                raw_line,
+                                p,
+                                empty_refs_ref,
+                                &mut worker_scratch,
+                            );
                         }
                     });
                     rest = right;
@@ -3041,7 +3094,7 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
             for p in &pending {
                 let line = &mut lines[p.line_idx];
                 let raw_line = &markdown[line.source.clone()];
-                resolve_pending_inline(line, raw_line, p, &mut scratch);
+                resolve_pending_inline(line, raw_line, p, &empty_refs, &mut scratch);
             }
         }
     } else {
@@ -3050,6 +3103,7 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
             0,
             &mut state,
             &mut lines,
+            &empty_refs,
             &mut scratch,
             None,
             |i, _, state| {
@@ -3060,6 +3114,25 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
             },
         );
     }
+
+    let ref_index = build_ref_index(&lines, markdown);
+    let total_lines = lines.len();
+    if !ref_index.is_empty() {
+        resolve_ref_lines(
+            &mut lines,
+            markdown,
+            0..total_lines,
+            &ref_index,
+            &mut scratch,
+        );
+    }
+    resolve_multiline_inline_paragraphs(
+        &mut lines,
+        markdown,
+        0..total_lines,
+        &ref_index,
+        &mut scratch,
+    );
 
     let code_blocks = code_blocks_of(&lines, markdown.len());
     let table_line_count = lines
@@ -3083,6 +3156,7 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
             image_lines,
             last_splice: None,
             last_byte_delta: 0,
+            ref_index,
         },
     }
 }
@@ -3272,12 +3346,25 @@ impl ParsedDocument {
         let (restart, restart_state) = if force_restart_zero {
             (0, ParseState::default())
         } else {
-            let target = first.saturating_sub(1);
+            // Walk back to the start of any enclosing soft-break paragraph so
+            // multi-line inline spans reparse atomically.
+            let mut para_start = first;
+            while para_start > 0
+                && could_be_para_continuation(&self.lines[para_start - 1], &self.lines[para_start])
+            {
+                para_start -= 1;
+            }
+            let target = para_start.saturating_sub(1);
             let below = checkpoints.partition_point(|(l, _)| *l <= target);
             checkpoints[..below]
                 .iter()
                 .rev()
-                .find(|(_, state)| state.table.is_none() && state.frontmatter_close.is_none())
+                .find(|(l, state)| {
+                    state.table.is_none()
+                        && state.frontmatter_close.is_none()
+                        && (*l == 0
+                            || !could_be_para_continuation(&self.lines[*l - 1], &self.lines[*l]))
+                })
                 .cloned()
                 .unwrap_or_else(|| (0, ParseState::default()))
         };
@@ -3285,6 +3372,7 @@ impl ParsedDocument {
         let mut raw = LineSource::from(text, restart_byte);
 
         let old_lines = &self.lines;
+        let old_ref_index = &self.meta.ref_index;
         let mut new_lines = Vec::new();
         let mut new_checkpoints = Vec::new();
         let mut resync = None;
@@ -3295,6 +3383,7 @@ impl ParsedDocument {
             restart,
             &mut state,
             &mut new_lines,
+            old_ref_index,
             &mut scratch,
             None,
             |i, start, now| {
@@ -3304,7 +3393,11 @@ impl ParsedDocument {
                     let at_line_start = old_lines
                         .get(k)
                         .is_some_and(|l| l.source.start == old_start);
-                    if at_line_start {
+                    let mid_para = k > 0
+                        && old_lines
+                            .get(k)
+                            .is_some_and(|cur| could_be_para_continuation(&old_lines[k - 1], cur));
+                    if at_line_start && !mid_para {
                         if let Ok(ix) = checkpoints.binary_search_by_key(&k, |(l, _)| *l) {
                             let shift = Shift {
                                 old_end: old.end,
@@ -3414,6 +3507,67 @@ impl ParsedDocument {
         if img_first != img_end || !new_images.is_empty() {
             image_lines.splice(img_first..img_end, new_images);
         }
+        // Incremental reference link & footnote index update + multi-line paragraph pass.
+        let mut ref_index = std::mem::take(&mut self.meta.ref_index);
+        let old_def_end = restart + removed + 1;
+        let old_touched_def = {
+            let p = ref_index
+                .def_lines
+                .partition_point(|&idx| (idx as usize) < restart);
+            ref_index
+                .def_lines
+                .get(p)
+                .is_some_and(|&idx| (idx as usize) < old_def_end)
+        };
+        let check_end = (restart + inserted + 1).min(self.lines.len());
+        let new_touched_def = self.lines[restart..check_end]
+            .iter()
+            .any(|l| is_ref_def_candidate(&text[l.source.clone()]));
+        if old_touched_def || new_touched_def {
+            let new_ref_index = build_ref_index(&self.lines, text);
+            if !new_ref_index.defs_equal(&ref_index) {
+                let total = self.lines.len();
+                resolve_ref_lines(
+                    &mut self.lines,
+                    text,
+                    0..total,
+                    &new_ref_index,
+                    &mut scratch,
+                );
+                resolve_multiline_inline_paragraphs(
+                    &mut self.lines,
+                    text,
+                    0..total,
+                    &new_ref_index,
+                    &mut scratch,
+                );
+            } else {
+                resolve_multiline_inline_paragraphs(
+                    &mut self.lines,
+                    text,
+                    restart..restart + inserted,
+                    &new_ref_index,
+                    &mut scratch,
+                );
+            }
+            ref_index = new_ref_index;
+        } else {
+            if line_delta != 0 && !ref_index.def_lines.is_empty() {
+                let p = ref_index
+                    .def_lines
+                    .partition_point(|&idx| (idx as usize) < restart + removed);
+                for idx in &mut ref_index.def_lines[p..] {
+                    *idx = (*idx as isize + line_delta) as u32;
+                }
+            }
+            resolve_multiline_inline_paragraphs(
+                &mut self.lines,
+                text,
+                restart..restart + inserted,
+                &ref_index,
+                &mut scratch,
+            );
+        }
         self.meta = ParseMeta {
             checkpoints,
             generation: next_generation(),
@@ -3422,6 +3576,7 @@ impl ParsedDocument {
             image_lines,
             last_splice: Some((old_generation, restart, removed, inserted)),
             last_byte_delta: delta,
+            ref_index,
         };
     }
 }
@@ -3466,6 +3621,9 @@ pub struct ParseState {
     open_fence: Option<OpenFence>,
     table: Option<DetectedTable>,
     list_walk: ListWalk,
+    /// Open list-item tracker inside a blockquote at the recorded quote depth,
+    /// enabling multi-level nested lists inside blockquotes (`> - a` / `>   - b`).
+    quote_list_walk: Option<(u8, ListWalk)>,
     /// Closing line index of an active YAML frontmatter block starting at line 0.
     frontmatter_close: Option<usize>,
     /// The previous line ends a block (or there is none): indented code may
@@ -3482,6 +3640,7 @@ impl Default for ParseState {
             open_fence: None,
             table: None,
             list_walk: ListWalk::default(),
+            quote_list_walk: None,
             frontmatter_close: None,
             prev_ends_block: true,
             last_content_is_code: false,
@@ -3561,6 +3720,32 @@ pub fn strip_blockquote_markers(line: &str, max_first_indent: usize) -> Option<(
     Some((depth, pos))
 }
 
+/// Strip up to `max_depth` leading blockquote `>` markers from `line` (each
+/// allowing up to 3 columns of indent and one optional space/tab). Returns
+/// `(stripped_depth, prefix_byte_len)` if at least one marker was stripped.
+fn strip_exact_blockquote_markers(line: &str, max_depth: u8) -> Option<(u8, usize)> {
+    if max_depth == 0 {
+        return None;
+    }
+    let mut pos = 0usize;
+    let mut depth = 0u8;
+    while depth < max_depth {
+        let rest = &line[pos..];
+        let (sub_bytes, sub_cols) = split_indent(rest);
+        if sub_cols > 3 {
+            break;
+        }
+        let sub_after = &rest[sub_bytes..];
+        if !sub_after.starts_with('>') {
+            break;
+        }
+        let sub_space = usize::from(matches!(sub_after.as_bytes().get(1), Some(b' ' | b'\t')));
+        pos += sub_bytes + 1 + sub_space;
+        depth += 1;
+    }
+    (depth > 0).then_some((depth, pos))
+}
+
 /// Byte length of the outermost `>` marker (with up to 3 columns of indent and
 /// optional trailing space/tab) on `line`.
 pub fn strip_first_blockquote_marker_end(line: &str) -> Option<usize> {
@@ -3594,11 +3779,13 @@ pub fn strip_last_blockquote_marker_start(prefix: &str) -> Option<usize> {
     Some(start)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_lines(
     raw_lines: &mut LineSource<'_>,
     base: usize,
     state: &mut ParseState,
     lines: &mut Vec<ParsedLine>,
+    ref_index: &RefIndex,
     scratch: &mut InlineScratch,
     mut defer_inline: Option<&mut Vec<PendingInline>>,
     mut on_line: impl FnMut(usize, usize, &ParseState) -> Step,
@@ -3623,6 +3810,7 @@ fn parse_lines(
             open_fence,
             table,
             list_walk,
+            quote_list_walk,
             frontmatter_close,
             prev_ends_block,
             last_content_is_code,
@@ -3633,6 +3821,7 @@ fn parse_lines(
                 if p.quote_depth > 0 {
                     list_quote_tracker.push(&LineKind::Blockquote);
                 } else {
+                    *quote_list_walk = None;
                     list_quote_tracker.push(&p.kind);
                 }
                 *prev_ends_block = matches!(
@@ -3701,39 +3890,79 @@ fn parse_lines(
 
         // Fences. Top-level backtick and tilde fences follow CommonMark. A
         // fence in a list item or quote keeps red's trimmed-marker rule.
-        if open_fence.is_some() {
-            list_walk.note_block(line);
-            let closes = open_fence.as_ref().is_some_and(|fence| {
-                if fence.strict {
-                    is_closing_fence(line, fence.marker, fence.len, 3)
-                } else if fence.marker == b'~' {
-                    trimmed.starts_with("~~~")
-                } else {
-                    trimmed.starts_with("```")
+        if let Some(fence_qdepth) = open_fence.as_ref().map(|f| f.quote_depth) {
+            if fence_qdepth > 0 {
+                if let Some((d, q_len)) = strip_exact_blockquote_markers(line, fence_qdepth) {
+                    if d == fence_qdepth {
+                        list_walk.note_block(line);
+                        let inner = &line[q_len..];
+                        let closes = open_fence.as_ref().is_some_and(|fence| {
+                            is_closing_fence(inner, fence.marker, fence.len, 3)
+                        });
+                        if closes {
+                            let _fence = open_fence.take().expect("fence");
+                            let parsed = fence_marker_line(
+                                i,
+                                line_source,
+                                line,
+                                LineKind::CodeFence {
+                                    language: None,
+                                    opening: false,
+                                },
+                                fence_qdepth,
+                            );
+                            push_line!(parsed);
+                        } else {
+                            let strip = q_len
+                                + open_fence
+                                    .as_ref()
+                                    .map(|fence| prefix_through_column(inner, fence.indent))
+                                    .unwrap_or(0);
+                            let parsed =
+                                code_content_line(i, line_source, line, strip, fence_qdepth);
+                            push_line!(parsed);
+                        }
+                        continue;
+                    }
                 }
-            });
-            if closes {
-                let _fence = open_fence.take().expect("fence");
-                let parsed = fence_marker_line(
-                    i,
-                    line_source,
-                    line,
-                    LineKind::CodeFence {
-                        language: None,
-                        opening: false,
-                    },
-                );
-                push_line!(parsed);
+                // The enclosing blockquote ended before a closing fence; close
+                // the quoted fence and parse this line normally.
+                *open_fence = None;
             } else {
-                let strip = open_fence
-                    .as_ref()
-                    .filter(|fence| fence.strict)
-                    .map(|fence| prefix_through_column(line, fence.indent))
-                    .unwrap_or(0);
-                let parsed = code_content_line(i, line_source, line, strip);
-                push_line!(parsed);
+                list_walk.note_block(line);
+                let closes = open_fence.as_ref().is_some_and(|fence| {
+                    if fence.strict {
+                        is_closing_fence(line, fence.marker, fence.len, 3)
+                    } else if fence.marker == b'~' {
+                        trimmed.starts_with("~~~")
+                    } else {
+                        trimmed.starts_with("```")
+                    }
+                });
+                if closes {
+                    let _fence = open_fence.take().expect("fence");
+                    let parsed = fence_marker_line(
+                        i,
+                        line_source,
+                        line,
+                        LineKind::CodeFence {
+                            language: None,
+                            opening: false,
+                        },
+                        0,
+                    );
+                    push_line!(parsed);
+                } else {
+                    let strip = open_fence
+                        .as_ref()
+                        .filter(|fence| fence.strict)
+                        .map(|fence| prefix_through_column(line, fence.indent))
+                        .unwrap_or(0);
+                    let parsed = code_content_line(i, line_source, line, strip, 0);
+                    push_line!(parsed);
+                }
+                continue;
             }
-            continue;
         }
         let open_top =
             if list_quote_tracker.is_in_list_or_quote() || backtick_info_rejects_fence(line) {
@@ -3748,6 +3977,7 @@ fn parse_lines(
                 marker,
                 len,
                 indent,
+                quote_depth: 0,
                 open_range: sline.start..sline.end,
             });
             let parsed = fence_marker_line(
@@ -3758,6 +3988,7 @@ fn parse_lines(
                     language: language.map(|s| Box::new(s.into_boxed_str())),
                     opening: true,
                 },
+                0,
             );
             push_line!(parsed);
             continue;
@@ -3781,7 +4012,7 @@ fn parse_lines(
         if continues_indented_code {
             list_walk.note_block(line);
             let strip = prefix_through_column(line, 4);
-            let parsed = code_content_line(i, line_source, line, strip);
+            let parsed = code_content_line(i, line_source, line, strip, 0);
             push_line!(parsed);
             continue;
         }
@@ -3798,6 +4029,7 @@ fn parse_lines(
                 marker: b'`',
                 len: 3,
                 indent: 0,
+                quote_depth: 0,
                 open_range: sline.start..sline.end,
             });
             let parsed = fence_marker_line(
@@ -3808,6 +4040,7 @@ fn parse_lines(
                     language: lang,
                     opening: true,
                 },
+                0,
             );
             push_line!(parsed);
             continue;
@@ -3825,6 +4058,7 @@ fn parse_lines(
                 marker: b'~',
                 len: 3,
                 indent: 0,
+                quote_depth: 0,
                 open_range: sline.start..sline.end,
             });
             let parsed = fence_marker_line(
@@ -3835,6 +4069,7 @@ fn parse_lines(
                     language: lang,
                     opening: true,
                 },
+                0,
             );
             push_line!(parsed);
             continue;
@@ -3859,7 +4094,7 @@ fn parse_lines(
         if indented_code {
             list_walk.note_block(line);
             let strip = prefix_through_column(line, 4);
-            let parsed = code_content_line(i, line_source, line, strip);
+            let parsed = code_content_line(i, line_source, line, strip, 0);
             push_line!(parsed);
             continue;
         }
@@ -3994,7 +4229,7 @@ fn parse_lines(
                         cells.push(c_start..c_end);
                         if c_end_rel > c_start_rel {
                             let inner_slice = &line[c_start_rel..c_end_rel];
-                            parse_inline_syntax_cell(inner_slice, c_start_rel, scratch);
+                            parse_inline_syntax_cell(inner_slice, c_start_rel, ref_index, scratch);
                             scratch.table_hidden.append(&mut scratch.raw_hidden);
                             scratch.table_pairs.append(&mut scratch.inline_pairs);
                             scratch.table_segments.append(&mut scratch.styled_segments);
@@ -4060,7 +4295,7 @@ fn parse_lines(
                     continue;
                 }
             }
-            let parsed = atx_line(i, line_source, line, level, content, scratch);
+            let parsed = atx_line(i, line_source, line, level, content, ref_index, scratch);
             push_line!(parsed);
             continue;
         }
@@ -4073,6 +4308,7 @@ fn parse_lines(
         let mut extra_hidden: Option<std::ops::Range<usize>> = None;
 
         if let Some(item) = list_walk.take_list(line) {
+            *quote_list_walk = None;
             let checkbox_offset = item
                 .task
                 .as_ref()
@@ -4087,20 +4323,64 @@ fn parse_lines(
                 checkbox_offset,
             };
             prefix_len = item.prefix_end();
+            // Blockquote inside a list item (`- > quote`, `1. > quote`).
+            if item.task.is_none() {
+                if let Some((depth, q_len)) = strip_blockquote_markers(&line[prefix_len..], 3) {
+                    quote_depth = depth;
+                    prefix_len += q_len;
+                    list_walk.set_paragraph(false);
+                }
+            }
         } else if let Some((depth, q_len)) =
             strip_blockquote_markers(line, list_walk.thematic_parent_col(line) + 3)
         {
             list_walk.note_block(line);
             quote_depth = depth;
+            if quote_list_walk.as_ref().is_some_and(|(d, _)| *d != depth) {
+                *quote_list_walk = None;
+            }
             let inner = &line[q_len..];
-            if let Some((level, content)) = atx_display_content_range(inner) {
+            if let Some((marker, len, indent, language)) = strict_fence_open(inner) {
+                *quote_list_walk = None;
+                *open_fence = Some(OpenFence {
+                    strict: true,
+                    marker,
+                    len,
+                    indent,
+                    quote_depth: depth,
+                    open_range: sline.start..sline.end,
+                });
+                let parsed = fence_marker_line(
+                    i,
+                    line_source,
+                    line,
+                    LineKind::CodeFence {
+                        language: language.map(|s| Box::new(s.into_boxed_str())),
+                        opening: true,
+                    },
+                    depth,
+                );
+                push_line!(parsed);
+                continue;
+            } else if let Some((level, content)) = atx_display_content_range(inner) {
+                if let Some((_, qlw)) = quote_list_walk.as_mut() {
+                    qlw.note_block(inner);
+                }
                 kind = LineKind::Heading { level };
                 prefix_len = q_len + content.start;
                 content_end = q_len + content.end;
                 if content_end < line.len() {
                     extra_hidden = Some(content_end..line.len());
                 }
-            } else if exact_thematic_break(inner, 0) {
+            } else if exact_thematic_break(
+                inner,
+                quote_list_walk
+                    .as_ref()
+                    .map_or(0, |(_, qlw)| qlw.thematic_parent_col(inner)),
+            ) {
+                if let Some((_, qlw)) = quote_list_walk.as_mut() {
+                    qlw.note_block(inner);
+                }
                 push_line!(ParsedLine {
                     line_index: i as u32,
                     source: line_source,
@@ -4113,8 +4393,15 @@ fn parse_lines(
                     inline: None,
                 });
                 continue;
-            } else if split_indent(inner).1 <= 3 {
-                if let Some(item) = scan_list_marker(inner) {
+            } else if inner.trim().is_empty() {
+                if let Some((_, qlw)) = quote_list_walk.as_mut() {
+                    qlw.note_blank();
+                }
+                kind = LineKind::Blockquote;
+                prefix_len = q_len;
+            } else {
+                let (_, qlw) = quote_list_walk.get_or_insert_with(|| (depth, ListWalk::default()));
+                if let Some(item) = qlw.take_list(inner) {
                     let checkbox_offset = item
                         .task
                         .as_ref()
@@ -4130,12 +4417,10 @@ fn parse_lines(
                     };
                     prefix_len = q_len + item.prefix_end();
                 } else {
+                    qlw.note_paragraph();
                     kind = LineKind::Blockquote;
                     prefix_len = q_len;
                 }
-            } else {
-                kind = LineKind::Blockquote;
-                prefix_len = q_len;
             }
         } else {
             let _ = after_indent;
@@ -4178,7 +4463,7 @@ fn parse_lines(
                 continue;
             }
         }
-        parse_inline_syntax_line(body, prefix_len, allow_hard_break, scratch);
+        parse_inline_syntax_line(body, prefix_len, allow_hard_break, ref_index, scratch);
 
         if allow_hard_break
             && scratch
