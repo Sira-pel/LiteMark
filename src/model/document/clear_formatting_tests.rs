@@ -13,6 +13,36 @@ fn clear(src: &str, sel: Range<usize>) -> (String, DocumentTab) {
 const S: &str = "Hello **bold** and *it* and <u>under</u> ~~st~~ `c` end";
 
 #[test]
+fn local_checkpoint_toggle_and_clear_work_deep_in_large_document() {
+    let mut src = String::new();
+    for i in 0..80 {
+        src.push_str(&format!("Paragraph line {i} with plain text.\n\n"));
+    }
+    let marker = src.len();
+    src.push_str("- parent\n  - **nested** *item* ==marked==\n\n| **H1** | H2 |\n| --- | --- |\n| *cell* | ok |\n");
+    let mut d = DocumentTab::new("deep".into(), "deep.md".into(), src.clone(), None, None);
+    d.set_view_mode(M);
+
+    let nested_at = d.content[marker..].find("nested").unwrap() + marker;
+    d.caret.range = nested_at..nested_at + "nested".len();
+    d.apply_format_in_mode("bold", M);
+    assert!(d.content[marker..].starts_with("- parent\n  - nested *item* ==marked=="));
+
+    // Re-apply bold and then Clear Formatting over the nested list item.
+    d.apply_format_in_mode("bold", M);
+    let line_end_at = d.content[marker..].find("\n\n|").unwrap() + marker;
+    d.caret.range = (marker + "- parent\n  - ".len())..line_end_at;
+    d.apply_format_in_mode("clear", M);
+    assert!(
+        d.content[marker..].starts_with("- parent\n  - nested item marked\n\n| **H1**"),
+        "unexpected content tail: {:?}",
+        &d.content[marker..]
+    );
+    assert!(d.undo());
+    assert!(d.content[marker..].starts_with("- parent\n  - **nested** *item* ==marked=="));
+}
+
+#[test]
 fn select_all_removes_every_format() {
     assert_eq!(
         clear(S, 0..S.len()).0,

@@ -1,3 +1,4 @@
+pub mod engine;
 pub mod exporter;
 pub mod image;
 pub mod parser;

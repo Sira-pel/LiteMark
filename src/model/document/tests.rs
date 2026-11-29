@@ -2244,8 +2244,8 @@ fn typing_span_delimiters_inside_keeps_the_span() {
     type_keystrokes(&mut doc, "a");
     type_keystrokes(&mut doc, "`");
     assert_eq!(
-        doc.content, "``a```",
-        "the backtick did not join the content"
+        doc.content, "`` a` ``",
+        "the backtick did not join the content with valid CommonMark padding"
     );
     let parsed = doc.parsed();
     assert!(
@@ -2255,11 +2255,11 @@ fn typing_span_delimiters_inside_keeps_the_span() {
         "the re-fenced span is not displayed as code"
     );
     doc.apply_format_in_mode("code", ViewMode::Wysiwyg);
-    assert_eq!(doc.cursor_offset(), 6, "the shortcut did not exit the span");
+    assert_eq!(doc.cursor_offset(), 8, "the shortcut did not exit the span");
     type_keystrokes(&mut doc, "b");
     doc.apply_format_in_mode("code", ViewMode::Wysiwyg);
     type_keystrokes(&mut doc, "c");
-    assert_eq!(doc.content, "``a```b`c`");
+    assert_eq!(doc.content, "`` a` ``b`c`");
     let content = doc.content.clone();
     let parsed = parse_document(&content);
     let segments: Vec<(&str, bool)> = parsed.lines[0]

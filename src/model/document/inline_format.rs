@@ -326,7 +326,8 @@ impl DocumentTab {
                     LineKind::TableDelimiter
                     | LineKind::CodeFence { .. }
                     | LineKind::CodeLine
-                    | LineKind::HorizontalRule => {
+                    | LineKind::HorizontalRule
+                    | LineKind::Frontmatter { .. } => {
                         continue;
                     }
                     LineKind::TableRow { ref body, .. } => {
@@ -925,16 +926,37 @@ impl DocumentTab {
             }
             range = extent;
         }
+        let (win_start, win_end) = {
+            let parsed = self.parsed();
+            let first_idx = parsed.line_index_at(range.start).unwrap_or(0);
+            let last_idx = parsed
+                .line_index_at(range.end.saturating_sub(1).max(range.start))
+                .unwrap_or(first_idx);
+            let win_start = parsed.clean_slice_start(first_idx);
+            let mut win_end = parsed
+                .lines
+                .get((last_idx + 1).min(parsed.lines.len().saturating_sub(1)))
+                .map_or(self.content.len(), |l| l.source.end);
+            if let Some(last_line) = parsed.lines.get(last_idx) {
+                if let LineKind::TableRow { ref body, .. } = last_line.kind {
+                    win_end = win_end.max(body.table_source.end);
+                }
+            }
+            (
+                win_start.min(range.start),
+                win_end.max(range.end).min(self.content.len()),
+            )
+        };
         let mut tmp = DocumentTab::new(
             "clear".into(),
             "clear.md".into(),
-            self.content.clone(),
+            self.content[win_start..win_end].to_string(),
             None,
             None,
         );
         tmp.view_mode = mode;
         tmp.force_inline_toggle = Some(false);
-        tmp.caret.range = range;
+        tmp.caret.range = (range.start - win_start)..(range.end - win_start);
 
         let kinds = [
             (InlineTagKind::Bold, "bold"),
@@ -962,7 +984,8 @@ impl DocumentTab {
             }
         }
 
-        let (old, new) = (&self.content, &tmp.content);
+        let old = &self.content[win_start..win_end];
+        let new = &tmp.content;
         if old == new {
             return;
         }
@@ -988,9 +1011,9 @@ impl DocumentTab {
         }
         let replacement = new[prefix..new.len() - suffix].to_string();
         let target = tmp.selection_range();
-        self.edit(prefix..old.len() - suffix, &replacement);
-        let end = floor_boundary(&self.content, target.end);
-        let start = floor_boundary(&self.content, target.start).min(end);
+        self.edit((win_start + prefix)..(win_end - suffix), &replacement);
+        let end = floor_boundary(&self.content, win_start + target.end);
+        let start = floor_boundary(&self.content, win_start + target.start).min(end);
         self.caret.range = start..end;
         self.caret.reversed = false;
         self.pending_formats = ActiveFormats::default();

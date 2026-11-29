@@ -424,9 +424,23 @@ impl DocumentTab {
                 run = 0;
             }
         }
-        let fence = "`".repeat(max_run.max(pair.open_delim.len() - 1) + 1);
-        let repl = format!("{}{}{}", fence, new_inner, fence);
-        let caret_after = pair.open_delim.start + fence.len() + (caret - inner_start) + text.len();
+        let open_ticks = self.content[pair.open_delim.clone()]
+            .bytes()
+            .take_while(|&b| b == b'`')
+            .count();
+        let fence = "`".repeat(max_run.max(open_ticks.saturating_sub(1)) + 1);
+        let needs_pad = new_inner.starts_with('`')
+            || new_inner.ends_with('`')
+            || (new_inner.starts_with(' ')
+                && new_inner.ends_with(' ')
+                && new_inner.bytes().any(|b| b != b' '));
+        let (repl, pad) = if needs_pad {
+            (format!("{fence} {new_inner} {fence}"), 1usize)
+        } else {
+            (format!("{fence}{new_inner}{fence}"), 0usize)
+        };
+        let caret_after =
+            pair.open_delim.start + fence.len() + pad + (caret - inner_start) + text.len();
         self.edit(pair.open_delim.start..pair.close_delim.end, &repl);
         self.caret
             .move_to(floor_boundary(&self.content, caret_after));

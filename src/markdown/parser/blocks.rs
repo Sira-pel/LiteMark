@@ -208,6 +208,7 @@ pub(crate) fn in_list_or_quote(lines: &[ParsedLine]) -> bool {
             | LineKind::CodeFence { .. }
             | LineKind::CodeLine
             | LineKind::HorizontalRule
+            | LineKind::Frontmatter { .. }
             | LineKind::TableDelimiter
             | LineKind::TableRow { .. } => {
                 if saw_blank {

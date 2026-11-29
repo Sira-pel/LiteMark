@@ -882,10 +882,9 @@ pub(super) type InlineRewrite = (Range<usize>, String, Range<usize>, usize);
 
 /// Whether each rewrite parses the way it was meant to: the line keeps its
 /// block kind, and every visible segment of the selected text has the format
-/// when `on`, or lacks it when not. All rewrites are applied together and
-/// parsed once, so a line is judged in its real block context (a nested list,
-/// a quote). Rewrites must not overlap, which holds because each sits on its
-/// own line or table cell.
+/// when `on`, or lacks it when not. Only the local checkpoint window around
+/// the affected lines is reparsed so large documents never pay a full parse
+/// per format toggle.
 pub(super) fn verify_inline_rewrites(
     content: &str,
     parsed: &ParsedDocument,
@@ -893,8 +892,35 @@ pub(super) fn verify_inline_rewrites(
     kind: InlineTagKind,
     on: bool,
 ) -> Vec<bool> {
-    let mut next = String::with_capacity(content.len() + rewrites.len() * 8);
-    let mut cursor = 0;
+    let mut first_offset = usize::MAX;
+    let mut last_offset = 0usize;
+    for rewrite in rewrites.iter().flatten() {
+        first_offset = first_offset.min(rewrite.0.start);
+        last_offset = last_offset.max(rewrite.0.end);
+    }
+    if first_offset == usize::MAX {
+        return vec![false; rewrites.len()];
+    }
+
+    let first_line_idx = parsed.line_index_at(first_offset).unwrap_or(0);
+    let last_line_idx = parsed
+        .line_index_at(last_offset.saturating_sub(1).max(first_offset))
+        .unwrap_or(first_line_idx);
+    let (cp_line, cp_state) = parsed.local_window_checkpoint(first_line_idx);
+    let win_start = parsed.lines.get(cp_line).map_or(0, |l| l.source.start);
+    let mut win_end = parsed
+        .lines
+        .get((last_line_idx + 1).min(parsed.lines.len().saturating_sub(1)))
+        .map_or(content.len(), |l| l.source.end);
+    if let Some(last_line) = parsed.lines.get(last_line_idx) {
+        if let LineKind::TableRow { ref body, .. } = last_line.kind {
+            win_end = win_end.max(body.table_source.end);
+        }
+    }
+    win_end = win_end.max(last_offset).min(content.len());
+
+    let mut next = String::with_capacity((win_end - win_start) + rewrites.len() * 8);
+    let mut cursor = win_start;
     let mut placed: Vec<Option<(usize, Range<usize>)>> = Vec::with_capacity(rewrites.len());
     for rewrite in rewrites {
         let Some((range, text, sel, _)) = rewrite else {
@@ -907,8 +933,14 @@ pub(super) fn verify_inline_rewrites(
         cursor = range.end;
         placed.push(Some((range.start, start + sel.start..start + sel.end)));
     }
-    next.push_str(&content[cursor..]);
-    let reparsed = crate::markdown::parse_document(&next);
+    next.push_str(&content[cursor..win_end]);
+    let reparsed_lines = ParsedDocument::parse_window_from_state(&next, cp_line, cp_state);
+    let line_at = |offset: usize| -> Option<&ParsedLine> {
+        let i = reparsed_lines.partition_point(|l| l.source.start <= offset);
+        let idx = i.checked_sub(1)?;
+        let line = &reparsed_lines[idx];
+        (offset <= line.source.end).then_some(line)
+    };
 
     placed
         .into_iter()
@@ -916,10 +948,9 @@ pub(super) fn verify_inline_rewrites(
             let Some((old_start, sel)) = place else {
                 return false;
             };
-            let (Some(old_line), Some(new_line)) = (
-                parsed.line_at_offset(old_start),
-                reparsed.line_at_offset(sel.start),
-            ) else {
+            let (Some(old_line), Some(new_line)) =
+                (parsed.line_at_offset(old_start), line_at(sel.start))
+            else {
                 return false;
             };
             if std::mem::discriminant(&old_line.kind) != std::mem::discriminant(&new_line.kind) {

@@ -101,6 +101,7 @@ fn kind_token(kind: &LineKind) -> String {
         }
         LineKind::CodeLine => "kind=CodeLine".to_string(),
         LineKind::HorizontalRule => "kind=HorizontalRule".to_string(),
+        LineKind::Frontmatter { delimiter } => format!("kind=Frontmatter delimiter={delimiter}"),
         LineKind::TableDelimiter => "kind=TableDelimiter".to_string(),
         LineKind::TableRow {
             is_header,
