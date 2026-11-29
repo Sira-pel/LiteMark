@@ -5,7 +5,7 @@ use crate::model::clipboard::clipboard_http_url;
 
 /// Characters that start or end inline Markdown. Pasted text with any of them
 /// goes in verbatim, as it always did, so a Markdown copy keeps its markers.
-const MARKER_CHARS: [char; 8] = ['*', '~', '`', '<', '_', '[', ']', '\\'];
+const MARKER_CHARS: [char; 9] = ['*', '~', '`', '<', '_', '[', ']', '\\', '='];
 
 /// Pasted text made safe for one table cell: line breaks become one space
 /// and a `|` that is not already escaped is escaped, so the row keeps its
@@ -128,12 +128,14 @@ impl DocumentTab {
             }
             return;
         }
-        if !range.is_empty()
-            && !text.contains(['\r', '\n'])
-            && !text.contains(MARKER_CHARS)
-            && self.replace_wysiwyg_selection(range.clone(), &text)
-        {
-            return;
+        if !range.is_empty() {
+            if !text.contains(['\r', '\n']) && !text.contains(MARKER_CHARS) {
+                if self.replace_wysiwyg_selection(range.clone(), &text) {
+                    return;
+                }
+            } else if self.replace_wysiwyg_selection_verbatim(range.clone(), &text) {
+                return;
+            }
         }
         self.edit(range, &text);
     }

@@ -702,6 +702,21 @@ pub fn build_table_context_menu_items(
     items
 }
 
+pub fn prepend_link_context_menu_items(
+    items: &mut Vec<MenuItem>,
+    on_edit_link: impl Fn(&mut App) + 'static + Clone,
+    on_remove_link: impl Fn(&mut App) + 'static + Clone,
+) {
+    let f_edit = on_edit_link.clone();
+    let f_remove = on_remove_link.clone();
+    let link_items = [
+        MenuItem::action("Edit Link", None, Some("Ctrl+K"), move |_, cx| f_edit(cx)),
+        MenuItem::action("Remove Link", None, None, move |_, cx| f_remove(cx)),
+        MenuItem::divider(),
+    ];
+    items.splice(0..0, link_items);
+}
+
 pub fn build_editor_context_menu_items(
     has_selection: bool,
     on_cut: impl Fn(&mut App) + 'static + Clone,

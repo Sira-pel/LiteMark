@@ -21,6 +21,7 @@ impl LiteMarkApp {
         self.cancel_image_drag();
         self.selecting = false;
         self.dismiss_editor_context_menu();
+        self.close_link_editor();
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
             tab.pending_formats = ActiveFormats::default();
             tab.finish_ime_composition();
@@ -105,6 +106,8 @@ impl LiteMarkApp {
             self.close_quick_open(cx);
         } else if self.editor_context_menu.is_some() {
             self.dismiss_editor_context_menu();
+        } else if self.link_editor.is_some() {
+            self.close_link_editor();
         } else if self.workspace_menu_open {
             self.workspace_menu_open = false;
         } else if self.sidebar_menu.is_some() {
@@ -279,6 +282,10 @@ impl LiteMarkApp {
             TextInput::Replace if self.show_find_replace && self.show_replace_row => {
                 Some(self.replace_field.clone())
             }
+            TextInput::LinkLabel if self.link_editor.is_some() => {
+                Some(self.link_label_field.clone())
+            }
+            TextInput::LinkUrl if self.link_editor.is_some() => Some(self.link_url_field.clone()),
             TextInput::Rename if self.rename_target.is_some() || self.save_as_tab.is_some() => {
                 Some(self.rename_field.clone())
             }
@@ -303,6 +310,10 @@ impl LiteMarkApp {
             Some(self.find_field.clone())
         } else if self.replace_field.read(cx).is_focused(window) {
             Some(self.replace_field.clone())
+        } else if self.link_label_field.read(cx).is_focused(window) {
+            Some(self.link_label_field.clone())
+        } else if self.link_url_field.read(cx).is_focused(window) {
+            Some(self.link_url_field.clone())
         } else if self.rename_field.read(cx).is_focused(window) {
             Some(self.rename_field.clone())
         } else if self.create_field.read(cx).is_focused(window) {
@@ -326,6 +337,14 @@ impl LiteMarkApp {
             self.refresh_find();
         } else if field.entity_id() == replace_id {
             self.replace_term = written;
+        } else if field.entity_id() == self.link_label_field.entity_id() {
+            if let Some(editor) = self.link_editor.as_mut() {
+                editor.label = written;
+            }
+        } else if field.entity_id() == self.link_url_field.entity_id() {
+            if let Some(editor) = self.link_editor.as_mut() {
+                editor.url = written;
+            }
         } else if field.entity_id() == self.search_field.entity_id() {
             self.search_query = written;
             self.multi_selection = None;
@@ -908,18 +927,144 @@ impl LiteMarkApp {
         self.table_hover = next;
     }
 
+    /// Open the floating Link Editor popover for the `[label](url)` link under
+    /// the caret (WYSIWYG mode only). Returns `true` if a link was found.
+    pub fn open_link_editor_at_caret(&mut self, cx: &mut App) -> bool {
+        if self.input_blocked() || self.effective_view_mode() != ViewMode::Wysiwyg {
+            return false;
+        }
+        let found = self.active_tab_mut().and_then(|tab| {
+            if tab.is_read_only() || tab.deferred_load {
+                return None;
+            }
+            let sel = tab.selection_range();
+            let link = tab.editable_link_at(sel.start)?;
+            if sel.end > link.full_range.end {
+                return None;
+            }
+            Some((tab.id.clone(), tab.revision, link))
+        });
+        let Some((tab_id, revision, link)) = found else {
+            return false;
+        };
+        let label = link.label.clone();
+        let url = link.url.clone();
+        self.link_label_field
+            .update(cx, |field, _| field.set_text(label.clone()));
+        self.link_url_field
+            .update(cx, |field, _| field.set_text(url.clone()));
+        self.link_editor = Some(LinkEditorState {
+            tab_id,
+            revision,
+            full_range: link.full_range,
+            label,
+            url,
+        });
+        self.pending_link_focus = Some(TextInput::LinkUrl);
+        self.dismiss_editor_context_menu();
+        true
+    }
+
+    pub fn close_link_editor(&mut self) {
+        self.link_editor = None;
+        self.pending_link_focus = None;
+        if matches!(self.field_focus, TextInput::LinkLabel | TextInput::LinkUrl) {
+            self.field_focus = TextInput::Editor;
+            self.field_owns_keys = false;
+            self.applied_focus = None;
+        }
+    }
+
+    pub fn commit_link_editor(&mut self, _cx: &mut App) {
+        let Some(state) = self.link_editor.take() else {
+            return;
+        };
+        self.pending_link_focus = None;
+        if matches!(self.field_focus, TextInput::LinkLabel | TextInput::LinkUrl) {
+            self.field_focus = TextInput::Editor;
+            self.field_owns_keys = false;
+            self.applied_focus = None;
+        }
+        let mut applied = false;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == state.tab_id) {
+            let target_range = if tab.revision == state.revision {
+                Some(state.full_range)
+            } else {
+                tab.editable_link_at(tab.selection_range().start)
+                    .map(|l| l.full_range)
+            };
+            if let Some(range) = target_range {
+                applied = tab.update_link(range, &state.label, &state.url);
+            }
+        }
+        if applied {
+            self.refresh_find();
+        }
+    }
+
+    pub fn unlink_link_editor(&mut self, _cx: &mut App) {
+        let Some(state) = self.link_editor.take() else {
+            return;
+        };
+        self.pending_link_focus = None;
+        if matches!(self.field_focus, TextInput::LinkLabel | TextInput::LinkUrl) {
+            self.field_focus = TextInput::Editor;
+            self.field_owns_keys = false;
+            self.applied_focus = None;
+        }
+        let mut applied = false;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == state.tab_id) {
+            let target_range = if tab.revision == state.revision {
+                Some(state.full_range)
+            } else {
+                tab.editable_link_at(tab.selection_range().start)
+                    .map(|l| l.full_range)
+            };
+            if let Some(range) = target_range {
+                applied = tab.update_link(range, &state.label, "");
+            }
+        }
+        if applied {
+            self.refresh_find();
+        }
+    }
+
+    pub fn unlink_at_caret(&mut self) {
+        self.close_link_editor();
+        let applied = if let Some(tab) = self.active_tab_mut() {
+            let offset = tab.selection_range().start;
+            if let Some(link) = tab.editable_link_at(offset) {
+                tab.update_link(link.full_range, &link.label, "")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if applied {
+            self.refresh_find();
+        }
+    }
+
     pub fn handle_insert_link(&mut self, cx: &mut App) {
+        if self.effective_view_mode() == ViewMode::Wysiwyg && self.open_link_editor_at_caret(cx) {
+            return;
+        }
         // A URL on the clipboard becomes the link's destination.
         let url = cx
             .read_from_clipboard()
             .and_then(|item| item.text())
             .and_then(|text| clipboard_http_url(&text));
+        let had_clipboard_url = url.is_some();
         if let Some(tab) = self.active_tab_mut() {
             tab.link_url_hint = url;
         }
         self.handle_format_cmd("link", cx);
         if let Some(tab) = self.active_tab_mut() {
             tab.link_url_hint = None;
+        }
+        if !had_clipboard_url && self.effective_view_mode() == ViewMode::Wysiwyg {
+            self.open_link_editor_at_caret(cx);
         }
     }
 
@@ -1193,7 +1338,7 @@ impl LiteMarkApp {
     /// so a paste back into a Markdown tab keeps the formatting.
     pub(super) fn selection_clipboard_item(&mut self) -> Option<ClipboardItem> {
         let tab = self.active_tab_mut()?;
-        let markdown = tab.selected_text();
+        let markdown = tab.selected_markdown_for_clipboard();
         if markdown.is_empty() {
             return None;
         }
@@ -1218,10 +1363,15 @@ impl LiteMarkApp {
             self.show_error("PDF files are read-only.");
             return;
         }
+        let mode = self.effective_view_mode();
         if let Some(tab) = self.active_tab_mut() {
             if !tab.cut_selected_picture() {
                 let range = tab.selection_range();
-                tab.edit_removing(range);
+                if mode == ViewMode::Wysiwyg {
+                    tab.delete_wysiwyg_selection(range);
+                } else {
+                    tab.edit_removing(range);
+                }
             }
         }
         self.refresh_find();

@@ -128,6 +128,16 @@ pub(crate) enum PendingAfterSave {
 pub struct EditorContextMenu {
     pub position: Point<Pixels>,
     pub is_table: bool,
+    pub is_link: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkEditorState {
+    pub tab_id: String,
+    pub revision: u64,
+    pub full_range: Range<usize>,
+    pub label: String,
+    pub url: String,
 }
 
 /// Headings of one tab revision, with the `ParseMeta::generation` used in
@@ -248,6 +258,10 @@ pub struct LiteMarkApp {
     pub(crate) scroll_clock: Option<std::time::Instant>,
     pub find_field: Entity<LineField>,
     pub replace_field: Entity<LineField>,
+    pub link_editor: Option<LinkEditorState>,
+    pub link_label_field: Entity<LineField>,
+    pub link_url_field: Entity<LineField>,
+    pub pending_link_focus: Option<TextInput>,
     /// Shared with the editor element, so a frame borrows the hits
     /// instead of copying every match.
     pub find_hits: Rc<[Range<usize>]>,
@@ -487,6 +501,98 @@ impl LiteMarkApp {
                 )
             }
         });
+        let link_label_field = cx.new({
+            let app_handle = app_handle.clone();
+            move |cx| {
+                LineField::new(
+                    cx,
+                    "link-label-field",
+                    "Link text",
+                    Arc::new({
+                        let app_handle = app_handle.clone();
+                        move |text, app| {
+                            let text = text.to_string();
+                            app_handle
+                                .update(app, |this, cx| {
+                                    if let Some(editor) = this.link_editor.as_mut() {
+                                        editor.label = text;
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                        }
+                    }),
+                    Arc::new({
+                        let app_handle = app_handle.clone();
+                        move |_text, _previous, app| {
+                            let app_handle = app_handle.clone();
+                            app.defer(move |app| {
+                                app_handle
+                                    .update(app, |this, cx| {
+                                        this.commit_link_editor(cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            });
+                        }
+                    }),
+                    Arc::new({
+                        let app_handle = app_handle.clone();
+                        move |app| {
+                            app_handle
+                                .update(app, |this, cx| this.claim_field(TextInput::LinkLabel, cx))
+                                .ok();
+                        }
+                    }),
+                )
+            }
+        });
+        let link_url_field = cx.new({
+            let app_handle = app_handle.clone();
+            move |cx| {
+                LineField::new(
+                    cx,
+                    "link-url-field",
+                    "https://...",
+                    Arc::new({
+                        let app_handle = app_handle.clone();
+                        move |text, app| {
+                            let text = text.to_string();
+                            app_handle
+                                .update(app, |this, cx| {
+                                    if let Some(editor) = this.link_editor.as_mut() {
+                                        editor.url = text;
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                        }
+                    }),
+                    Arc::new({
+                        let app_handle = app_handle.clone();
+                        move |_text, _previous, app| {
+                            let app_handle = app_handle.clone();
+                            app.defer(move |app| {
+                                app_handle
+                                    .update(app, |this, cx| {
+                                        this.commit_link_editor(cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            });
+                        }
+                    }),
+                    Arc::new({
+                        let app_handle = app_handle.clone();
+                        move |app| {
+                            app_handle
+                                .update(app, |this, cx| this.claim_field(TextInput::LinkUrl, cx))
+                                .ok();
+                        }
+                    }),
+                )
+            }
+        });
         let rename_field = cx.new({
             let app_handle = app_handle.clone();
             move |cx| {
@@ -702,6 +808,10 @@ impl LiteMarkApp {
             scroll_clock: None,
             find_field,
             replace_field,
+            link_editor: None,
+            link_label_field,
+            link_url_field,
+            pending_link_focus: None,
             find_hits: Vec::new().into(),
             find_index: None,
             find_hits_key: None,
@@ -919,6 +1029,10 @@ impl LiteMarkApp {
             scroll_clock: None,
             find_field: Self::dummy_line_field(cx, "find-field"),
             replace_field: Self::dummy_line_field(cx, "replace-field"),
+            link_editor: None,
+            link_label_field: Self::dummy_line_field(cx, "link-label-field"),
+            link_url_field: Self::dummy_line_field(cx, "link-url-field"),
+            pending_link_focus: None,
             find_hits: Vec::new().into(),
             find_index: None,
             find_hits_key: None,
@@ -1009,6 +1123,8 @@ impl LiteMarkApp {
     fn text_field_focused(&self, window: &Window, cx: &App) -> bool {
         self.find_field.read(cx).is_focused(window)
             || self.replace_field.read(cx).is_focused(window)
+            || self.link_label_field.read(cx).is_focused(window)
+            || self.link_url_field.read(cx).is_focused(window)
             || self.rename_field.read(cx).is_focused(window)
             || self.create_field.read(cx).is_focused(window)
             || self.search_field.read(cx).is_focused(window)

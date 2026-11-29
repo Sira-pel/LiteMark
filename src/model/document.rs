@@ -34,6 +34,7 @@ mod renumber;
 mod table;
 mod typing;
 mod word_nav;
+mod wysiwyg_edit;
 
 pub(crate) use blocks::*;
 use inline_format::*;

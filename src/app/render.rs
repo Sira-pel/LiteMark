@@ -981,6 +981,51 @@ impl Render for LiteMarkApp {
                 });
             }
         };
+        let on_link_apply = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.commit_link_editor(cx);
+                    cx.notify();
+                });
+            }
+        };
+        let on_link_unlink = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.unlink_link_editor(cx);
+                    cx.notify();
+                });
+            }
+        };
+        let on_link_close = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.close_link_editor();
+                    cx.notify();
+                });
+            }
+        };
+        let on_context_edit_link = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.open_link_editor_at_caret(cx);
+                    cx.notify();
+                });
+            }
+        };
+        let on_context_remove_link = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.unlink_at_caret();
+                    cx.notify();
+                });
+            }
+        };
         let on_dismiss_error = {
             let view = view.clone();
             move |cx: &mut App| {
@@ -1701,6 +1746,29 @@ impl Render for LiteMarkApp {
                                     &theme,
                                 ))
                             })
+                            .when(self.link_editor.is_some(), |s| {
+                                let top_offset = if self.show_find_replace {
+                                    if self.show_replace_row {
+                                        px(92.0)
+                                    } else {
+                                        px(56.0)
+                                    }
+                                } else {
+                                    px(8.0)
+                                };
+                                s.child(render_link_editor_popover(
+                                    LinkEditorPopoverProps {
+                                        label_field: self.link_label_field.clone(),
+                                        url_field: self.link_url_field.clone(),
+                                        on_apply: on_link_apply.clone(),
+                                        on_unlink: on_link_unlink.clone(),
+                                        on_close: on_link_close.clone(),
+                                        top_offset,
+                                        window_width,
+                                    },
+                                    &theme,
+                                ))
+                            })
                             .when(self.workspace_menu_open && self.show_sidebar, |parent| {
                                 let recents: Vec<(String, PathBuf)> = self
                                     .workspace_menu_recents
@@ -1830,6 +1898,20 @@ impl Render for LiteMarkApp {
                             .child(render_icon("minimize-2", 14.0, theme.text_muted))
                             .child("Exit Zen Mode")
                             .child(kbd_badge("Esc", &theme))
+                    })
+                    .when(self.link_editor.is_some(), |s| {
+                        s.child(render_link_editor_popover(
+                            LinkEditorPopoverProps {
+                                label_field: self.link_label_field.clone(),
+                                url_field: self.link_url_field.clone(),
+                                on_apply: on_link_apply.clone(),
+                                on_unlink: on_link_unlink.clone(),
+                                on_close: on_link_close.clone(),
+                                top_offset: px(56.0),
+                                window_width,
+                            },
+                            &theme,
+                        ))
                     })
             })
             // Update notice
@@ -2047,7 +2129,7 @@ impl Render for LiteMarkApp {
             })
             .when_some(self.editor_context_menu.clone(), |parent, menu| {
                 let has_selection = active_has_selection;
-                let items = if menu.is_table {
+                let mut items = if menu.is_table {
                     build_table_context_menu_items(
                         has_selection,
                         on_cut.clone(),
@@ -2064,6 +2146,13 @@ impl Render for LiteMarkApp {
                         on_select_all.clone(),
                     )
                 };
+                if menu.is_link {
+                    prepend_link_context_menu_items(
+                        &mut items,
+                        on_context_edit_link.clone(),
+                        on_context_remove_link.clone(),
+                    );
+                }
                 parent.child(render_context_menu(
                     "editor-context-menu".into(),
                     menu.position,
@@ -2202,9 +2291,21 @@ impl LiteMarkApp {
             self.field_owns_keys = false;
             self.applied_focus = None;
         }
+        if self.link_editor.is_none()
+            && matches!(self.field_focus, TextInput::LinkLabel | TextInput::LinkUrl)
+        {
+            self.field_focus = TextInput::Editor;
+            self.field_owns_keys = false;
+            self.applied_focus = None;
+        }
         if self.pending_find_focus && self.show_find_replace {
             self.pending_find_focus = false;
             self.field_focus = TextInput::Find;
+        }
+        if let Some(target) = self.pending_link_focus.take() {
+            if self.link_editor.is_some() {
+                self.field_focus = target;
+            }
         }
         if self.pending_rename_focus && (self.rename_target.is_some() || self.save_as_tab.is_some())
         {
@@ -2276,6 +2377,22 @@ impl LiteMarkApp {
             );
         });
         self.replace_field.update(cx, |field, _cx| {
+            field.set_colors(
+                text_color,
+                placeholder_color,
+                rgba(0x00000000),
+                rgba(0x00000000),
+            );
+        });
+        self.link_label_field.update(cx, |field, _cx| {
+            field.set_colors(
+                text_color,
+                placeholder_color,
+                rgba(0x00000000),
+                rgba(0x00000000),
+            );
+        });
+        self.link_url_field.update(cx, |field, _cx| {
             field.set_colors(
                 text_color,
                 placeholder_color,

@@ -74,7 +74,8 @@ fn cx_new_wysiwyg(content: &str, cursor: usize) -> (Entity<LiteMarkApp>, gpui::V
 
 #[std_test]
 fn wysiwyg_overtype_and_autowrap_do_not_corrupt_hidden_delimiters() {
-    // Typing `]` at `[hello|](url)` must not step into hidden `](url)`.
+    // Typing `]` at `[hello|](url)` must not step into hidden `](url)` and
+    // escapes `]` so the Markdown link stays valid.
     let link = "[hello](url)";
     let (view, mut cx) = cx_new_wysiwyg(link, 6);
     cx.update(|window, cx| {
@@ -84,8 +85,13 @@ fn wysiwyg_overtype_and_autowrap_do_not_corrupt_hidden_delimiters() {
     });
     view.read_with(&cx, |app, _| {
         let tab = app.active_tab().unwrap();
-        assert_eq!(tab.content, "[hello]](url)");
-        assert_eq!(tab.cursor_offset(), 7);
+        assert_eq!(tab.content, "[hello\\]](url)");
+        assert_eq!(tab.cursor_offset(), 8);
+        let parsed = crate::markdown::parse_document(&tab.content);
+        assert_eq!(parsed.lines[0].display_text(&tab.content), "hello]");
+        assert!(parsed.lines[0]
+            .inline_pairs()
+            .any(|p| p.kind == crate::markdown::InlineTagKind::Link));
     });
 
     // Typing `` ` `` at `` ``foo|`` `` must re-fence rather than split `` `` ``.

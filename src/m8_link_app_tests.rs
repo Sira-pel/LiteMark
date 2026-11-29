@@ -54,3 +54,93 @@ fn ctrl_v_of_a_url_over_a_selection_links_it() {
         "see [docs](https://example.com/a) now\n"
     );
 }
+
+#[std_test]
+fn ctrl_k_on_existing_link_opens_editor_and_commits_in_one_undo_step() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut app = LiteMarkApp::test_new("see [docs](https://old.com) now\n", cx);
+        app.settings.view_mode = ViewMode::Wysiwyg;
+        app.active_tab_mut().expect("tab").place(6, false);
+        app
+    });
+    let mut cx = cx.clone();
+
+    view.update(&mut cx, |app, cx| {
+        app.handle_insert_link(cx);
+        let state = app.link_editor.as_ref().expect("link editor opened");
+        assert_eq!(state.label, "docs");
+        assert_eq!(state.url, "https://old.com");
+        assert_eq!(app.pending_link_focus, Some(TextInput::LinkUrl));
+    });
+
+    view.update(&mut cx, |app, cx| {
+        let state = app.link_editor.as_mut().expect("link editor");
+        state.label = "guide".into();
+        state.url = "https://new.com".into();
+        app.commit_link_editor(cx);
+        assert!(app.link_editor.is_none());
+    });
+    assert_eq!(content(&view, &cx), "see [guide](https://new.com) now\n");
+
+    // Single undo restores the original link.
+    view.update(&mut cx, |app, _cx| {
+        app.active_tab_mut().expect("tab").undo();
+    });
+    assert_eq!(content(&view, &cx), "see [docs](https://old.com) now\n");
+}
+
+#[std_test]
+fn link_editor_unlink_and_context_remove_unwrap_link() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut app = LiteMarkApp::test_new("see [docs](https://old.com) now\n", cx);
+        app.settings.view_mode = ViewMode::Wysiwyg;
+        app.active_tab_mut().expect("tab").place(6, false);
+        app
+    });
+    let mut cx = cx.clone();
+
+    view.update(&mut cx, |app, cx| {
+        assert!(app.open_link_editor_at_caret(cx));
+        app.unlink_link_editor(cx);
+        assert!(app.link_editor.is_none());
+    });
+    assert_eq!(content(&view, &cx), "see docs now\n");
+
+    // Undo and test direct context-menu unlink_at_caret.
+    view.update(&mut cx, |app, _cx| {
+        let tab = app.active_tab_mut().expect("tab");
+        tab.undo();
+        tab.place(6, false);
+        app.unlink_at_caret();
+    });
+    assert_eq!(content(&view, &cx), "see docs now\n");
+}
+
+#[std_test]
+fn wysiwyg_cut_writes_balanced_markdown_and_leaves_valid_spans() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut app = LiteMarkApp::test_new("**Hello** world\n", cx);
+        app.settings.view_mode = ViewMode::Wysiwyg;
+        let tab = app.active_tab_mut().expect("tab");
+        tab.caret.range = 4..12; // "llo** wo"
+        tab.caret.reversed = false;
+        app
+    });
+    let mut cx = cx.clone();
+
+    view.update(&mut cx, |app, cx| app.handle_cut(cx));
+    assert_eq!(content(&view, &cx), "**He**rld\n");
+
+    let item = cx.read_from_clipboard().expect("clipboard item");
+    assert_eq!(
+        crate::model::clipboard::paste_text(&item, false).as_deref(),
+        Some("llo wo")
+    );
+    assert_eq!(
+        crate::model::clipboard::paste_text(&item, true).as_deref(),
+        Some("**llo** wo")
+    );
+}

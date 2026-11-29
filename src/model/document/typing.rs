@@ -237,15 +237,33 @@ impl DocumentTab {
                 Some(_) => {
                     let has =
                         |kinds: &[InlineTagKind]| enclosing.iter().any(|p| kinds.contains(&p.kind));
+                    let has_star_emph = enclosing.iter().any(|p| {
+                        matches!(p.kind, InlineTagKind::Bold | InlineTagKind::Italic)
+                            && self.content.as_bytes().get(p.open_delim.start) == Some(&b'*')
+                    });
+                    let has_under_emph = enclosing.iter().any(|p| {
+                        matches!(p.kind, InlineTagKind::Bold | InlineTagKind::Italic)
+                            && self.content.as_bytes().get(p.open_delim.start) == Some(&b'_')
+                    });
+                    let has_bracket_link = enclosing.iter().any(|p| {
+                        p.kind == InlineTagKind::Link
+                            && self.content.as_bytes().get(p.open_delim.start) == Some(&b'[')
+                    });
                     let mut out = text.to_string();
-                    if has(&[InlineTagKind::Bold, InlineTagKind::Italic]) {
+                    if has_star_emph {
                         out = out.replace('*', "\\*");
+                    }
+                    if has_under_emph {
+                        out = out.replace('_', "\\_");
                     }
                     if has(&[InlineTagKind::Strike]) {
                         out = out.replace('~', "\\~");
                     }
                     if has(&[InlineTagKind::Highlight]) {
                         out = out.replace('=', "\\=");
+                    }
+                    if has_bracket_link {
+                        out = out.replace(']', "\\]");
                     }
                     if out != text {
                         escaped = Some(out);
@@ -316,94 +334,6 @@ impl DocumentTab {
         self.edit(range, text);
     }
 
-    /// Replace a WYSIWYG selection that overlaps inline markers by rewriting
-    /// the surrounding spans so unselected text keeps its formats and the
-    /// typed text is inserted plain (`**He**Xld` not `**He*X*rld`).
-    pub(super) fn replace_wysiwyg_selection(&mut self, range: Range<usize>, text: &str) -> bool {
-        let (replace_start, replace_end, slices) = {
-            let parsed = self.parsed();
-            let overlapping = nearby_pair_refs(&parsed, range.clone()).iter().any(|p| {
-                p.kind != InlineTagKind::Link
-                    && p.open_delim.start < range.end
-                    && p.close_delim.end > range.start
-            });
-            if !overlapping {
-                return false;
-            }
-            let group_pairs = collect_group_pairs(&parsed, range.clone());
-            let replace_start = group_pairs
-                .iter()
-                .map(|p| p.open_delim.start)
-                .min()
-                .unwrap_or(range.start)
-                .min(range.start);
-            let replace_end = group_pairs
-                .iter()
-                .map(|p| span_close_end(&parsed, p))
-                .max()
-                .unwrap_or(range.end)
-                .max(range.end);
-            let skip: Vec<Range<usize>> = group_pairs
-                .iter()
-                .flat_map(|p| [p.open_delim.clone(), p.close_delim.clone()])
-                .collect();
-            let segs: Vec<AbsStyledSegment> = parsed
-                .lines_overlapping(replace_start..replace_end)
-                .iter()
-                .flat_map(|l| l.abs_styled_segments())
-                .collect();
-            let local_pairs = nearby_pair_refs(&parsed, replace_start..replace_end);
-            let slices = collect_rewrite_slices(
-                &self.content,
-                &local_pairs,
-                &segs,
-                replace_start..replace_end,
-                range.clone(),
-                &skip,
-                None,
-            );
-            (replace_start, replace_end, slices)
-        };
-        let selected: Vec<&StyledSlice> = slices.iter().filter(|s| s.is_selected).collect();
-        let typed_flags =
-            if !selected.is_empty() && selected.iter().all(|s| s.flags == selected[0].flags) {
-                selected[0].flags
-            } else {
-                FormatFlags::default()
-            };
-        let mut out = Vec::new();
-        let mut replaced = false;
-        for s in slices {
-            if s.is_selected {
-                if !replaced {
-                    out.push(StyledSlice {
-                        text: text.to_string(),
-                        flags: typed_flags,
-                        is_selected: true,
-                    });
-                    replaced = true;
-                }
-            } else {
-                out.push(s);
-            }
-        }
-        if !replaced {
-            return false;
-        }
-        let glued_left = replace_start > 0
-            && self.content[..replace_start]
-                .chars()
-                .next_back()
-                .is_some_and(|c| !c.is_whitespace());
-        let (rendered, sel) = render_styled_slices_with_selection_glued(&out, glued_left);
-        self.edit(replace_start..replace_end, &rendered);
-        self.caret
-            .move_to(floor_boundary(&self.content, replace_start + sel.end));
-        self.pending_formats = ActiveFormats::default();
-        self.refresh_cursor();
-        true
-    }
-
     /// Typing a backtick inside a code span cannot be escaped (backslash is
     /// literal inside code); re-fence the whole span with a longer backtick
     /// run so the span stays intact.
@@ -463,7 +393,7 @@ impl DocumentTab {
         }
         if !self.selection_range().is_empty() {
             let range = self.selection_range();
-            self.edit_removing(range);
+            self.delete_wysiwyg_selection(range);
             return true;
         }
         let cursor = self.cursor_offset();
@@ -573,7 +503,11 @@ impl DocumentTab {
         }
         if !self.selection_range().is_empty() {
             let range = self.selection_range();
-            self.edit_removing(range);
+            if mode == ViewMode::Wysiwyg {
+                self.delete_wysiwyg_selection(range);
+            } else {
+                self.edit_removing(range);
+            }
             return;
         }
         let cursor = self.cursor_offset();
@@ -755,7 +689,8 @@ impl DocumentTab {
             return;
         }
         if !self.caret.range.is_empty() {
-            self.edit(self.selection_range(), "");
+            let range = self.selection_range();
+            self.delete_wysiwyg_selection(range);
         } else {
             let cursor = self.cursor_offset();
             match self.visible_word_step(cursor, false) {
@@ -784,7 +719,8 @@ impl DocumentTab {
             return;
         }
         if !self.caret.range.is_empty() {
-            self.edit(self.selection_range(), "");
+            let range = self.selection_range();
+            self.delete_wysiwyg_selection(range);
         } else {
             let cursor = self.cursor_offset();
             match self.visible_word_step(cursor, true) {
@@ -829,7 +765,7 @@ impl DocumentTab {
                 }
             }
             if target > cursor {
-                self.edit(cursor..target, "");
+                self.delete_wysiwyg_selection(cursor..target);
             }
         }
     }
@@ -839,7 +775,8 @@ impl DocumentTab {
             return;
         }
         if !self.caret.range.is_empty() {
-            self.edit_removing(self.selection_range());
+            let range = self.selection_range();
+            self.delete_wysiwyg_selection(range);
         } else {
             let cursor = self.cursor_offset();
             let target = crate::model::text_ops::home_offset(&self.content, cursor);
@@ -862,7 +799,7 @@ impl DocumentTab {
                 cursor
             };
             if target < end {
-                self.edit_removing(target..end);
+                self.delete_wysiwyg_selection(target..end);
             }
         }
     }
@@ -872,7 +809,8 @@ impl DocumentTab {
             return;
         }
         if !self.caret.range.is_empty() {
-            self.edit(self.selection_range(), "");
+            let range = self.selection_range();
+            self.delete_wysiwyg_selection(range);
         } else {
             let cursor = self.cursor_offset();
             let raw = crate::model::text_ops::line_end(&self.content, cursor);
@@ -892,7 +830,7 @@ impl DocumentTab {
                 raw
             };
             if target > cursor {
-                self.edit(cursor..target, "");
+                self.delete_wysiwyg_selection(cursor..target);
             }
         }
     }
