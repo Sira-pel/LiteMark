@@ -734,3 +734,234 @@ fn clear_formatting_preserves_frontmatter_and_clears_hr_sandwiches_deep_in_doc()
     let (cleared_hr, _) = clear(&doc_src, bold_hr..bold_hr + 4);
     assert_eq!(&cleared_hr[hr_at..], "---\n\ntitle: bold\n\n---\n");
 }
+
+#[test]
+fn ctrl_b_removes_multiline_bold_with_selection_whole_span_or_caret() {
+    let src = "**line 1\nline 2**";
+    for mode in [ViewMode::Wysiwyg, ViewMode::Raw] {
+        // 1. Inner text selected (`line 1\nline 2`)
+        let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
+        doc.set_view_mode(mode);
+        doc.caret.range = 2..15;
+        doc.apply_format_in_mode("bold", mode);
+        assert_eq!(
+            doc.content, "line 1\nline 2",
+            "{mode:?}: inner text selected"
+        );
+        assert_eq!(
+            doc.selection_range(),
+            0..13,
+            "{mode:?}: inner text sel range"
+        );
+
+        // 2. Whole span selected (`**line 1\nline 2**`)
+        let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
+        doc.set_view_mode(mode);
+        doc.caret.range = 0..src.len();
+        doc.apply_format_in_mode("bold", mode);
+        assert_eq!(
+            doc.content, "line 1\nline 2",
+            "{mode:?}: whole span selected"
+        );
+        assert_eq!(
+            doc.selection_range(),
+            0..13,
+            "{mode:?}: whole span sel range"
+        );
+
+        // 3a. Caret inside a word on line 1 (`**li|ne 1\nline 2**`)
+        let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
+        doc.set_view_mode(mode);
+        doc.place(4, false);
+        if mode == ViewMode::Wysiwyg {
+            assert!(doc.active_formats.bold, "{mode:?}: active bold on line 1");
+        }
+        doc.apply_format_in_mode("bold", mode);
+        assert_eq!(
+            doc.content, "line **1**\n**line 2**",
+            "{mode:?}: caret in word on line 1"
+        );
+        assert_eq!(doc.caret.range, 2..2, "{mode:?}: caret preserved on line 1");
+
+        // 3b. Caret inside a word on line 2 (`**line 1\nli|ne 2**`)
+        let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
+        doc.set_view_mode(mode);
+        doc.place(11, false);
+        if mode == ViewMode::Wysiwyg {
+            assert!(doc.active_formats.bold, "{mode:?}: active bold on line 2");
+        }
+        doc.apply_format_in_mode("bold", mode);
+        assert_eq!(
+            doc.content, "**line 1**\nline **2**",
+            "{mode:?}: caret in word on line 2"
+        );
+        assert_eq!(
+            doc.caret.range,
+            13..13,
+            "{mode:?}: caret preserved on line 2"
+        );
+
+        // 3c. Caret on opening delimiter (`|**line 1\nline 2**`)
+        let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
+        doc.set_view_mode(mode);
+        doc.place(0, false);
+        doc.apply_format_in_mode("bold", mode);
+        assert_eq!(doc.content, "line 1\nline 2", "{mode:?}: caret on opener");
+        assert_eq!(doc.caret.range, 0..0);
+    }
+
+    // 3d. Caret inside span outside a word (`**line |1\nline 2**`)
+    // Raw mode unwraps the entire multi-line span (matching single-line Raw).
+    let mut raw = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
+    raw.set_view_mode(ViewMode::Raw);
+    raw.place(7, false);
+    raw.apply_format_in_mode("bold", ViewMode::Raw);
+    assert_eq!(raw.content, "line 1\nline 2");
+    assert_eq!(raw.caret.range, 5..5);
+
+    // WYSIWYG mode performs Word-style exit past the closing run (matching single-line WYSIWYG).
+    let mut wys = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
+    wys.set_view_mode(ViewMode::Wysiwyg);
+    wys.place(15, false);
+    wys.apply_format_in_mode("bold", ViewMode::Wysiwyg);
+    assert_eq!(wys.content, src);
+    assert_eq!(wys.caret.range, src.len()..src.len());
+    assert!(!wys.pending_formats.bold);
+}
+
+#[test]
+fn multiline_inline_toggle_partial_nested_quoted_and_other_formats() {
+    // Partial selection: only line 1 or only line 2
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "**line 1\nline 2**".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 2..8;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "line 1\n**line 2**");
+    assert_eq!(doc.selection_range(), 0..6);
+
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "**line 1\nline 2**".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 9..15;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "**line 1**\nline 2");
+    assert_eq!(doc.selection_range(), 11..17);
+
+    // 3-line bold: unbolding middle line keeps first and third lines bold
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "**line 1\nline 2\nline 3**".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 9..15;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "**line 1**\nline 2\n**line 3**");
+
+    // Quoted multi-line bold preserves `> ` prefixes
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "> **line 1\n> line 2**".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 4..19;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "> line 1\n> line 2");
+
+    // Stacked multi-line bold+italic: Ctrl+B removes bold and preserves italic
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "***line 1\nline 2***".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 3..16;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "*line 1*\n*line 2*");
+
+    // Surrounding text on first and last lines stays untouched
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "before **line 1\nline 2** after".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 9..22;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "before line 1\nline 2 after");
+
+    // Turning bold ON on plain text next to a multi-line bold span must not corrupt it
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "plain **line 1\nline 2**".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 0..5;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "**plain** **line 1\nline 2**");
+
+    // CRLF and trailing space before soft break
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "**line 1\r\nline 2**".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 2..16;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "line 1\r\nline 2");
+
+    let mut doc = DocumentTab::new(
+        "t".into(),
+        "t.md".into(),
+        "**line 1 \nline 2**".into(),
+        None,
+        None,
+    );
+    doc.set_view_mode(M);
+    doc.caret.range = 2..16;
+    doc.apply_format_in_mode("bold", M);
+    assert_eq!(doc.content, "line 1 \nline 2");
+
+    // Other multi-line inline formats + Clear Formatting
+    for (cmd, wrapped) in [
+        ("italic", "*line 1\nline 2*"),
+        ("strike", "~~line 1\nline 2~~"),
+        ("highlight", "==line 1\nline 2=="),
+        ("underline", "<u>line 1\nline 2</u>"),
+        ("code", "`line 1\nline 2`"),
+    ] {
+        let mut doc = DocumentTab::new("t".into(), "t.md".into(), wrapped.into(), None, None);
+        doc.set_view_mode(M);
+        doc.caret.range = 0..wrapped.len();
+        doc.apply_format_in_mode(cmd, M);
+        assert_eq!(doc.content, "line 1\nline 2", "multi-line {cmd} toggle off");
+    }
+
+    assert_eq!(clear("**line 1\nline 2**", 2..15).0, "line 1\nline 2");
+}

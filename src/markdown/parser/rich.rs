@@ -831,13 +831,11 @@ pub(crate) fn resolve_multiline_inline_paragraphs(
     }
 }
 
-fn reparse_paragraph_run(
-    lines: &mut [ParsedLine],
+fn join_paragraph_run(
+    lines: &[ParsedLine],
     text: &str,
     run: std::ops::Range<usize>,
-    ref_index: &RefIndex,
-    scratch: &mut InlineScratch,
-) {
+) -> (String, Vec<(usize, usize, usize, usize)>) {
     let mut joined = String::new();
     let mut spans: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(run.len());
     for k in run.clone() {
@@ -857,6 +855,94 @@ fn reparse_paragraph_run(
         let j_end = joined.len();
         spans.push((k, body_start, j_start, j_end));
     }
+    (joined, spans)
+}
+
+/// Cross-line [`InlinePair`]s (with document-absolute byte offsets) for any
+/// soft-break paragraph runs overlapping `range`.
+pub(crate) fn multiline_inline_pairs_for_lines(
+    lines: &[ParsedLine],
+    text: &str,
+    range: std::ops::Range<usize>,
+    ref_index: &RefIndex,
+) -> Vec<InlinePair> {
+    let mut out = Vec::new();
+    if lines.len() < 2 || range.start >= range.end {
+        return out;
+    }
+    let mut i = range.start.min(lines.len());
+    while i > 0 && is_soft_para_continuation(&lines[i - 1], &lines[i], text) {
+        i -= 1;
+    }
+    let limit = range.end.min(lines.len());
+    let mut scratch = InlineScratch::default();
+    while i < limit {
+        if !is_soft_para_start(&lines[i], text) {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        let mut run_end = i + 1;
+        while run_end < lines.len()
+            && is_soft_para_continuation(&lines[run_end - 1], &lines[run_end], text)
+        {
+            run_end += 1;
+        }
+        i = run_end;
+        if run_end - run_start < 2 {
+            continue;
+        }
+        let trigger_lines = (run_start..run_end)
+            .filter(|&k| line_has_unconsumed_inline_trigger(&lines[k], text))
+            .take(2)
+            .count();
+        if trigger_lines < 2 {
+            continue;
+        }
+        let (joined, spans) = join_paragraph_run(lines, text, run_start..run_end);
+        scratch.clear_inline();
+        parse_inline_with_pulldown(&joined, 0, false, false, ref_index, &mut scratch);
+
+        let map_pos = |pos: usize| -> usize {
+            let idx = spans.partition_point(|&(_, _, _, j_end)| j_end < pos);
+            if let Some(&(k, body_start, j_start, _)) = spans.get(idx) {
+                lines[k].source.start + body_start + pos.saturating_sub(j_start)
+            } else if let Some(&(k, _, _, _)) = spans.last() {
+                lines[k].source.end
+            } else {
+                0
+            }
+        };
+
+        for p in &scratch.inline_pairs {
+            let crosses = spans
+                .iter()
+                .any(|&(_, _, _, j_end)| p.open_delim.start < j_end && p.close_delim.end > j_end);
+            if !crosses {
+                continue;
+            }
+            out.push(InlinePair {
+                kind: p.kind,
+                open_delim: map_pos(p.open_delim.start)..map_pos(p.open_delim.end),
+                inner: map_pos(p.inner.start)..map_pos(p.inner.end),
+                close_delim: map_pos(p.close_delim.start)..map_pos(p.close_delim.end),
+                group_open_start: map_pos(p.group_open_start),
+                group_close_end: map_pos(p.group_close_end),
+            });
+        }
+    }
+    out.sort_by_key(|p| (p.open_delim.start, std::cmp::Reverse(p.close_delim.end)));
+    out
+}
+
+fn reparse_paragraph_run(
+    lines: &mut [ParsedLine],
+    text: &str,
+    run: std::ops::Range<usize>,
+    ref_index: &RefIndex,
+    scratch: &mut InlineScratch,
+) {
+    let (joined, spans) = join_paragraph_run(lines, text, run);
 
     scratch.clear_inline();
     parse_inline_with_pulldown(&joined, 0, false, false, ref_index, scratch);

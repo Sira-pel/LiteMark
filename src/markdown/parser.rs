@@ -1513,6 +1513,29 @@ impl ParsedDocument {
         lines
     }
 
+    /// Cross-line [`InlinePair`]s overlapping `line_range` with document-absolute
+    /// byte offsets. Empty (and O(1)) outside multi-line soft-break paragraphs.
+    pub(crate) fn multiline_inline_pairs_for_lines(
+        &self,
+        text: &str,
+        line_range: std::ops::Range<usize>,
+    ) -> Vec<InlinePair> {
+        rich::multiline_inline_pairs_for_lines(&self.lines, text, line_range, &self.meta.ref_index)
+    }
+
+    /// Cross-line [`InlinePair`]s covering the line at `offset`.
+    pub(crate) fn multiline_inline_pairs_at(&self, text: &str, offset: usize) -> Vec<InlinePair> {
+        let Some(idx) = self.line_index_at(offset) else {
+            return Vec::new();
+        };
+        rich::multiline_inline_pairs_for_lines(
+            &self.lines,
+            text,
+            idx..idx + 1,
+            &self.meta.ref_index,
+        )
+    }
+
     /// Every inline delimiter pair in the document, line by line. Only the
     /// tests want the flat view; the editor looks pairs up by line.
     #[cfg(test)]
