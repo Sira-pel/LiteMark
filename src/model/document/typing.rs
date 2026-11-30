@@ -626,10 +626,13 @@ impl DocumentTab {
                         if next_vis >= self.content.len() {
                             return;
                         }
-                        let next_end = parsed
+                        let (next_vis, next_end) = parsed
                             .line_at_offset(next_vis)
                             .and_then(|l| l.substitution_starting_or_containing(next_vis))
-                            .map_or_else(|| next_grapheme(&self.content, next_vis), |sub| sub.end);
+                            .map_or_else(
+                                || (next_vis, next_grapheme(&self.content, next_vis)),
+                                |sub| (sub.start, sub.end),
+                            );
                         let mut found = None;
                         for pair in line_pair_refs(&parsed, next_vis).iter().rev() {
                             if next_vis < pair.inner.start || next_vis >= pair.inner.end {

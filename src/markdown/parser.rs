@@ -1945,14 +1945,18 @@ impl ParsedDocument {
                         if take_sub {
                             let (sub_range, repl) = next_s.unwrap();
                             si += 1;
-                            if sub_range.end <= cursor || sub_range.start >= clip.end {
+                            if sub_range.end <= cursor
+                                || sub_range.start >= clip.end
+                                || sub_range.start < clip.start
+                                || sub_range.end > clip.end
+                            {
                                 continue;
                             }
                             if sub_range.start > cursor {
                                 out.push_str(&content[cursor..sub_range.start]);
                             }
                             out.push_str(repl);
-                            cursor = cursor.max(sub_range.end.min(clip.end));
+                            cursor = cursor.max(sub_range.end);
                         } else {
                             let hidden = next_h.unwrap();
                             hi += 1;

@@ -336,6 +336,21 @@ impl DocumentTab {
             self.caret.range = vend..vend;
             self.caret.reversed = false;
             self.caret.preferred_col = prefer;
+            return;
+        }
+        if let Some(sub) = line
+            .substitution_ending_or_containing(offset)
+            .filter(|sub| offset > sub.start && offset < sub.end)
+        {
+            let snapped = if offset - sub.start <= sub.end - offset {
+                sub.start
+            } else {
+                sub.end
+            };
+            let prefer = self.caret.preferred_col;
+            self.caret.range = snapped..snapped;
+            self.caret.reversed = false;
+            self.caret.preferred_col = prefer;
         }
     }
 
@@ -582,7 +597,10 @@ impl DocumentTab {
     }
 
     pub fn select_word(&mut self) {
-        let range = crate::model::text_ops::word_extent(&self.content, self.cursor_offset());
+        let cursor = self.cursor_offset();
+        let range = self
+            .visible_word_extent(cursor)
+            .unwrap_or_else(|| crate::model::text_ops::word_extent(&self.content, cursor));
         self.caret.range = range;
         self.caret.reversed = false;
         self.caret.preferred_col = None;

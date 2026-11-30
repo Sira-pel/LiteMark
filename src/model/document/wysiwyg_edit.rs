@@ -1678,4 +1678,55 @@ mod tests {
         tab5.move_right_in_mode(false, ViewMode::Raw);
         assert_eq!(tab5.cursor_offset(), 3);
     }
+
+    #[test]
+    fn html_entity_word_nav_word_delete_select_word_and_mode_switch_snap() {
+        // Ctrl+Right / Ctrl+Left must cross `&mdash;` without getting trapped.
+        let mut tab = wysiwyg_tab("a &mdash; b");
+        tab.place(2, false);
+        tab.move_word_right(false);
+        assert_eq!(tab.cursor_offset(), 9);
+        tab.move_word_left(false);
+        assert_eq!(tab.cursor_offset(), 2);
+
+        // Ctrl+Delete / Ctrl+Backspace remove `&mdash;` atomically.
+        let mut del_r = wysiwyg_tab("a &mdash; b");
+        del_r.place(2, false);
+        del_r.delete_word_right();
+        assert_eq!(del_r.content, "a  b");
+
+        let mut del_l = wysiwyg_tab("a &mdash; b");
+        del_l.place(9, false);
+        del_l.delete_word_left();
+        assert_eq!(del_l.content, "a  b");
+
+        // Compound word `&eacute;lan` ("élan") steps and selects as one whole word.
+        let mut word = wysiwyg_tab("go &eacute;lan now");
+        word.place(3, false);
+        word.move_word_right(false);
+        assert_eq!(word.cursor_offset(), 14);
+        word.move_word_left(false);
+        assert_eq!(word.cursor_offset(), 3);
+        word.place(3, false);
+        word.select_word();
+        assert_eq!(word.selection_range(), 3..14);
+        assert_eq!(word.selected_visible_text(), "\u{e9}lan");
+
+        // Partial raw range inside an entity must not emit the full decoded glyph in visible_text.
+        word.caret.range = 4..10; // "eacute"
+        assert_eq!(word.selected_visible_text(), "eacute");
+        assert_eq!(word.selected_markdown_for_clipboard(), "eacute");
+
+        // Switching Raw -> WYSIWYG with caret mid-entity snaps to an edge so Delete is atomic.
+        let mut mode_tab = wysiwyg_tab("a &mdash; b");
+        mode_tab.set_view_mode(ViewMode::Raw);
+        mode_tab.place(5, false); // inside `&mdash;` (2..9)
+        mode_tab.set_view_mode(ViewMode::Wysiwyg);
+        assert!(mode_tab.cursor_offset() == 2 || mode_tab.cursor_offset() == 9);
+
+        let mut mid_del = wysiwyg_tab("a &mdash; b");
+        mid_del.caret.move_to(5);
+        mid_del.delete_forward_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(mid_del.content, "a  b");
+    }
 }

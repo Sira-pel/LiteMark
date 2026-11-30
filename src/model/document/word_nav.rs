@@ -8,7 +8,10 @@ use crate::model::text_ops::{word_left, word_right};
 struct VisibleChar {
     /// Byte index in [`VisibleRun::text`].
     vis: usize,
-    /// Source range of the character.
+    /// Display byte length in [`VisibleRun::text`] (differs from `end - start`
+    /// for atomic HTML entity substitutions).
+    vis_len: usize,
+    /// Source range of the character or substitution.
     start: usize,
     end: usize,
 }
@@ -26,24 +29,20 @@ impl VisibleRun {
             .iter()
             .take_while(|c| c.start < at)
             .last()
-            .map_or(0, |c| c.vis + (c.end - c.start))
+            .map_or(0, |c| c.vis + c.vis_len)
     }
 
     fn char_at(&self, vis: usize) -> Option<&VisibleChar> {
-        self.chars.iter().find(|c| c.vis == vis)
+        self.chars
+            .iter()
+            .find(|c| c.vis <= vis && vis < c.vis + c.vis_len)
     }
 
     fn char_ending_at(&self, vis: usize) -> Option<&VisibleChar> {
         self.chars
             .iter()
             .rev()
-            .find(|c| c.vis + c.text_len() == vis)
-    }
-}
-
-impl VisibleChar {
-    fn text_len(&self) -> usize {
-        self.end - self.start
+            .find(|c| c.vis < vis && vis <= c.vis + c.vis_len)
     }
 }
 
@@ -91,23 +90,72 @@ impl DocumentTab {
             let mut text = String::new();
             let mut chars = Vec::new();
             let slice = content.get(span.clone())?;
-            for (off, ch) in slice.char_indices() {
+            let subs = line.substitutions();
+            let mut sub_idx = 0usize;
+            let mut off = 0usize;
+            while off < slice.len() {
                 let start = span.start + off;
                 if line
                     .hidden_ranges_abs()
                     .any(|r| r.start <= start && start < r.end)
                 {
+                    let ch = slice[off..].chars().next()?;
+                    off += ch.len_utf8();
                     continue;
                 }
+                while subs
+                    .get(sub_idx)
+                    .is_some_and(|s| line.source.start + s.range.end as usize <= start)
+                {
+                    sub_idx += 1;
+                }
+                if let Some(sub) = subs.get(sub_idx) {
+                    let sub_range = sub.range.to_abs(line.source.start);
+                    if sub_range.start == start && sub_range.end <= span.end {
+                        let repl = sub.replacement.as_ref();
+                        chars.push(VisibleChar {
+                            vis: text.len(),
+                            vis_len: repl.len(),
+                            start: sub_range.start,
+                            end: sub_range.end,
+                        });
+                        text.push_str(repl);
+                        off = sub_range.end - span.start;
+                        sub_idx += 1;
+                        continue;
+                    }
+                }
+                let ch = slice[off..].chars().next()?;
+                let char_len = ch.len_utf8();
                 chars.push(VisibleChar {
                     vis: text.len(),
+                    vis_len: char_len,
                     start,
-                    end: start + ch.len_utf8(),
+                    end: start + char_len,
                 });
                 text.push(ch);
+                off += char_len;
             }
             Some(VisibleRun { text, chars })
         })
+    }
+
+    /// Source range of the visible word (or punctuation/whitespace run) at `origin`,
+    /// keeping atomic display substitutions intact. Returns `None` outside WYSIWYG
+    /// or when the visible run is empty.
+    pub(super) fn visible_word_extent(&mut self, origin: usize) -> Option<Range<usize>> {
+        let run = self.visible_run_at(origin)?;
+        if run.text.is_empty() {
+            return None;
+        }
+        let idx = run.index_of(origin);
+        let extent = crate::model::text_ops::word_extent(&run.text, idx);
+        if extent.is_empty() {
+            return None;
+        }
+        let first = run.char_at(extent.start)?;
+        let last = run.char_ending_at(extent.end)?;
+        Some(first.start..last.end)
     }
 
     /// The visible word left or right of `origin`, as a source range.
