@@ -620,9 +620,7 @@ pub(crate) fn resolve_ref_lines(
     for idx in start..end {
         let raw_line = &text[lines[idx].source.clone()];
         let bytes = raw_line.as_bytes();
-        if !bytes.contains(&b'[')
-            && !bytes.contains(&b']')
-            && lines[idx].link_hits_arc().is_none()
+        if !bytes.contains(&b'[') && !bytes.contains(&b']') && lines[idx].link_hits_arc().is_none()
         {
             continue;
         }
