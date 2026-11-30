@@ -930,7 +930,10 @@ impl LiteMarkApp {
     /// Open the floating Link Editor popover for the `[label](url)` link under
     /// the caret (WYSIWYG mode only). Returns `true` if a link was found.
     pub fn open_link_editor_at_caret(&mut self, cx: &mut App) -> bool {
-        if self.input_blocked() || self.effective_view_mode() != ViewMode::Wysiwyg {
+        if self.input_blocked()
+            || self.field_owns_keys
+            || self.effective_view_mode() != ViewMode::Wysiwyg
+        {
             return false;
         }
         let found = self.active_tab_mut().and_then(|tab| {
@@ -987,14 +990,8 @@ impl LiteMarkApp {
         }
         let mut applied = false;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == state.tab_id) {
-            let target_range = if tab.revision == state.revision {
-                Some(state.full_range)
-            } else {
-                tab.editable_link_at(tab.selection_range().start)
-                    .map(|l| l.full_range)
-            };
-            if let Some(range) = target_range {
-                applied = tab.update_link(range, &state.label, &state.url);
+            if tab.revision == state.revision {
+                applied = tab.update_link(state.full_range, &state.label, &state.url);
             }
         }
         if applied {
@@ -1014,14 +1011,8 @@ impl LiteMarkApp {
         }
         let mut applied = false;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == state.tab_id) {
-            let target_range = if tab.revision == state.revision {
-                Some(state.full_range)
-            } else {
-                tab.editable_link_at(tab.selection_range().start)
-                    .map(|l| l.full_range)
-            };
-            if let Some(range) = target_range {
-                applied = tab.update_link(range, &state.label, "");
+            if tab.revision == state.revision {
+                applied = tab.update_link(state.full_range, &state.label, "");
             }
         }
         if applied {

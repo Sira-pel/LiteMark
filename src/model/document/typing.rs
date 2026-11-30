@@ -228,48 +228,44 @@ impl DocumentTab {
                 .collect();
             // The innermost span decides for code (its content is literal);
             // otherwise every enclosing span's own marker needs escaping.
-            match enclosing.last().map(|p| p.kind) {
-                Some(InlineTagKind::Code) => {
-                    if text.contains('`') {
-                        refence_pair = enclosing.last().map(|p| (*p).clone());
-                    }
+            if let Some(code_pair) = enclosing.iter().find(|p| p.kind == InlineTagKind::Code) {
+                if text.contains('`') {
+                    refence_pair = Some((*code_pair).clone());
                 }
-                Some(_) => {
-                    let has =
-                        |kinds: &[InlineTagKind]| enclosing.iter().any(|p| kinds.contains(&p.kind));
-                    let has_star_emph = enclosing.iter().any(|p| {
-                        matches!(p.kind, InlineTagKind::Bold | InlineTagKind::Italic)
-                            && self.content.as_bytes().get(p.open_delim.start) == Some(&b'*')
-                    });
-                    let has_under_emph = enclosing.iter().any(|p| {
-                        matches!(p.kind, InlineTagKind::Bold | InlineTagKind::Italic)
-                            && self.content.as_bytes().get(p.open_delim.start) == Some(&b'_')
-                    });
-                    let has_bracket_link = enclosing.iter().any(|p| {
-                        p.kind == InlineTagKind::Link
-                            && self.content.as_bytes().get(p.open_delim.start) == Some(&b'[')
-                    });
-                    let mut out = text.to_string();
-                    if has_star_emph {
-                        out = out.replace('*', "\\*");
-                    }
-                    if has_under_emph {
-                        out = out.replace('_', "\\_");
-                    }
-                    if has(&[InlineTagKind::Strike]) {
-                        out = out.replace('~', "\\~");
-                    }
-                    if has(&[InlineTagKind::Highlight]) {
-                        out = out.replace('=', "\\=");
-                    }
-                    if has_bracket_link {
-                        out = out.replace(']', "\\]");
-                    }
-                    if out != text {
-                        escaped = Some(out);
-                    }
+            } else if !enclosing.is_empty() {
+                let has =
+                    |kinds: &[InlineTagKind]| enclosing.iter().any(|p| kinds.contains(&p.kind));
+                let has_star_emph = enclosing.iter().any(|p| {
+                    matches!(p.kind, InlineTagKind::Bold | InlineTagKind::Italic)
+                        && self.content.as_bytes().get(p.open_delim.start) == Some(&b'*')
+                });
+                let has_under_emph = enclosing.iter().any(|p| {
+                    matches!(p.kind, InlineTagKind::Bold | InlineTagKind::Italic)
+                        && self.content.as_bytes().get(p.open_delim.start) == Some(&b'_')
+                });
+                let has_bracket_link = enclosing.iter().any(|p| {
+                    p.kind == InlineTagKind::Link
+                        && self.content.as_bytes().get(p.open_delim.start) == Some(&b'[')
+                });
+                let mut out = text.to_string();
+                if has_star_emph {
+                    out = out.replace('*', "\\*");
                 }
-                None => {}
+                if has_under_emph {
+                    out = out.replace('_', "\\_");
+                }
+                if has(&[InlineTagKind::Strike]) {
+                    out = out.replace('~', "\\~");
+                }
+                if has(&[InlineTagKind::Highlight]) {
+                    out = out.replace('=', "\\=");
+                }
+                if has_bracket_link {
+                    out = out.replace(']', "\\]");
+                }
+                if out != text {
+                    escaped = Some(out);
+                }
             }
         }
         if let Some(pair) = refence_pair {

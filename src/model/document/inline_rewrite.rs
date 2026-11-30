@@ -240,7 +240,7 @@ pub(super) fn sel_overlap(
 /// at a word edge cannot write `aa** bb` or `***aa **bb`. Underline stays
 /// on the peeled space so `<u>` can still wrap the whole phrase.
 pub(super) fn peel_flanking_whitespace(slices: Vec<WorkSlice>) -> Vec<WorkSlice> {
-    if slices.len() <= 1 {
+    if slices.is_empty() {
         return slices;
     }
     let mut out = Vec::new();
@@ -431,9 +431,18 @@ pub(super) fn render_work_slices(
         return String::new();
     }
     if merged.len() == 1 {
-        let s = &merged[0];
-        let (prefix, suffix) = wrap_delimiters(&s.flags);
-        return wrap_work_slice(s, &prefix, &suffix, offset, sel_range, include_wraps_in_sel);
+        let peeled = peel_flanking_whitespace(merged);
+        if peeled.len() == 1 {
+            let s = &peeled[0];
+            let flags = if s.flags.flanking_sensitive() && s.text.chars().all(char::is_whitespace) {
+                s.flags.glue()
+            } else {
+                s.flags
+            };
+            let (prefix, suffix) = wrap_delimiters(&flags);
+            return wrap_work_slice(s, &prefix, &suffix, offset, sel_range, include_wraps_in_sel);
+        }
+        return render_work_slices(&peeled, sel_range, offset, glued_left, include_wraps_in_sel);
     }
 
     let all_underline = merged.iter().all(|s| s.flags.underline);

@@ -144,3 +144,34 @@ fn wysiwyg_cut_writes_balanced_markdown_and_leaves_valid_spans() {
         Some("**llo** wo")
     );
 }
+
+#[std_test]
+fn link_editor_blocks_undo_when_focused_and_closes_if_doc_changes() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut app = LiteMarkApp::test_new("see [docs](https://old.com) now\n", cx);
+        app.settings.view_mode = ViewMode::Wysiwyg;
+        app.active_tab_mut().expect("tab").place(6, false);
+        app
+    });
+    let mut cx = cx.clone();
+
+    view.update(&mut cx, |app, cx| {
+        assert!(app.open_link_editor_at_caret(cx));
+        app.field_focus = crate::model::session::TextInput::LinkUrl;
+        app.field_owns_keys = true;
+        // Ctrl+K while Link Editor owns keys must not reset the open popover.
+        assert!(!app.open_link_editor_at_caret(cx));
+        if let Some(st) = app.link_editor.as_mut() {
+            st.url = "https://edited.com".into();
+        }
+        // Undo while LinkUrl owns keys must not mutate the document behind the popover.
+        app.handle_format_cmd("undo", cx);
+        assert!(app.link_editor.is_some());
+        // If focus returns to editor and an edit occurs, stale popover closes.
+        app.field_focus = crate::model::session::TextInput::Editor;
+        app.field_owns_keys = false;
+        app.handle_format_cmd("bold", cx);
+        assert!(app.link_editor.is_none());
+    });
+}

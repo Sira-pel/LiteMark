@@ -125,6 +125,16 @@ impl LiteMarkApp {
         match outcome {
             DispatchOutcome::ReadOnly => self.show_error("PDF files are read-only."),
             DispatchOutcome::Applied => {
+                if let Some(state) = &self.link_editor {
+                    let stale = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == state.tab_id)
+                        .is_some_and(|t| t.revision != state.revision);
+                    if stale {
+                        self.close_link_editor();
+                    }
+                }
                 self.refresh_find();
             }
             DispatchOutcome::Swallowed | DispatchOutcome::Ignored => {}

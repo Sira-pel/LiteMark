@@ -43,14 +43,64 @@ fn escape_for_flags(text: &str, flags: &FormatFlags, in_bracket_link: bool) -> S
     out
 }
 
+fn subtract_flags(mut flags: FormatFlags, strip: FormatFlags) -> FormatFlags {
+    if strip.bold {
+        flags.bold = false;
+    }
+    if strip.italic {
+        flags.italic = false;
+    }
+    if strip.underline {
+        flags.underline = false;
+    }
+    if strip.strike {
+        flags.strike = false;
+    }
+    if strip.highlight {
+        flags.highlight = false;
+    }
+    if strip.code {
+        flags.code = false;
+    }
+    flags
+}
+
+fn line_at_offset_or_ending(parsed: &ParsedDocument, offset: usize) -> Option<&ParsedLine> {
+    let idx = parsed
+        .lines
+        .partition_point(|l| l.source.start <= offset)
+        .checked_sub(1)?;
+    parsed.lines.get(idx)
+}
+
+fn merge_touching_delimiters(left: &str, right: &str) -> Option<(usize, usize)> {
+    for (close, open) in [("</u>", "<u>"), ("**", "**"), ("~~", "~~"), ("==", "==")] {
+        if left.ends_with(close) && right.starts_with(open) {
+            if close == "**" && (left.ends_with("***") || right.starts_with("***")) {
+                continue;
+            }
+            return Some((close.len(), open.len()));
+        }
+    }
+    if left.ends_with('*')
+        && !left.ends_with("**")
+        && right.starts_with('*')
+        && !right.starts_with("**")
+    {
+        return Some((1, 1));
+    }
+    None
+}
+
 /// Collect the surviving `StyledSlice`s for `keep_range` inside `line`,
 /// stripping delimiters of any overlapping non-link pairs so callers can
 /// re-render `keep_range` with balanced Markdown delimiters.
-fn styled_slices_for_subrange(
+fn styled_slices_for_subrange_minus(
     content: &str,
     parsed: &ParsedDocument,
     line: &ParsedLine,
     keep_range: Range<usize>,
+    strip_flags: FormatFlags,
 ) -> Vec<StyledSlice> {
     if keep_range.is_empty() {
         return Vec::new();
@@ -102,19 +152,22 @@ fn styled_slices_for_subrange(
     .filter(|s| s.is_selected)
     .map(|mut s| {
         s.is_selected = false;
+        s.flags = subtract_flags(s.flags, strip_flags);
         s
     })
     .collect()
 }
 
 /// Rewrite `keep_range` inside `line` into balanced Markdown (without outer
-/// link wrappers; use for link labels or plain-text regions).
-fn rewrite_styled_subrange(
+/// link wrappers; use for link labels or plain-text regions), subtracting
+/// `strip_flags` when the caller supplies an enclosing wrapper.
+fn rewrite_styled_subrange_minus(
     content: &str,
     parsed: &ParsedDocument,
     line: &ParsedLine,
     keep_range: Range<usize>,
     glued_left: bool,
+    strip_flags: FormatFlags,
 ) -> String {
     if keep_range.is_empty() {
         return String::new();
@@ -127,8 +180,27 @@ fn rewrite_styled_subrange(
     if !has_non_link {
         return content[keep_range].to_string();
     }
-    let slices = styled_slices_for_subrange(content, parsed, line, keep_range);
+    let slices = styled_slices_for_subrange_minus(content, parsed, line, keep_range, strip_flags);
     render_styled_slices_with_selection_glued(&slices, glued_left).0
+}
+
+/// Rewrite `keep_range` inside `line` into balanced Markdown (without outer
+/// link wrappers; use for link labels or plain-text regions).
+fn rewrite_styled_subrange(
+    content: &str,
+    parsed: &ParsedDocument,
+    line: &ParsedLine,
+    keep_range: Range<usize>,
+    glued_left: bool,
+) -> String {
+    rewrite_styled_subrange_minus(
+        content,
+        parsed,
+        line,
+        keep_range,
+        glued_left,
+        FormatFlags::default(),
+    )
 }
 
 /// Expand any non-link pairs on `line` strictly crossed by `boundary` (`keep_left`
@@ -258,10 +330,16 @@ fn line_fragment_to_markdown(
         let inner_start = frag.start.max(link.inner.start);
         let inner_end = frag.end.min(link.inner.end);
         if inner_end > inner_start {
-            let inner_md =
-                rewrite_styled_subrange(content, parsed, line, inner_start..inner_end, false);
             let outer_flags =
                 enclosing_non_link_flags(line, &(link.open_delim.start..link.close_delim.end));
+            let inner_md = rewrite_styled_subrange_minus(
+                content,
+                parsed,
+                line,
+                inner_start..inner_end,
+                false,
+                outer_flags,
+            );
             let (open, close) = wrap_delimiters(&outer_flags);
             out.push_str(&open);
             out.push('[');
@@ -368,30 +446,48 @@ impl DocumentTab {
             return self.selected_text();
         }
         let parsed = self.parsed();
-        let Some(first_line) = parsed.line_at_offset(range.start) else {
+        let Some(first_line) = line_at_offset_or_ending(&parsed, range.start) else {
             return self.selected_text();
         };
         let last_probe = range.end.saturating_sub(1).max(range.start);
-        let Some(last_line) = parsed.line_at_offset(last_probe) else {
+        let Some(last_line) = line_at_offset_or_ending(&parsed, last_probe) else {
             return self.selected_text();
         };
         if first_line.line_index == last_line.line_index {
-            line_fragment_to_markdown(&self.content, &parsed, first_line, range)
+            let body_end = range.end.min(first_line.source.end);
+            let body = if range.start < body_end {
+                line_fragment_to_markdown(&self.content, &parsed, first_line, range.start..body_end)
+            } else {
+                String::new()
+            };
+            let tail = &self.content[body_end.max(range.start)..range.end];
+            format!("{body}{tail}")
         } else {
-            let first_part = line_fragment_to_markdown(
-                &self.content,
-                &parsed,
-                first_line,
-                range.start..first_line.source.end,
-            );
-            let middle = &self.content[first_line.source.end..last_line.source.start];
-            let last_part = line_fragment_to_markdown(
-                &self.content,
-                &parsed,
-                last_line,
-                last_line.source.start..range.end,
-            );
-            format!("{first_part}{middle}{last_part}")
+            let first_part = if range.start < first_line.source.end {
+                line_fragment_to_markdown(
+                    &self.content,
+                    &parsed,
+                    first_line,
+                    range.start..first_line.source.end,
+                )
+            } else {
+                String::new()
+            };
+            let middle =
+                &self.content[range.start.max(first_line.source.end)..last_line.source.start];
+            let last_body_end = range.end.min(last_line.source.end);
+            let last_part = if last_line.source.start < last_body_end {
+                line_fragment_to_markdown(
+                    &self.content,
+                    &parsed,
+                    last_line,
+                    last_line.source.start..last_body_end,
+                )
+            } else {
+                String::new()
+            };
+            let last_tail = &self.content[last_body_end..range.end];
+            format!("{first_part}{middle}{last_part}{last_tail}")
         }
     }
 
@@ -470,9 +566,9 @@ impl DocumentTab {
 
         let plan: Option<Plan> = {
             let parsed = self.parsed();
-            let first_line = parsed.line_at_offset(range.start);
+            let first_line = line_at_offset_or_ending(&parsed, range.start);
             let last_probe = range.end.saturating_sub(1).max(range.start);
-            let last_line = parsed.line_at_offset(last_probe);
+            let last_line = line_at_offset_or_ending(&parsed, last_probe);
             let (Some(first_line), Some(last_line)) = (first_line, last_line) else {
                 return false;
             };
@@ -601,16 +697,34 @@ impl DocumentTab {
                             start = start.min(p.open_delim.start);
                         }
                     }
-                    let inner_left = rewrite_styled_subrange(
+                    let glued = start > 0
+                        && self.content[..start]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| !c.is_whitespace());
+                    let prefix_inner = if start < link.open_delim.start {
+                        rewrite_styled_subrange_minus(
+                            &self.content,
+                            &parsed,
+                            first_line,
+                            start..link.open_delim.start,
+                            glued,
+                            outer_flags,
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let inner_left = rewrite_styled_subrange_minus(
                         &self.content,
                         &parsed,
                         first_line,
                         link.inner.start..range.start,
                         false,
+                        outer_flags,
                     );
                     let (open, close) = wrap_delimiters(&outer_flags);
                     let md = format!(
-                        "{open}[{inner_left}{}{close}",
+                        "{open}{prefix_inner}[{inner_left}{}{close}",
                         &self.content[link.close_delim.clone()]
                     );
                     (start, md)
@@ -649,16 +763,29 @@ impl DocumentTab {
                             end = end.max(p.close_delim.end);
                         }
                     }
-                    let inner_right = rewrite_styled_subrange(
+                    let inner_right = rewrite_styled_subrange_minus(
                         &self.content,
                         &parsed,
                         last_line,
                         range.end..link.inner.end,
                         false,
+                        outer_flags,
                     );
+                    let suffix_inner = if end > link.close_delim.end {
+                        rewrite_styled_subrange_minus(
+                            &self.content,
+                            &parsed,
+                            last_line,
+                            link.close_delim.end..end,
+                            false,
+                            outer_flags,
+                        )
+                    } else {
+                        String::new()
+                    };
                     let (open, close) = wrap_delimiters(&outer_flags);
                     let md = format!(
-                        "{open}[{inner_right}{}{close}",
+                        "{open}[{inner_right}{}{suffix_inner}{close}",
                         &self.content[link.close_delim.clone()]
                     );
                     (end, md)
@@ -678,8 +805,21 @@ impl DocumentTab {
                     (edge, md)
                 };
 
-                let replacement = format!("{left_md}{text}{right_md}");
-                let caret = left_start + left_md.len() + text.len();
+                let (replacement, caret) = if text.is_empty() {
+                    if let Some((strip_l, strip_r)) = merge_touching_delimiters(&left_md, &right_md)
+                    {
+                        let l = &left_md[..left_md.len() - strip_l];
+                        let r = &right_md[strip_r..];
+                        (format!("{l}{r}"), left_start + l.len())
+                    } else {
+                        (format!("{left_md}{right_md}"), left_start + left_md.len())
+                    }
+                } else {
+                    (
+                        format!("{left_md}{text}{right_md}"),
+                        left_start + left_md.len() + text.len(),
+                    )
+                };
                 Some(Plan::LinkSplit {
                     edit_range: left_start..right_end,
                     replacement,
@@ -949,10 +1089,11 @@ impl DocumentTab {
                 trimmed[split_at..].to_string(),
             )
         };
+        let label_range = pair.open_delim.end..pair.close_delim.start;
         Some(EditableLink {
             full_range: pair.open_delim.start..pair.close_delim.end,
-            label_range: pair.inner.clone(),
-            label: self.content[pair.inner].to_string(),
+            label: self.content[label_range.clone()].to_string(),
+            label_range,
             url,
             title_tail,
         })
@@ -976,33 +1117,29 @@ impl DocumentTab {
             .unwrap_or_default();
         let label = new_label.trim_matches(['\r', '\n']);
         let url = new_url.trim();
-        let replacement = if url.is_empty() {
-            label.to_string()
+        let (replacement, caret) = if url.is_empty() {
+            let len = label.len();
+            (label.to_string(), full_range.start + len)
         } else {
             let safe_label = if label.is_empty() {
                 url.to_string()
             } else {
                 escape_unescaped_brackets(label)
             };
-            let formatted_url =
-                if url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
-                    format!("<{}>", url.replace(['<', '>'], ""))
-                } else {
-                    url.to_string()
-                };
-            format!("[{safe_label}]({formatted_url}{title_tail})")
+            let formatted_url = if url
+                .contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>'))
+            {
+                format!("<{}>", url.replace(['<', '>'], ""))
+            } else {
+                url.to_string()
+            };
+            let caret = full_range.start + 1 + safe_label.len();
+            (
+                format!("[{safe_label}]({formatted_url}{title_tail})"),
+                caret,
+            )
         };
         self.history.seal();
-        let caret = if url.is_empty() {
-            full_range.start + replacement.len()
-        } else {
-            let label_len = if label.is_empty() {
-                url.len()
-            } else {
-                escape_unescaped_brackets(label).len()
-            };
-            full_range.start + 1 + label_len
-        };
         self.edit(full_range, &replacement);
         self.caret.move_to(floor_boundary(&self.content, caret));
         self.pending_formats = ActiveFormats::default();
@@ -1011,27 +1148,113 @@ impl DocumentTab {
     }
 }
 
-/// Escape any unescaped `[` or `]` so the link label stays balanced inside `[...]`.
+/// Escape any unescaped `[` or `]` so the link label stays balanced inside
+/// `[...]`, while keeping inline code spans, linked images `![alt](url)`, and
+/// trailing backslash escapes intact.
 fn escape_unescaped_brackets(s: &str) -> String {
+    let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
-    let mut escaped = false;
-    for ch in s.chars() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            if i + 1 < bytes.len() {
+                let ch_len = s[i + 1..].chars().next().map_or(1, char::len_utf8);
+                out.push_str(&s[i..i + 1 + ch_len]);
+                i += 1 + ch_len;
+            } else {
+                // Trailing unescaped `\` would escape the link's closing `]`.
+                out.push_str("\\\\");
+                i += 1;
+            }
             continue;
         }
-        if ch == '\\' {
-            out.push(ch);
-            escaped = true;
-        } else if ch == '[' || ch == ']' {
-            out.push('\\');
-            out.push(ch);
-        } else {
-            out.push(ch);
+        if b == b'`' {
+            let tick_start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let width = i - tick_start;
+            let mut cur = i;
+            let mut closed = None;
+            while cur < bytes.len() {
+                if bytes[cur] == b'`' {
+                    let s_pos = cur;
+                    while cur < bytes.len() && bytes[cur] == b'`' {
+                        cur += 1;
+                    }
+                    if cur - s_pos == width {
+                        closed = Some(cur);
+                        break;
+                    }
+                } else {
+                    cur += 1;
+                }
+            }
+            let end = closed.unwrap_or(i);
+            out.push_str(&s[tick_start..end]);
+            i = end;
+            continue;
         }
+        if b == b'!' && bytes.get(i + 1) == Some(&b'[') {
+            if let Some(close_alt) = find_unescaped_close_bracket(bytes, i + 1) {
+                if bytes.get(close_alt + 1) == Some(&b'(') {
+                    if let Some(close_paren) = find_unescaped_close_paren(bytes, close_alt + 1) {
+                        out.push_str(&s[i..close_paren + 1]);
+                        i = close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if b == b'[' || b == b']' {
+            out.push('\\');
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        let ch = s[i..].chars().next().expect("valid utf8");
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
+}
+
+fn find_unescaped_close_bracket(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut i = open + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'[' => return None,
+            b']' => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn find_unescaped_close_paren(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut i = open + 1;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            b'\n' | b'\r' => return None,
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1278,5 +1501,79 @@ mod tests {
         let link2 = tab.editable_link_at(6).expect("updated link");
         assert!(tab.update_link(link2.full_range, "plain docs", ""));
         assert_eq!(tab.content, "see plain docs now");
+    }
+
+    #[test]
+    fn flanking_space_split_formatted_link_crlf_and_code_in_link_edge_cases() {
+        // 1. Deleting/copying half of a bold span peels flanking spaces cleanly (no `**hello **`).
+        let mut t1 = wysiwyg_tab("**hello world**");
+        t1.caret.range = 2..8; // "hello "
+        assert_eq!(t1.selected_markdown_for_clipboard(), "**hello** ");
+        t1.delete_wysiwyg_selection(8..13); // delete "world"
+        assert_eq!(t1.content, "**hello** ");
+        assert_eq!(display(&mut t1), "hello ");
+
+        let mut t1b = wysiwyg_tab("**hello world**");
+        t1b.delete_wysiwyg_selection(2..7); // delete "hello"
+        assert_eq!(t1b.content, " **world**");
+        assert_eq!(display(&mut t1b), " world");
+
+        // 2. Formatted link split preserves surrounding text inside outer span & avoids double-wrap.
+        let mut t2 = wysiwyg_tab("**see [hello world](https://a.com) now**");
+        let e_start = t2.content.find("e [").unwrap();
+        let w_start = t2.content.find("world").unwrap();
+        t2.delete_wysiwyg_selection(e_start..w_start);
+        assert_eq!(t2.content, "**se[world](https://a.com) now**");
+        assert_eq!(display(&mut t2), "seworld now");
+
+        let mut t2b = wysiwyg_tab("**[hello world](https://a.com)**");
+        let h_start = t2b.content.find("hello").unwrap();
+        t2b.caret.range = h_start..h_start + 5;
+        assert_eq!(
+            t2b.selected_markdown_for_clipboard(),
+            "**[hello](https://a.com)**"
+        );
+
+        // 3. CRLF line-ending selection and LF trailing-newline selection.
+        let mut crlf = wysiwyg_tab("**Hello**\r\n*world*");
+        crlf.caret.range = 4..11; // "llo**\r\n"
+        assert_eq!(crlf.selected_markdown_for_clipboard(), "**llo**\r\n");
+        crlf.delete_wysiwyg_selection(4..11);
+        assert!(!crlf.content.contains("llo"));
+        assert!(crlf.content.starts_with("**He**"));
+
+        let mut lf = wysiwyg_tab("**Hello**\n*world*");
+        lf.caret.range = 4..10; // "llo**\n"
+        assert_eq!(lf.selected_markdown_for_clipboard(), "**llo**\n");
+
+        // 4. `editable_link_at` / `update_link` preserve formatted labels, linked images, trailing `\`, and `<` URLs.
+        let mut fmt_link = wysiwyg_tab("[**bold**](https://a.com)");
+        let ed = fmt_link.editable_link_at(4).expect("formatted link");
+        assert_eq!(ed.label, "**bold**");
+        assert!(fmt_link.update_link(ed.full_range, &ed.label, "https://b.com"));
+        assert_eq!(fmt_link.content, "[**bold**](https://b.com)");
+
+        let mut img_link = wysiwyg_tab("[![alt](img.png)](https://a.com)");
+        let ied = img_link.editable_link_at(3).expect("linked image");
+        assert!(img_link.update_link(ied.full_range, &ied.label, "https://b.com"));
+        assert_eq!(img_link.content, "[![alt](img.png)](https://b.com)");
+
+        let mut trail_link = wysiwyg_tab("[a](https://a.com)");
+        let ted = trail_link.editable_link_at(1).expect("link");
+        assert!(trail_link.update_link(ted.full_range, "foo\\", "https://a.com/<x>"));
+        assert_eq!(trail_link.content, "[foo\\\\](<https://a.com/x>)");
+
+        // 5. Typing inside code span wrapped by link/bold picks Code (re-fencing ticks, literal `*`/`]`).
+        let mut code_link = wysiwyg_tab("[`code`](https://a.com)");
+        code_link.place(4, false); // inside `code`
+        type_text(&mut code_link, "`");
+        assert_eq!(code_link.content, "[``co`de``](https://a.com)");
+        type_text(&mut code_link, "]");
+        assert!(!code_link.content.contains("\\]"));
+
+        let mut code_bold = wysiwyg_tab("**`ab`**");
+        code_bold.place(4, false);
+        type_text(&mut code_bold, "*");
+        assert_eq!(code_bold.content, "**`a*b`**");
     }
 }
