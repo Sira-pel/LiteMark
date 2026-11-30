@@ -926,6 +926,17 @@ impl DocumentTab {
             }
             range = extent;
         }
+        let all_frontmatter = {
+            let parsed = self.parsed();
+            let overlapping = parsed.lines_overlapping(range.clone());
+            !overlapping.is_empty()
+                && overlapping
+                    .iter()
+                    .all(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+        };
+        if all_frontmatter {
+            return;
+        }
         let (win_start, win_end) = {
             let parsed = self.parsed();
             let first_idx = parsed.line_index_at(range.start).unwrap_or(0);
@@ -942,21 +953,40 @@ impl DocumentTab {
                     win_end = win_end.max(body.table_source.end);
                 }
             }
+            if win_start == 0
+                && parsed
+                    .lines
+                    .first()
+                    .is_some_and(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+            {
+                if let Some(fm_last) = parsed
+                    .lines
+                    .iter()
+                    .take_while(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+                    .last()
+                {
+                    win_end = win_end.max(fm_last.source.end);
+                }
+            }
             (
                 win_start.min(range.start),
                 win_end.max(range.end).min(self.content.len()),
             )
         };
-        let mut tmp = DocumentTab::new(
-            "clear".into(),
-            "clear.md".into(),
-            self.content[win_start..win_end].to_string(),
-            None,
-            None,
-        );
+        // Prepend a blank line whenever slicing after line 0 so a leading
+        // `---` horizontal rule in the window cannot be mistaken for YAML
+        // frontmatter at line 0.
+        let lead_pad = usize::from(win_start > 0);
+        let slice = &self.content[win_start..win_end];
+        let tmp_content = if lead_pad > 0 {
+            format!("\n{slice}")
+        } else {
+            slice.to_string()
+        };
+        let mut tmp = DocumentTab::new("clear".into(), "clear.md".into(), tmp_content, None, None);
         tmp.view_mode = mode;
         tmp.force_inline_toggle = Some(false);
-        tmp.caret.range = (range.start - win_start)..(range.end - win_start);
+        tmp.caret.range = (range.start - win_start + lead_pad)..(range.end - win_start + lead_pad);
 
         let kinds = [
             (InlineTagKind::Bold, "bold"),
@@ -973,19 +1003,29 @@ impl DocumentTab {
             }
         }
 
-        // Links and any markers wholly inside the selection.
+        // Links and any markers wholly inside the selection (excluding YAML frontmatter).
         let sel = tmp.selection_range();
-        let selected = tmp.content[sel.clone()].to_string();
-        let flags = line_start_flags(&tmp.content, sel.start, &selected);
-        if let Some(replacement) = format_replacement("clear", &selected, &flags) {
-            if replacement != selected {
-                tmp.edit(sel.clone(), &replacement);
-                tmp.caret.range = sel.start..sel.start + replacement.len();
+        let fm_end = tmp
+            .parsed()
+            .lines
+            .iter()
+            .take_while(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+            .last()
+            .map_or(0, |l| l.source.end);
+        let clear_start = sel.start.max(fm_end).min(sel.end);
+        if clear_start < sel.end {
+            let selected = tmp.content[clear_start..sel.end].to_string();
+            let flags = line_start_flags(&tmp.content, clear_start, &selected);
+            if let Some(replacement) = format_replacement("clear", &selected, &flags) {
+                if replacement != selected {
+                    tmp.edit(clear_start..sel.end, &replacement);
+                    tmp.caret.range = sel.start..(clear_start + replacement.len());
+                }
             }
         }
 
         let old = &self.content[win_start..win_end];
-        let new = &tmp.content;
+        let new = &tmp.content[lead_pad..];
         if old == new {
             return;
         }
@@ -1012,8 +1052,10 @@ impl DocumentTab {
         let replacement = new[prefix..new.len() - suffix].to_string();
         let target = tmp.selection_range();
         self.edit((win_start + prefix)..(win_end - suffix), &replacement);
-        let end = floor_boundary(&self.content, win_start + target.end);
-        let start = floor_boundary(&self.content, win_start + target.start).min(end);
+        let target_end = target.end.saturating_sub(lead_pad);
+        let target_start = target.start.saturating_sub(lead_pad);
+        let end = floor_boundary(&self.content, win_start + target_end);
+        let start = floor_boundary(&self.content, win_start + target_start).min(end);
         self.caret.range = start..end;
         self.caret.reversed = false;
         self.pending_formats = ActiveFormats::default();

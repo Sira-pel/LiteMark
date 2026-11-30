@@ -694,3 +694,43 @@ fn typing_inside_nested_highlight_and_bold_escapes_both_markers() {
     doc.insert_text_in_mode(7..7, "*", M);
     assert_eq!(doc.content, r"==**a\=\*b**==");
 }
+
+#[test]
+fn clear_formatting_preserves_frontmatter_and_clears_hr_sandwiches_deep_in_doc() {
+    // Multi-line YAML frontmatter: clearing inside frontmatter or across Select All
+    // must never strip markers from frontmatter lines.
+    let fm = "---\ntitle: **keep**\nauthor: *stay*\ndate: 2026\n---\n\nBody **clear** and *italic* ==mark==.";
+    let keep_at = fm.find("keep").unwrap();
+    assert_eq!(clear(fm, keep_at..keep_at + 4).0, fm);
+    assert_eq!(
+        clear(fm, 0..fm.len()).0,
+        "---\ntitle: **keep**\nauthor: *stay*\ndate: 2026\n---\n\nBody clear and italic mark."
+    );
+
+    // Deep in a document, a `---` horizontal rule checkpoint followed by `key: **bold**`
+    // and another `---` must not be mistaken for frontmatter during Clear Formatting.
+    let mut doc_src = String::new();
+    for i in 0..70 {
+        doc_src.push_str(&format!("Paragraph {i}.\n\n"));
+    }
+    let hr_at = doc_src.len();
+    doc_src.push_str("---\n\ntitle: **bold**\n\n---\n");
+    // Also test direct `---\ntitle: **bold**\n---` (where checkpoint lands on the first `---`
+    // and only a blank-line pad prevents `detect_frontmatter` at byte 0).
+    let mut compact_src = String::new();
+    for i in 0..70 {
+        compact_src.push_str(&format!("Paragraph {i}.\n\n"));
+    }
+    let compact_at = compact_src.len();
+    compact_src.push_str("---\ntitle: **bold**\n---\n");
+    let bold_at = compact_src[compact_at..].find("bold").unwrap() + compact_at;
+    let (cleared_compact, _) = clear(&compact_src, bold_at..bold_at + 4);
+    assert_eq!(
+        &cleared_compact[compact_at..],
+        "---\ntitle: bold\n---\n",
+        "HR sandwich deep in doc must still clear bold"
+    );
+    let bold_hr = doc_src[hr_at..].find("bold").unwrap() + hr_at;
+    let (cleared_hr, _) = clear(&doc_src, bold_hr..bold_hr + 4);
+    assert_eq!(&cleared_hr[hr_at..], "---\n\ntitle: bold\n\n---\n");
+}

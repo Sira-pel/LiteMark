@@ -4567,7 +4567,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 parsed_line.display_text(content),
                                 row_wrap_cols,
                                 0,
-                                if matches!(parsed_line.kind, LineKind::CodeLine) {
+                                if matches!(
+                                    parsed_line.kind,
+                                    LineKind::CodeLine | LineKind::Frontmatter { .. }
+                                ) {
                                     &layout_cache.mono_widths
                                 } else {
                                     &layout_cache.widths
