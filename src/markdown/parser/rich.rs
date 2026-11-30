@@ -947,28 +947,42 @@ pub(crate) fn multiline_inline_pairs_for_lines(
     ref_index: &RefIndex,
 ) -> Vec<InlinePair> {
     let mut out = Vec::new();
-    if lines.len() < 2 || range.start >= range.end {
+    let len = lines.len();
+    if len < 2 || range.start >= range.end {
         return out;
     }
-    let mut i = range.start.min(lines.len());
+    let limit = range.end.min(len);
+    let mut i = range.start.min(len);
+    let mut long = false;
     while i > 0 && is_soft_para_continuation(&lines[i - 1], &lines[i], text) {
+        if range.start - i >= MAX_SOFT_RUN_LINES {
+            long = true;
+            break;
+        }
         i -= 1;
     }
-    let limit = range.end.min(lines.len());
     let mut scratch = InlineScratch::default();
     while i < limit {
-        if !is_soft_para_start(&lines[i], text) {
-            i += 1;
+        let chain_start = i;
+        let mut end = i + 1;
+        while end < len && is_soft_para_continuation(&lines[end - 1], &lines[end], text) {
+            end += 1;
+            if end - chain_start > MAX_SOFT_RUN_LINES {
+                long = true;
+            }
+            if long && end >= limit {
+                break;
+            }
+        }
+        i = end;
+        if std::mem::take(&mut long) {
             continue;
         }
-        let run_start = i;
-        let mut run_end = i + 1;
-        while run_end < lines.len()
-            && is_soft_para_continuation(&lines[run_end - 1], &lines[run_end], text)
-        {
-            run_end += 1;
-        }
-        i = run_end;
+        let Some(run_start) = (chain_start..end).find(|&k| is_soft_para_start(&lines[k], text))
+        else {
+            continue;
+        };
+        let run_end = end;
         if run_end - run_start < 2 {
             continue;
         }
