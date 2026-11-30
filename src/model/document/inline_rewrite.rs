@@ -912,9 +912,11 @@ pub(super) fn verify_inline_rewrites(
     }
 
     let first_line_idx = parsed.line_index_at(first_offset).unwrap_or(0);
-    let last_line_idx = parsed
-        .line_index_at(last_offset.saturating_sub(1).max(first_offset))
-        .unwrap_or(first_line_idx);
+    let last_line_idx = parsed.soft_para_end(
+        parsed
+            .line_index_at(last_offset.saturating_sub(1).max(first_offset))
+            .unwrap_or(first_line_idx),
+    );
     let (cp_line, cp_state) = parsed.local_window_checkpoint(first_line_idx);
     let win_start = parsed.lines.get(cp_line).map_or(0, |l| l.source.start);
     let mut win_end = parsed
@@ -943,7 +945,8 @@ pub(super) fn verify_inline_rewrites(
         placed.push(Some((range.start, start + sel.start..start + sel.end)));
     }
     next.push_str(&content[cursor..win_end]);
-    let reparsed_lines = ParsedDocument::parse_window_from_state(&next, cp_line, cp_state);
+    let reparsed_lines =
+        ParsedDocument::parse_window_from_state(&next, cp_line, cp_state, &parsed.meta.ref_index);
     let line_at = |offset: usize| -> Option<&ParsedLine> {
         let i = reparsed_lines.partition_point(|l| l.source.start <= offset);
         let idx = i.checked_sub(1)?;

@@ -940,9 +940,11 @@ impl DocumentTab {
         let (win_start, win_end) = {
             let parsed = self.parsed();
             let first_idx = parsed.line_index_at(range.start).unwrap_or(0);
-            let last_idx = parsed
-                .line_index_at(range.end.saturating_sub(1).max(range.start))
-                .unwrap_or(first_idx);
+            let last_idx = parsed.soft_para_end(
+                parsed
+                    .line_index_at(range.end.saturating_sub(1).max(range.start))
+                    .unwrap_or(first_idx),
+            );
             let win_start = parsed.clean_slice_start(first_idx);
             let mut win_end = parsed
                 .lines

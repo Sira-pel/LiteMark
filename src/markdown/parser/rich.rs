@@ -309,8 +309,30 @@ pub(crate) fn apply_ref_links_and_footnotes(
             i += 1;
             continue;
         }
-        // Images `![alt][ref]` are not links.
+        // Images `![alt][ref]`, `![alt][]`, and `![alt]` are not links.
         if i > 0 && bytes[i - 1] == b'!' && !is_escaped_at(bytes, i - 1) {
+            if let Some(close_alt) = find_matching_close_bracket(bytes, i) {
+                if bytes.get(close_alt + 1) == Some(&b'[') {
+                    if let Some(close_ref) = find_simple_close_bracket(bytes, close_alt + 1) {
+                        let ref_slice = &input[close_alt + 2..close_ref];
+                        let key = if ref_slice.is_empty() {
+                            normalize_ref_label(&input[i + 1..close_alt])
+                        } else {
+                            normalize_ref_label(ref_slice)
+                        };
+                        if ref_index.links.contains_key(&key) {
+                            i = close_ref + 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    let key = normalize_ref_label(&input[i + 1..close_alt]);
+                    if ref_index.links.contains_key(&key) {
+                        i = close_alt + 1;
+                        continue;
+                    }
+                }
+            }
             i += 1;
             continue;
         }
@@ -598,7 +620,10 @@ pub(crate) fn resolve_ref_lines(
     for idx in start..end {
         let raw_line = &text[lines[idx].source.clone()];
         let bytes = raw_line.as_bytes();
-        if !bytes.contains(&b'[') && !bytes.contains(&b']') {
+        if !bytes.contains(&b'[')
+            && !bytes.contains(&b']')
+            && lines[idx].link_hits_arc().is_none()
+        {
             continue;
         }
         match &lines[idx].kind {
@@ -875,9 +900,12 @@ fn reparse_paragraph_run(
                 scratch.raw_hidden.push(s..e);
             }
         }
-        // Hard-break trailing `\` before `\n` on non-last lines.
+        // Hard-break trailing `\` before `\n` on non-last lines, and preserve a
+        // trailing `\` on the last line of a soft-break run when the initial
+        // pass detected a hard break before a non-blank breaking line.
+        let had_trailing_hard_break = is_last && (line.content_end as usize) < raw_line.len();
         let mut content_end = raw_line.len();
-        if !is_last
+        if (!is_last || had_trailing_hard_break)
             && raw_line.ends_with('\\')
             && !is_escaped_at(raw_line.as_bytes(), raw_line.len() - 1)
             && !all_pairs.iter().any(|p| {
@@ -1169,5 +1197,52 @@ mod tests {
         let par = parse_document_with_parallel(&md, true);
         let seq = parse_document_with_parallel(&md, false);
         assert_eq!(par, seq);
+    }
+
+    #[test]
+    fn phase3_edge_cases_ref_image_auto_close_fence_3line_ref_and_hard_break() {
+        // 1. Reference image `![alt][ref]` must not turn `[ref]` into a shortcut link.
+        let img_md = "![alt][ref]\n\n[ref]: https://example.com/img.png\n";
+        let img_doc = parse_document(img_md);
+        assert!(
+            img_doc.lines[0].link_hits().is_empty(),
+            "ref image turned into link: {:?}",
+            img_doc.lines[0].link_hits()
+        );
+        assert_eq!(img_doc.lines[0].display_text(img_md), "![alt][ref]");
+
+        // 2. Auto-closed quoted code fence must close its `code_blocks` entry before following lines.
+        let fence_md = "> > ```\n> > deep\nplain\n\n    indented";
+        let fence_doc = parse_document(fence_md);
+        assert_eq!(fence_doc.code_blocks.len(), 1);
+        assert_eq!(
+            fence_doc.code_blocks[0].1,
+            fence_doc.lines[2].source.start..fence_doc.lines[2].source.start
+        );
+        // Line after exited quoted fence must not inherit `last_content_is_code` for indented fences.
+        let fence_after = "> > ```\n> > deep\n    ```\n";
+        let fence_after_doc = parse_document(fence_after);
+        assert_ne!(fence_after_doc.lines[2].kind, LineKind::CodeLine);
+
+        // 3. 3-line reference link clears middle line's link styling when ref def is deleted.
+        let mut md3 =
+            String::from("[multi\nmiddle\nline][myref]\n\n[myref]: https://example.com\n");
+        let mut doc3 = parse_document(&md3);
+        assert!(!doc3.lines[1].link_hits().is_empty());
+        let def_at = md3.find("[myref]:").unwrap();
+        let removed_len = md3.len() - def_at;
+        md3.truncate(def_at);
+        doc3.apply_edit(&md3, def_at..def_at + removed_len, 0);
+        assert_eq!(doc3, parse_document(&md3));
+        assert!(doc3.lines[1].link_hits().is_empty());
+
+        // 4. Last line of a soft-break run keeps trailing hard-break `\` hidden before breaking line.
+        let hb_md = "**bold\ncontinued**\\\n![img](x.png)\n";
+        let hb_doc = parse_document(hb_md);
+        assert_eq!(hb_doc.lines[1].display_text(hb_md), "continued");
+        assert_eq!(
+            hb_doc.lines[1].content_end as usize,
+            hb_doc.lines[1].source.len() - 1
+        );
     }
 }

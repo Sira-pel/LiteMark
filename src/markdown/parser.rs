@@ -1413,12 +1413,26 @@ impl ParsedDocument {
     /// Checkpoint `(line_index, state)` at or before `first_line.saturating_sub(1)`
     /// suitable for reparsing a local window covering `first_line..=last_line`.
     pub(crate) fn local_window_checkpoint(&self, first_line: usize) -> (usize, ParseState) {
-        let target = first_line.saturating_sub(1);
+        let mut para_start = first_line.min(self.lines.len().saturating_sub(1));
+        while para_start > 0
+            && rich::could_be_para_continuation(
+                &self.lines[para_start - 1],
+                &self.lines[para_start],
+            )
+        {
+            para_start -= 1;
+        }
+        let target = para_start.saturating_sub(1);
         let below = self.meta.checkpoints.partition_point(|(l, _)| *l <= target);
         self.meta.checkpoints[..below]
             .iter()
             .rev()
-            .find(|(_, state)| state.table.is_none() && state.frontmatter_close.is_none())
+            .find(|(l, state)| {
+                state.table.is_none()
+                    && state.frontmatter_close.is_none()
+                    && (*l == 0
+                        || !rich::could_be_para_continuation(&self.lines[*l - 1], &self.lines[*l]))
+            })
             .cloned()
             .unwrap_or_else(|| (0, ParseState::default()))
     }
@@ -1427,17 +1441,42 @@ impl ParsedDocument {
     /// parser state equals `ParseState::default()`, so slicing `content` from
     /// that offset parses identically to the full document.
     pub(crate) fn clean_slice_start(&self, line_idx: usize) -> usize {
+        let mut para_start = line_idx.min(self.lines.len().saturating_sub(1));
+        while para_start > 0
+            && rich::could_be_para_continuation(
+                &self.lines[para_start - 1],
+                &self.lines[para_start],
+            )
+        {
+            para_start -= 1;
+        }
         let below = self
             .meta
             .checkpoints
-            .partition_point(|(l, _)| *l <= line_idx);
+            .partition_point(|(l, _)| *l <= para_start);
         let default_state = ParseState::default();
         self.meta.checkpoints[..below]
             .iter()
             .rev()
-            .find(|(_, state)| *state == default_state)
+            .find(|(l, state)| {
+                *state == default_state
+                    && (*l == 0
+                        || !rich::could_be_para_continuation(&self.lines[*l - 1], &self.lines[*l]))
+            })
             .and_then(|(l, _)| self.lines.get(*l).map(|line| line.source.start))
             .unwrap_or(0)
+    }
+
+    /// Last line index of the soft-break paragraph continuation chain starting at
+    /// `last_line` (used to size local verification/editing windows).
+    pub(crate) fn soft_para_end(&self, last_line: usize) -> usize {
+        let mut end = last_line.min(self.lines.len().saturating_sub(1));
+        while end + 1 < self.lines.len()
+            && rich::could_be_para_continuation(&self.lines[end], &self.lines[end + 1])
+        {
+            end += 1;
+        }
+        end
     }
 
     /// Parse a local slice of markdown starting from a saved checkpoint `state`.
@@ -1446,21 +1485,31 @@ impl ParsedDocument {
         window_text: &str,
         base_line: usize,
         mut state: ParseState,
+        ref_index: &RefIndex,
     ) -> Vec<ParsedLine> {
         let mut raw = LineSource::all(window_text);
         let mut lines = Vec::with_capacity(raw.len_hint());
         let mut scratch = InlineScratch::default();
-        let empty_refs = RefIndex::default();
         parse_lines(
             &mut raw,
             base_line,
             &mut state,
             &mut lines,
-            &empty_refs,
+            ref_index,
             &mut scratch,
             None,
             |_, _, _| Step::Parse,
         );
+        let n = lines.len();
+        if n >= 2 {
+            rich::resolve_multiline_inline_paragraphs(
+                &mut lines,
+                window_text,
+                0..n,
+                ref_index,
+                &mut scratch,
+            );
+        }
         lines
     }
 
@@ -3665,17 +3714,35 @@ fn code_blocks_of(
         lines[j].source.start..end
     };
     let mut blocks = Vec::new();
-    let mut open = None;
+    let mut open: Option<(std::ops::Range<usize>, u8)> = None;
     for (j, line) in lines.iter().enumerate() {
+        if let Some((_, qdepth)) = open {
+            let still_in_quoted_fence = qdepth > 0
+                && line.quote_depth == qdepth
+                && matches!(
+                    line.kind,
+                    LineKind::CodeLine | LineKind::CodeFence { opening: false, .. }
+                );
+            if qdepth > 0 && !still_in_quoted_fence {
+                if let Some((open_range, _)) = open.take() {
+                    let close_at = lines[j].source.start;
+                    blocks.push((open_range, close_at..close_at));
+                }
+            }
+        }
         if let LineKind::CodeFence { opening, .. } = line.kind {
             if opening {
-                open = Some(with_ending(j));
-            } else if let Some(open_range) = open.take() {
+                if let Some((open_range, _)) = open.take() {
+                    let close_at = lines[j].source.start;
+                    blocks.push((open_range, close_at..close_at));
+                }
+                open = Some((with_ending(j), line.quote_depth));
+            } else if let Some((open_range, _)) = open.take() {
                 blocks.push((open_range, with_ending(j)));
             }
         }
     }
-    if let Some(open_range) = open {
+    if let Some((open_range, _)) = open {
         blocks.push((open_range, text_len..text_len));
     }
     blocks
@@ -3928,6 +3995,7 @@ fn parse_lines(
                 // The enclosing blockquote ended before a closing fence; close
                 // the quoted fence and parse this line normally.
                 *open_fence = None;
+                *last_content_is_code = false;
             } else {
                 list_walk.note_block(line);
                 let closes = open_fence.as_ref().is_some_and(|fence| {
