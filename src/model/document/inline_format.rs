@@ -520,8 +520,13 @@ impl DocumentTab {
                         let close_line = parsed
                             .line_index_at(p_end.saturating_sub(1).max(p.open_delim.start))
                             .unwrap_or(open_line);
-                        for k in open_line..=close_line {
-                            let line = &parsed.lines[k];
+                        for (k, line) in parsed
+                            .lines
+                            .iter()
+                            .enumerate()
+                            .take(close_line + 1)
+                            .skip(open_line)
+                        {
                             let body_start = line.prefix_end().max(line.source.start);
                             let body_end = (line.source.start + line.content_end as usize)
                                 .min(line.source.end);
