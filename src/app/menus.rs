@@ -542,6 +542,7 @@ impl LiteMarkApp {
                     return false;
                 }
                 if this.flush_settings_for_exit() {
+                    this.remove_drafts_for_exit();
                     return true;
                 }
                 // The settings write failed: stay open to show why.

@@ -1,0 +1,523 @@
+//! Crash recovery for unsaved edits.
+//!
+//! While a note has unsaved changes, a copy of its text is kept in
+//! `<config>/litemark/drafts/<id>.json`. A draft is written a moment after
+//! typing stops and removed once the note is saved, discarded or closed, so
+//! after a normal exit the folder is empty. Whatever is left there at the
+//! next start was cut short by a crash, a kill or a power cut, and comes
+//! back as an unsaved tab (see [`decide`]).
+//!
+//! Drafts are written on one background thread, in the order they were
+//! queued, so a write and a removal of the same draft never race.
+
+use crate::model::DiskVersion;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+/// Format of the files written today. A file with another version is left
+/// alone, so a newer LiteMark's drafts survive running an older one.
+const DRAFT_FORMAT: u32 = 1;
+
+/// The file a note was based on, identified by a hash that stays the same
+/// across runs and versions of the app (unlike [`DiskVersion`], whose hash
+/// is only stable within one run).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftBase {
+    pub len: u64,
+    pub hash: u64,
+}
+
+impl DraftBase {
+    pub fn of(bytes: &[u8]) -> Self {
+        Self {
+            len: bytes.len() as u64,
+            hash: fnv1a(bytes),
+        }
+    }
+}
+
+/// 64-bit FNV-1a. Fixed by its definition, so drafts written by one build
+/// still match files read by another.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// One saved draft, as stored on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftRecord {
+    pub format: u32,
+    /// The tab's title, e.g. `meeting.md` or `Untitled-3.md`.
+    pub title: String,
+    /// The note's file; `None` for a note that was never saved.
+    pub path: Option<PathBuf>,
+    /// The unsaved text, without the byte order mark.
+    pub text: String,
+    pub has_bom: bool,
+    /// The file as the tab last read or saved it. `None` when that is not
+    /// known, which makes recovery keep the draft as a separate copy.
+    pub base: Option<DraftBase>,
+    /// Seconds since the Unix epoch when the draft was written.
+    pub saved_at: u64,
+}
+
+impl DraftRecord {
+    /// The text as it would be written to the file.
+    pub fn file_text(&self) -> String {
+        if self.has_bom {
+            format!("\u{feff}{}", self.text)
+        } else {
+            self.text.clone()
+        }
+    }
+}
+
+/// A tab's unsaved state, handed to the writer. The writer works out the
+/// [`DraftBase`] itself from the file on disk, off the UI thread.
+#[derive(Debug, Clone)]
+pub struct DraftSnapshot {
+    pub title: String,
+    pub path: Option<PathBuf>,
+    pub text: String,
+    pub has_bom: bool,
+    /// What the tab last read or wrote, as compared within this run.
+    pub disk_version: Option<DiskVersion>,
+}
+
+/// What to do with a draft found at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// The file already holds the draft's text (the save landed but the
+    /// app stopped before removing the draft): nothing to recover.
+    Drop,
+    /// The file is as the draft found it: reopen the note with the draft's
+    /// text as unsaved edits.
+    Restore,
+    /// The file changed, is gone, or the note never had one: open the
+    /// draft as a new untitled note, leaving any file untouched.
+    Copy,
+}
+
+/// Decide what to do with `draft`, given the bytes of its file now
+/// (`None` when it has no file or it can't be read).
+pub fn decide(draft: &DraftRecord, disk: Option<&[u8]>) -> Recovery {
+    let (Some(_), Some(disk)) = (&draft.path, disk) else {
+        return Recovery::Copy;
+    };
+    if draft.file_text().as_bytes() == disk {
+        return Recovery::Drop;
+    }
+    if draft.base == Some(DraftBase::of(disk)) {
+        Recovery::Restore
+    } else {
+        Recovery::Copy
+    }
+}
+
+/// Title for a draft opened as a separate copy: `meeting.md` becomes
+/// `meeting (recovered).md`. A note that never had a file keeps its title.
+pub fn copy_title(draft: &DraftRecord) -> String {
+    if draft.path.is_none() {
+        return draft.title.clone();
+    }
+    let path = Path::new(&draft.title);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| draft.title.clone());
+    match path.extension() {
+        Some(ext) => format!("{stem} (recovered).{}", ext.to_string_lossy()),
+        None => format!("{stem} (recovered)"),
+    }
+}
+
+/// Where drafts live: `<config>/litemark/drafts`.
+pub fn default_drafts_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|base| base.join("litemark").join("drafts"))
+}
+
+/// A new id for a draft, unique across runs.
+pub fn new_draft_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{nanos:x}-{}-{n}", std::process::id())
+}
+
+fn draft_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.json"))
+}
+
+/// Every readable draft in `dir`, oldest first. Files that can't be read
+/// or parsed, or that a newer LiteMark wrote, are skipped and left alone.
+pub fn load_drafts(dir: &Path) -> Vec<(String, DraftRecord)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut drafts: Vec<(String, DraftRecord)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                return None;
+            }
+            let id = path.file_stem()?.to_str()?.to_string();
+            let bytes = std::fs::read(&path).ok()?;
+            let record: DraftRecord = serde_json::from_slice(&bytes).ok()?;
+            (record.format == DRAFT_FORMAT).then_some((id, record))
+        })
+        .collect();
+    drafts.sort_by(|a, b| a.1.saved_at.cmp(&b.1.saved_at).then(a.0.cmp(&b.0)));
+    drafts
+}
+
+/// Write one draft, replacing any earlier version of it.
+pub fn write_draft(dir: &Path, id: &str, record: &DraftRecord) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let json = serde_json::to_string(record).map_err(std::io::Error::other)?;
+    super::fs_service::atomic_save(&draft_path(dir, id), &json)
+}
+
+/// Remove one draft. One that is already gone is not an error.
+pub fn remove_draft(dir: &Path, id: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(draft_path(dir, id)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+enum DraftMsg {
+    Write(String, Box<DraftSnapshot>),
+    Remove(String),
+    Flush(mpsc::Sender<()>),
+}
+
+/// Writes and removes drafts on a background thread so the disk never
+/// blocks typing. Messages queued while a write runs are coalesced: for
+/// each draft only the newest write or removal is carried out.
+pub struct DraftWriter {
+    tx: Option<mpsc::Sender<DraftMsg>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl DraftWriter {
+    /// Start the writer for `dir`. With `None` (tests, or no config folder)
+    /// nothing is ever written.
+    pub fn spawn(dir: Option<PathBuf>) -> Self {
+        let error = Arc::new(Mutex::new(None));
+        let Some(dir) = dir else {
+            return Self { tx: None, error };
+        };
+        let (tx, rx) = mpsc::channel::<DraftMsg>();
+        let shared = error.clone();
+        let spawned = std::thread::Builder::new()
+            .name("draft-writer".into())
+            .spawn(move || run_writer(&dir, &rx, &shared));
+        if spawned.is_err() {
+            eprintln!("litemark: could not start the draft writer thread");
+            return Self { tx: None, error };
+        }
+        Self {
+            tx: Some(tx),
+            error,
+        }
+    }
+
+    /// Queue the draft `id` to be written with `snapshot`.
+    pub fn write(&self, id: &str, snapshot: DraftSnapshot) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(DraftMsg::Write(id.to_string(), Box::new(snapshot)));
+        }
+    }
+
+    /// Queue the draft `id` to be removed.
+    pub fn remove(&self, id: &str) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(DraftMsg::Remove(id.to_string()));
+        }
+    }
+
+    /// Wait (up to a few seconds) until everything queued is done.
+    pub fn flush(&self) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (ack, done) = mpsc::channel();
+        if tx.send(DraftMsg::Flush(ack)).is_ok() {
+            let _ = done.recv_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+
+    /// The latest write error since the last call, once.
+    pub fn take_error(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
+/// The base of a draft's file, cached per draft until the tab's view of the
+/// file changes, so the file is read once per save rather than once per
+/// draft write.
+type BaseCache = HashMap<String, (Option<PathBuf>, Option<DiskVersion>, Option<DraftBase>)>;
+
+fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, error: &Mutex<Option<String>>) {
+    let mut bases: BaseCache = HashMap::new();
+    while let Ok(first) = rx.recv() {
+        // Latest operation per draft, in the order drafts were first seen.
+        let mut order: Vec<String> = Vec::new();
+        let mut latest: HashMap<String, Option<Box<DraftSnapshot>>> = HashMap::new();
+        let mut acks = Vec::new();
+        let mut next = Some(first);
+        while let Some(msg) = next.take().or_else(|| rx.try_recv().ok()) {
+            let (id, op) = match msg {
+                DraftMsg::Write(id, snap) => (id, Some(snap)),
+                DraftMsg::Remove(id) => (id, None),
+                DraftMsg::Flush(ack) => {
+                    acks.push(ack);
+                    continue;
+                }
+            };
+            if !latest.contains_key(&id) {
+                order.push(id.clone());
+            }
+            latest.insert(id, op);
+        }
+        for id in order {
+            let result = match latest.remove(&id).flatten() {
+                Some(snap) => {
+                    let base = base_for(&mut bases, &id, &snap);
+                    let record = DraftRecord {
+                        format: DRAFT_FORMAT,
+                        title: snap.title,
+                        path: snap.path,
+                        text: snap.text,
+                        has_bom: snap.has_bom,
+                        base,
+                        saved_at: unix_now(),
+                    };
+                    write_draft(dir, &id, &record)
+                }
+                None => {
+                    bases.remove(&id);
+                    remove_draft(dir, &id)
+                }
+            };
+            if let Err(err) = result {
+                if let Ok(mut slot) = error.lock() {
+                    *slot = Some(err.to_string());
+                }
+            }
+        }
+        for ack in acks {
+            let _ = ack.send(());
+        }
+    }
+}
+
+/// The [`DraftBase`] of the file `snap` was based on: the file on disk, if
+/// it still matches what the tab last read or wrote. If another program
+/// already changed it, the base is unknown (`None`).
+fn base_for(bases: &mut BaseCache, id: &str, snap: &DraftSnapshot) -> Option<DraftBase> {
+    if let Some((path, version, base)) = bases.get(id) {
+        if *path == snap.path && *version == snap.disk_version {
+            return *base;
+        }
+    }
+    let base = match (&snap.path, &snap.disk_version) {
+        (Some(path), Some(seen)) => std::fs::read(path)
+            .ok()
+            .filter(|bytes| DiskVersion::from_bytes(bytes) == *seen)
+            .map(|bytes| DraftBase::of(&bytes)),
+        _ => None,
+    };
+    bases.insert(
+        id.to_string(),
+        (snap.path.clone(), snap.disk_version.clone(), base),
+    );
+    base
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "litemark-drafts-{name}-{}-{}",
+            std::process::id(),
+            new_draft_id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn record(path: Option<PathBuf>, text: &str, base: Option<&[u8]>) -> DraftRecord {
+        DraftRecord {
+            format: DRAFT_FORMAT,
+            title: "meeting.md".into(),
+            path,
+            text: text.into(),
+            has_bom: false,
+            base: base.map(DraftBase::of),
+            saved_at: 1,
+        }
+    }
+
+    #[test]
+    fn fnv1a_is_the_published_function() {
+        // Reference values for 64-bit FNV-1a.
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    #[test]
+    fn drafts_round_trip_through_the_folder() {
+        let dir = temp_dir("roundtrip");
+        let first = record(Some(dir.join("a.md")), "hello\n", Some(b"old"));
+        let mut second = record(None, "untitled text", None);
+        second.title = "Untitled-2.md".into();
+        second.has_bom = true;
+        second.saved_at = 2;
+        write_draft(&dir, "b", &second).unwrap();
+        write_draft(&dir, "a", &first).unwrap();
+        // Junk and other files are skipped.
+        std::fs::write(dir.join("junk.json"), "not json").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+
+        let loaded = load_drafts(&dir);
+        assert_eq!(
+            loaded,
+            vec![("a".to_string(), first), ("b".to_string(), second)]
+        );
+
+        remove_draft(&dir, "a").unwrap();
+        remove_draft(&dir, "a").unwrap(); // already gone: fine
+        assert_eq!(load_drafts(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drafts_from_a_newer_format_are_left_alone() {
+        let dir = temp_dir("format");
+        let mut newer = record(None, "x", None);
+        newer.format = DRAFT_FORMAT + 1;
+        write_draft(&dir, "n", &newer).unwrap();
+        assert!(load_drafts(&dir).is_empty());
+        assert!(dir.join("n.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unchanged_file_restores_the_draft_into_the_note() {
+        let draft = record(Some("m.md".into()), "edited", Some(b"original"));
+        assert_eq!(decide(&draft, Some(b"original")), Recovery::Restore);
+    }
+
+    #[test]
+    fn changed_file_keeps_the_draft_as_a_copy() {
+        let draft = record(Some("m.md".into()), "edited", Some(b"original"));
+        assert_eq!(decide(&draft, Some(b"changed elsewhere")), Recovery::Copy);
+        // An unknown base never overwrites the note either.
+        let unknown = record(Some("m.md".into()), "edited", None);
+        assert_eq!(decide(&unknown, Some(b"original")), Recovery::Copy);
+    }
+
+    #[test]
+    fn missing_file_or_untitled_note_comes_back_as_a_copy() {
+        let draft = record(Some("m.md".into()), "edited", Some(b"original"));
+        assert_eq!(decide(&draft, None), Recovery::Copy);
+        let untitled = record(None, "edited", None);
+        assert_eq!(decide(&untitled, Some(b"edited")), Recovery::Copy);
+    }
+
+    #[test]
+    fn draft_already_saved_is_dropped() {
+        let draft = record(Some("m.md".into()), "edited", Some(b"original"));
+        assert_eq!(decide(&draft, Some(b"edited")), Recovery::Drop);
+        let mut bom = draft.clone();
+        bom.has_bom = true;
+        assert_eq!(
+            decide(&bom, Some("\u{feff}edited".as_bytes())),
+            Recovery::Drop
+        );
+    }
+
+    #[test]
+    fn copies_are_titled_as_recovered() {
+        let draft = record(Some("m.md".into()), "x", None);
+        assert_eq!(copy_title(&draft), "meeting (recovered).md");
+        let mut untitled = record(None, "x", None);
+        untitled.title = "Untitled-4.md".into();
+        assert_eq!(copy_title(&untitled), "Untitled-4.md");
+    }
+
+    #[test]
+    fn writer_records_the_base_only_when_the_file_matches() {
+        let dir = temp_dir("writer");
+        let note = dir.join("note.md");
+        std::fs::write(&note, "on disk").unwrap();
+        let writer = DraftWriter::spawn(Some(dir.join("drafts")));
+
+        let snap = |seen: &[u8]| DraftSnapshot {
+            title: "note.md".into(),
+            path: Some(note.clone()),
+            text: "typed".into(),
+            has_bom: false,
+            disk_version: Some(DiskVersion::from_bytes(seen)),
+        };
+        writer.write("same", snap(b"on disk"));
+        writer.write("stale", snap(b"something else"));
+        writer.flush();
+        let drafts: HashMap<_, _> = load_drafts(&dir.join("drafts")).into_iter().collect();
+        assert_eq!(drafts["same"].base, Some(DraftBase::of(b"on disk")));
+        assert_eq!(drafts["stale"].base, None);
+
+        // A write followed by a removal in one batch leaves nothing.
+        writer.write("gone", snap(b"on disk"));
+        writer.remove("gone");
+        writer.remove("same");
+        writer.flush();
+        let left: Vec<String> = load_drafts(&dir.join("drafts"))
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(left, vec!["stale".to_string()]);
+        assert!(writer.take_error().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writer_without_a_folder_writes_nothing() {
+        let writer = DraftWriter::spawn(None);
+        writer.write(
+            "x",
+            DraftSnapshot {
+                title: "a.md".into(),
+                path: None,
+                text: "t".into(),
+                has_bom: false,
+                disk_version: None,
+            },
+        );
+        writer.flush();
+        assert!(writer.take_error().is_none());
+    }
+}
