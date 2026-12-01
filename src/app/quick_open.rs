@@ -185,7 +185,7 @@ impl LiteMarkApp {
             }
             // Snapshot the file list only for the query that survived the
             // debounce, not on every keystroke.
-            let Ok((files, root)) = this.update(cx, |this, _| {
+            let Ok((files, root, unsaved)) = this.update(cx, |this, _| {
                 let files: Vec<PathBuf> = this
                     .workspace
                     .files
@@ -193,7 +193,11 @@ impl LiteMarkApp {
                     .filter(|file| file.file_type != FileType::Pdf)
                     .map(|file| file.path.clone())
                     .collect();
-                (files, this.workspace.folder_path.clone())
+                (
+                    files,
+                    this.workspace.folder_path.clone(),
+                    this.unsaved_note_texts(),
+                )
             }) else {
                 return;
             };
@@ -206,7 +210,10 @@ impl LiteMarkApp {
                         &files,
                         &root,
                         &search_query,
-                        read_searchable,
+                        |path: &Path| match unsaved.get(path) {
+                            Some(text) => searchable_text(text),
+                            None => read_searchable(path),
+                        },
                         || stale.load(Ordering::SeqCst) != ticket,
                         MAX_HITS_PER_NOTE,
                         MAX_CONTENT_HITS,
@@ -313,6 +320,27 @@ impl LiteMarkApp {
             self.scroll_selection_into_view();
         }
     }
+}
+
+impl LiteMarkApp {
+    /// The text of open notes whose file doesn't hold it yet (unsaved edits,
+    /// or a save still being written), by path. The content search reads
+    /// these instead of the file, so it finds what the user sees. Only
+    /// these notes are copied; an unedited tab matches its file.
+    pub(crate) fn unsaved_note_texts(&self) -> std::collections::HashMap<PathBuf, String> {
+        self.tabs
+            .iter()
+            .filter(|tab| !tab.deferred_load && tab.file_type != FileType::Pdf)
+            .filter(|tab| tab.is_modified || self.saves_in_flight.contains(&tab.id))
+            .filter_map(|tab| Some((tab.file_path.clone()?, tab.content.clone())))
+            .collect()
+    }
+}
+
+/// An open note's text for the content search, under the same size limit
+/// as a file read from disk.
+fn searchable_text(text: &str) -> Option<String> {
+    (text.len() as u64 <= MAX_SEARCH_BYTES).then(|| text.to_string())
 }
 
 /// A note's text for the content search, or `None` for one that is too big,
