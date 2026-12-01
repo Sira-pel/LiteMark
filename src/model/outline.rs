@@ -620,19 +620,24 @@ pub fn find_heading_anchor(items: &[OutlineItem], fragment: &str) -> Option<usiz
     if wanted.is_empty() {
         return None;
     }
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    // The keys are assigned anchors, and the values record the last suffix
+    // tried for that base. A literal heading can occupy a generated suffix.
+    let mut assigned = std::collections::HashMap::<String, usize>::new();
     for item in items {
         let slug = heading_slug(&item.text);
-        let count = seen.entry(slug.clone()).or_insert(0);
-        let anchor = if *count == 0 {
-            slug
-        } else {
-            format!("{slug}-{count}")
-        };
-        *count += 1;
+        let mut anchor = slug.clone();
+        let mut suffix = assigned.get(&slug).copied().unwrap_or(0);
+        while assigned.contains_key(&anchor) {
+            suffix += 1;
+            anchor = format!("{slug}-{suffix}");
+        }
         if anchor == wanted {
             return Some(item.offset);
         }
+        if suffix > 0 {
+            assigned.insert(slug, suffix);
+        }
+        assigned.insert(anchor, 0);
     }
     items
         .iter()
@@ -676,6 +681,22 @@ mod anchor_tests {
         assert_eq!(find_heading_anchor(&items, "notes-1"), Some(30));
         assert_eq!(find_heading_anchor(&items, "missing"), None);
         assert_eq!(find_heading_anchor(&items, ""), None);
+    }
+
+    #[test]
+    fn generated_anchors_skip_all_assigned_names() {
+        let items = [
+            item("Notes", 0),
+            item("Notes-1", 10),
+            item("Notes", 20),
+            item("Notes-2", 30),
+            item("Notes", 40),
+        ];
+        assert_eq!(find_heading_anchor(&items, "notes"), Some(0));
+        assert_eq!(find_heading_anchor(&items, "notes-1"), Some(10));
+        assert_eq!(find_heading_anchor(&items, "notes-2"), Some(20));
+        assert_eq!(find_heading_anchor(&items, "notes-2-1"), Some(30));
+        assert_eq!(find_heading_anchor(&items, "notes-3"), Some(40));
     }
 
     #[test]

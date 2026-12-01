@@ -3239,6 +3239,7 @@ name = "litemark"
 version = "0.16.0"
 dependencies = [
  "dirs 5.0.1",
+ "dunce",
  "flate2",
  "fontdb 0.23.0",
  "futures",

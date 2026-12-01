@@ -33,6 +33,7 @@ impl LiteMarkApp {
     /// Open the note at `path` in a tab (or switch to it), then scroll to
     /// `heading` when the link named one.
     fn open_note_link(&mut self, path: PathBuf, heading: Option<String>, cx: &mut Context<Self>) {
+        let path = self.resolve_note_link_parent(path);
         if !path.is_file() {
             self.show_error(format!(
                 "Couldn't open the link: {} doesn't exist.",
@@ -66,6 +67,38 @@ impl LiteMarkApp {
             }
             cx.notify();
         });
+    }
+
+    /// Resolve `..` through the filesystem, since it can follow a symlink.
+    /// Prefer an existing tab or workspace spelling of the resolved path.
+    fn resolve_note_link_parent(&self, path: PathBuf) -> PathBuf {
+        if !path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            return path;
+        }
+        let Some((parent, name)) = path.parent().zip(path.file_name()) else {
+            return path;
+        };
+        let Ok(parent) = dunce::canonicalize(parent) else {
+            return path;
+        };
+        let resolved = parent.join(name);
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.file_path.as_deref())
+            .chain(self.workspace.files.iter().map(|file| file.path.as_path()))
+            .filter(|candidate| candidate.file_name() == Some(name))
+            .find(|candidate| {
+                *candidate == resolved.as_path()
+                    || candidate
+                        .parent()
+                        .and_then(|dir| dunce::canonicalize(dir).ok())
+                        .as_ref()
+                        == Some(&parent)
+            })
+            .map_or(resolved, Path::to_path_buf)
     }
 
     /// Put the caret on the heading `#fragment` names in the active note.
@@ -205,6 +238,28 @@ mod tests {
                 "unsaved
 "
             ));
+        });
+    }
+
+    #[cfg(unix)]
+    #[std_test]
+    fn a_parent_link_follows_the_symlink_before_climbing() {
+        let fixture = Fixture::new("symlink-parent");
+        let real_parent = fixture.root.join("real");
+        let real_sub = real_parent.join("child");
+        std::fs::create_dir_all(&real_sub).unwrap();
+        std::fs::write(real_parent.join("index.md"), "# Target").unwrap();
+        std::os::unix::fs::symlink(real_sub, fixture.root.join("alias")).unwrap();
+
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("", cx));
+        view.update(cx, |app, cx| {
+            open_index(app, &fixture.root);
+            app.follow_link("alias/../index.md", cx);
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.content, "# Target");
+            let expected = dunce::canonicalize(&real_parent).unwrap().join("index.md");
+            assert_eq!(tab.file_path.as_deref(), Some(expected.as_path()));
         });
     }
 }
