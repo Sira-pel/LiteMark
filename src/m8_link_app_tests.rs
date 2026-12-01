@@ -91,6 +91,36 @@ fn ctrl_k_on_existing_link_opens_editor_and_commits_in_one_undo_step() {
 }
 
 #[std_test]
+fn ctrl_k_opens_existing_multiline_and_reference_links_without_editing() {
+    for note in [
+        "see [foo\nbar](https://original.test) now\n",
+        "see [foo bar][key] now\n\n[key]: https://original.test\n",
+        "see [foo bar][] now\n\n[foo bar]: https://original.test\n",
+        "see [foo bar] now\n\n[foo bar]: https://original.test\n",
+        "see [foo\nbar][key] now\n\n[key]: https://original.test\n",
+    ] {
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = LiteMarkApp::test_new(note, cx);
+            app.settings.view_mode = ViewMode::Wysiwyg;
+            app.active_tab_mut().unwrap().place(6, false);
+            app
+        });
+        let mut cx = cx.clone();
+
+        view.update(&mut cx, |app, cx| {
+            app.handle_insert_link(cx);
+            let editor = app.link_editor.as_ref().expect("existing link opened");
+            assert_eq!(editor.label, "foo bar");
+            assert_eq!(editor.url, "https://original.test");
+            assert_eq!(app.active_tab().unwrap().content, note);
+            app.commit_link_editor(cx);
+            assert_eq!(app.active_tab().unwrap().content, note);
+        });
+    }
+}
+
+#[std_test]
 fn link_editor_unlink_and_context_remove_unwrap_link() {
     let mut cx = TestAppContext::single();
     let (view, cx) = cx.add_window_view(|_window, cx| {
@@ -174,4 +204,78 @@ fn link_editor_blocks_undo_when_focused_and_closes_if_doc_changes() {
         app.handle_format_cmd("bold", cx);
         assert!(app.link_editor.is_none());
     });
+}
+
+#[std_test]
+fn cutting_or_pasting_in_the_document_dismisses_the_link_editor() {
+    for cut in [false, true] {
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = LiteMarkApp::test_new("see [docs](url) now\n", cx);
+            app.settings.view_mode = ViewMode::Wysiwyg;
+            app.active_tab_mut().unwrap().caret.range = 6..8;
+            app
+        });
+        let mut cx = cx.clone();
+        cx.write_to_clipboard(ClipboardItem::new_string("xy".into()));
+        view.update(&mut cx, |app, cx| {
+            assert!(app.open_link_editor_at_caret(cx));
+            if cut {
+                app.handle_cut(cx);
+            } else {
+                app.handle_paste(cx);
+            }
+            assert!(app.link_editor.is_none());
+        });
+    }
+}
+
+#[std_test]
+fn tab_and_shift_tab_cycle_between_link_editor_fields() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut app = LiteMarkApp::test_new("see [docs](url) now\n", cx);
+        app.settings.view_mode = ViewMode::Wysiwyg;
+        app.active_tab_mut().unwrap().place(6, false);
+        let app_handle = cx.weak_entity();
+        let mut make_field = |id, which| {
+            let app_handle = app_handle.clone();
+            cx.new(|cx| {
+                LineField::new(
+                    cx,
+                    id,
+                    "",
+                    Arc::new(|_, _| {}),
+                    Arc::new(|_, _, _| {}),
+                    Arc::new(move |app| {
+                        let _ = app_handle.update(app, |this, cx| this.claim_field(which, cx));
+                    }),
+                )
+            })
+        };
+        app.link_label_field = make_field("link-label-field", TextInput::LinkLabel);
+        app.link_url_field = make_field("link-url-field", TextInput::LinkUrl);
+        app
+    });
+    let mut cx = cx.clone();
+    view.update(&mut cx, |app, cx| {
+        assert!(app.open_link_editor_at_caret(cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let app = view.read(cx);
+            (
+                app.link_label_field.read(cx).is_focused(window),
+                app.link_url_field.read(cx).is_focused(window),
+            )
+        })
+    };
+    assert_eq!(focused(&mut cx), (false, true));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(&mut cx), (true, false));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(&mut cx), (false, true));
 }

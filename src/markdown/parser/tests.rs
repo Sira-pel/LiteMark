@@ -183,6 +183,7 @@ fn test_in_list_or_quote_tracker_exhaustive() {
                 content_end: 0,
                 prefix_len: 0,
                 quote_depth: 0,
+                inner_quote_depth: 0,
                 prefix_hidden: false,
                 kind: kind.clone(),
                 hidden_ranges: Box::default(),

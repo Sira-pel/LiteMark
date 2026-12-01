@@ -96,6 +96,30 @@ fn enter_in_the_middle_shifts_the_following_items_up() {
 }
 
 #[test]
+fn list_items_with_quotes_share_the_surrounding_ordered_list() {
+    check(
+        "1. > quoted item\n2. normal item",
+        "1. > quoted item\n2. > \n3. normal item",
+        enter_after("quoted item"),
+    );
+    check(
+        "1. > quoted item\n2. normal item",
+        "1. normal item",
+        remove_lines("1. > quoted item", "2. normal item"),
+    );
+    check(
+        "1. normal item\n2. > quoted item",
+        "1. normal item\n2. \n3. > quoted item",
+        enter_after("normal item"),
+    );
+    check(
+        "1. > \n2. normal item",
+        "1. \n2. normal item",
+        enter_after("1. > "),
+    );
+}
+
+#[test]
 fn enter_on_the_last_item_has_nothing_to_shift() {
     check("1. a\n2. b", "1. a\n2. b\n3. ", enter_after("2. b"));
 }

@@ -1,5 +1,6 @@
 //! Text insertion and deletion in source and WYSIWYG modes.
 
+use super::wysiwyg_edit::{escape_unescaped_brackets, is_bracket_link};
 use super::*;
 
 impl DocumentTab {
@@ -243,10 +244,7 @@ impl DocumentTab {
                     matches!(p.kind, InlineTagKind::Bold | InlineTagKind::Italic)
                         && self.content.as_bytes().get(p.open_delim.start) == Some(&b'_')
                 });
-                let has_bracket_link = enclosing.iter().any(|p| {
-                    p.kind == InlineTagKind::Link
-                        && self.content.as_bytes().get(p.open_delim.start) == Some(&b'[')
-                });
+                let has_bracket_link = enclosing.iter().any(|p| is_bracket_link(&self.content, p));
                 let mut out = text.to_string();
                 if has_star_emph {
                     out = out.replace('*', "\\*");
@@ -260,8 +258,8 @@ impl DocumentTab {
                 if has(&[InlineTagKind::Highlight]) {
                     out = out.replace('=', "\\=");
                 }
-                if has_bracket_link {
-                    out = out.replace(']', "\\]");
+                if has_bracket_link && out.contains(['[', ']']) {
+                    out = escape_unescaped_brackets(&out);
                 }
                 if out != text {
                     escaped = Some(out);
