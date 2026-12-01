@@ -376,7 +376,7 @@ impl LayoutEngine {
                     slug,
                 } => {
                     self.layout_heading(
-                        *level, spans, plain_text, slug, left, width, has_next, fonts,
+                        *level, spans, plain_text, slug, left, width, has_next, false, fonts,
                     );
                 }
                 PdfBlock::Paragraph(spans) => {
@@ -438,6 +438,18 @@ impl LayoutEngine {
         }
     }
 
+    fn heading_font_size(&self, level: u8) -> f32 {
+        let scale = match level {
+            1 => 1.85,
+            2 => 1.48,
+            3 => 1.24,
+            4 => 1.10,
+            5 => 1.00,
+            _ => 0.94,
+        };
+        self.body_pt * scale
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_heading(
         &mut self,
@@ -448,18 +460,11 @@ impl LayoutEngine {
         left: f32,
         width: f32,
         has_next: bool,
+        suppress_top_gap: bool,
         fonts: &mut FontBook,
     ) {
-        let scale = match level {
-            1 => 1.85,
-            2 => 1.48,
-            3 => 1.24,
-            4 => 1.10,
-            5 => 1.00,
-            _ => 0.94,
-        };
-        let font_size = self.body_pt * scale;
-        let top_gap = if self.at_page_top() {
+        let font_size = self.heading_font_size(level);
+        let top_gap = if self.at_page_top() || suppress_top_gap {
             0.0
         } else {
             self.body_pt
@@ -603,15 +608,23 @@ impl LayoutEngine {
             if self.truncated {
                 return;
             }
-            let min_one = pad_y * 2.0 + line_h;
+            // Reserve a dedicated top strip for the language badge on the first
+            // slice so long first lines never collide with the label.
+            let lang_header_h = if first_slice {
+                lang_run.as_ref().map_or(0.0, |(_, _, lsz)| lsz * 1.45)
+            } else {
+                0.0
+            };
+            let min_one = pad_y * 2.0 + lang_header_h + line_h;
             if !self.ensure_space(min_one) {
                 return;
             }
             let avail = self.remaining_height();
-            let max_lines = (((avail - 2.0 * pad_y) / line_h).floor() as usize).max(1);
+            let max_lines =
+                (((avail - 2.0 * pad_y - lang_header_h) / line_h).floor() as usize).max(1);
             let end = (cursor + max_lines).min(wrapped.len());
             let slice = &wrapped[cursor..end];
-            let box_h = 2.0 * pad_y + slice.len() as f32 * line_h;
+            let box_h = 2.0 * pad_y + lang_header_h + slice.len() as f32 * line_h;
             let box_y = self.y;
 
             self.push_cmd(DrawCmd::Rect(DrawRect {
@@ -627,7 +640,7 @@ impl LayoutEngine {
             if first_slice {
                 if let Some((ref runs, lw, lsz)) = lang_run {
                     let lx = (left + width - pad_x - lw).max(left + pad_x);
-                    let ly = box_y + pad_y + fonts.ascent(FontRole::MonoRegular, lsz);
+                    let ly = box_y + pad_y * 0.7 + fonts.ascent(FontRole::MonoRegular, lsz);
                     let mut x = lx;
                     for r in runs {
                         let rw = r.width;
@@ -645,7 +658,7 @@ impl LayoutEngine {
 
             // Each line is drawn at `self.y`, so set it before (not after)
             // emitting; otherwise the first line ignores the top padding.
-            let mut cur_y = box_y + pad_y;
+            let mut cur_y = box_y + pad_y + lang_header_h;
             for line in slice {
                 self.y = cur_y;
                 self.emit_wrapped_line(line, left + pad_x, inner_w, TableAlign::Left);
@@ -699,6 +712,7 @@ impl LayoutEngine {
         let indent = 13.0;
         let start_page = self.page_idx;
         let start_y = self.y;
+        let start_cmd_count = self.pages.get(start_page).map_or(0, |p| p.cmds.len());
 
         let inner_w = (width - indent).max(60.0);
         self.layout_blocks(inner, left + indent, inner_w, true, list_depth, fonts);
@@ -707,8 +721,18 @@ impl LayoutEngine {
         let end_y = self.y;
         let bar_color = self.palette.quote_bar;
 
-        // Draw the vertical left bar on every page the blockquote spanned.
+        // Draw the vertical left bar only on pages that actually received quote
+        // content (skipping `start_page` when the first child immediately broke
+        // to the next page, so no orphan bar stub is left behind).
         for p in start_page..=end_page {
+            let has_content = match self.pages.get(p) {
+                Some(page) if p == start_page => page.cmds.len() > start_cmd_count,
+                Some(page) => !page.cmds.is_empty(),
+                None => false,
+            };
+            if !has_content {
+                continue;
+            }
             let seg_top = if p == start_page {
                 start_y
             } else {
@@ -746,7 +770,14 @@ impl LayoutEngine {
         depth: usize,
         fonts: &mut FontBook,
     ) {
-        let indent = if ordered_start.is_some() { 20.0 } else { 16.0 };
+        let indent = if let Some(start) = ordered_start {
+            let last_num = start.saturating_add(items.len().saturating_sub(1) as u64);
+            let max_marker_w =
+                fonts.measure_width(&format!("{last_num}."), FontRole::Regular, self.body_pt);
+            (max_marker_w + self.body_pt * 0.55).max(self.body_pt * 1.85)
+        } else {
+            (self.body_pt * 1.45).max(16.0)
+        };
         let marker_color = if in_quote {
             self.palette.quote_text
         } else {
@@ -765,8 +796,8 @@ impl LayoutEngine {
             if self.truncated {
                 return;
             }
-            // Wrap a leading paragraph up front so the marker is only drawn
-            // where its first line also fits, never orphaned on the page before.
+            // Measure the leading block up front so the marker is only drawn
+            // where its first content also fits, never orphaned on the page before.
             let first_para_lines = match item.blocks.first() {
                 Some(PdfBlock::Paragraph(spans)) => Some(self.wrap_inline_spans(
                     spans,
@@ -778,19 +809,116 @@ impl LayoutEngine {
                 )),
                 _ => None,
             };
-            let first_h = match (&first_para_lines, item.blocks.first()) {
-                (Some(lines), _) => lines.first().map_or(line_h, |l| l.height.max(line_h)),
-                (None, None) => line_h,
-                // Room for the start of a code block, table, quote, etc.
-                (None, Some(_)) => (self.body_pt * 3.2).max(line_h),
+            let (first_h, marker_offset) = match (&first_para_lines, item.blocks.first()) {
+                (Some(lines), _) => (
+                    lines.first().map_or(line_h, |l| l.height.max(line_h)),
+                    ascent
+                        + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt)) * 0.35,
+                ),
+                (None, None) => (
+                    line_h,
+                    ascent
+                        + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt)) * 0.35,
+                ),
+                (None, Some(PdfBlock::Heading { level, spans, .. })) => {
+                    let h_sz = self.heading_font_size(*level);
+                    let h_color = if *level >= 6 {
+                        self.palette.heading_muted
+                    } else {
+                        self.palette.heading
+                    };
+                    let bold_spans: Vec<InlineSpan> = spans
+                        .iter()
+                        .map(|s| {
+                            let mut st = s.style.clone();
+                            st.bold = true;
+                            InlineSpan {
+                                text: s.text.clone(),
+                                style: st,
+                                image: s.image.clone(),
+                            }
+                        })
+                        .collect();
+                    let h_lines =
+                        self.wrap_inline_spans(&bold_spans, inner_w, h_sz, 1.32, h_color, fonts);
+                    let text_h: f32 = h_lines.iter().map(|l| l.height).sum();
+                    let underline_extra = if *level <= 2 { 6.0 } else { 0.0 };
+                    let after_gap = self.body_pt * 0.45;
+                    let follow_reserve = if item.blocks.len() > 1 {
+                        self.body_pt * 3.2
+                    } else {
+                        0.0
+                    };
+                    let needed =
+                        (text_h + underline_extra + after_gap + follow_reserve).max(line_h);
+                    let first_offset = h_lines.first().map_or(
+                        ascent
+                            + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt))
+                                * 0.35,
+                        |l| l.ascent + ((l.height - l.ascent - l.descent).max(0.0)) * 0.35,
+                    );
+                    (needed, first_offset)
+                }
+                (None, Some(PdfBlock::Image(img))) => {
+                    let h = match &img.source {
+                        PdfImageSource::Embedded {
+                            pixel_width,
+                            pixel_height,
+                            ..
+                        } => {
+                            let (_, draw_h) = fit_image_size(
+                                img,
+                                *pixel_width,
+                                *pixel_height,
+                                inner_w,
+                                self.content_height() * 0.85,
+                            );
+                            draw_h.max(line_h)
+                        }
+                        PdfImageSource::Placeholder { .. } => (self.body_pt * 3.2).max(line_h),
+                    };
+                    (
+                        h,
+                        ascent
+                            + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt))
+                                * 0.35,
+                    )
+                }
+                (None, Some(PdfBlock::CodeBlock { lang, .. })) => {
+                    let code_pt = (self.body_pt * 0.84).max(7.5);
+                    let code_line_h = code_pt * 1.42;
+                    let lang_h = if lang.as_deref().is_some_and(|s| !s.is_empty()) {
+                        (code_pt * 0.85).max(7.0) * 1.45
+                    } else {
+                        0.0
+                    };
+                    (
+                        (16.0 + lang_h + code_line_h).max(line_h),
+                        ascent
+                            + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt))
+                                * 0.35,
+                    )
+                }
+                (None, Some(PdfBlock::Table { .. })) => {
+                    let cell_pt = (self.body_pt * 0.92).max(8.0);
+                    (
+                        ((cell_pt * 1.38 + 10.0) * 2.0).max(line_h),
+                        ascent
+                            + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt))
+                                * 0.35,
+                    )
+                }
+                (None, Some(_)) => (
+                    (self.body_pt * 3.2).max(line_h),
+                    ascent
+                        + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt)) * 0.35,
+                ),
             };
             if !self.ensure_space(first_h) {
                 return;
             }
             let item_y = self.y;
-            let baseline_y = item_y
-                + ascent
-                + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt)) * 0.35;
+            let baseline_y = item_y + marker_offset;
 
             if let Some(checked) = item.task {
                 let box_sz = (self.body_pt * 0.85).clamp(7.5, 11.0);
@@ -849,12 +977,13 @@ impl LayoutEngine {
                     if self.truncated {
                         return;
                     }
+                    let has_next = bi + 1 < item.blocks.len();
                     match child {
                         PdfBlock::Paragraph(_) if bi == 0 && first_para_lines.is_some() => {
                             if let Some(lines) = &first_para_lines {
                                 self.emit_lines(lines, left + indent, inner_w);
                             }
-                            if bi + 1 < item.blocks.len() {
+                            if has_next {
                                 self.add_gap(self.body_pt * 0.35);
                             }
                         }
@@ -868,9 +997,27 @@ impl LayoutEngine {
                                 para_color,
                                 fonts,
                             );
-                            if bi + 1 < item.blocks.len() {
+                            if has_next {
                                 self.add_gap(self.body_pt * 0.35);
                             }
+                        }
+                        PdfBlock::Heading {
+                            level,
+                            spans,
+                            plain_text,
+                            slug,
+                        } => {
+                            self.layout_heading(
+                                *level,
+                                spans,
+                                plain_text,
+                                slug,
+                                left + indent,
+                                inner_w,
+                                has_next,
+                                bi == 0,
+                                fonts,
+                            );
                         }
                         other => {
                             self.layout_blocks(
@@ -915,7 +1062,8 @@ impl LayoutEngine {
         let max_cell_img_h = (self.content_height() * 0.5).max(cell_pt * 4.0);
         let mut measure_row = |cells: &[Vec<InlineSpan>], is_head: bool| {
             for (c, cell) in cells.iter().enumerate().take(num_cols) {
-                let mut w = 0.0f32;
+                let mut max_line_w = 0.0f32;
+                let mut cur_line_w = 0.0f32;
                 for span in cell {
                     if let Some(img) = &span.image {
                         if let PdfImageSource::Embedded {
@@ -931,7 +1079,7 @@ impl LayoutEngine {
                                 width * 0.6,
                                 max_cell_img_h,
                             );
-                            w += iw;
+                            cur_line_w += iw;
                             continue;
                         }
                     }
@@ -945,8 +1093,23 @@ impl LayoutEngine {
                     } else {
                         cell_pt
                     };
-                    w += fonts.measure_width(&span.text, role, sz);
+                    let code_pad = if span.style.code { 4.4 } else { 0.0 };
+                    let mut parts = span.text.split('\n');
+                    if let Some(first) = parts.next() {
+                        if !first.is_empty() {
+                            cur_line_w += fonts.measure_width(first, role, sz) + code_pad;
+                        }
+                    }
+                    for part in parts {
+                        max_line_w = max_line_w.max(cur_line_w);
+                        cur_line_w = if part.is_empty() {
+                            0.0
+                        } else {
+                            fonts.measure_width(part, role, sz) + code_pad
+                        };
+                    }
                 }
+                let w = max_line_w.max(cur_line_w);
                 desired[c] = desired[c].max(w + 2.0 * pad_x + 4.0);
             }
         };
@@ -2196,6 +2359,143 @@ mod tests {
         assert!(
             baselines[0] - box_top > 8.0 + font_size * 0.5,
             "first line hugs the box top"
+        );
+    }
+
+    #[test]
+    fn fenced_code_lang_badge_sits_above_first_code_line() {
+        let md = "```rust\npub fn very_long_function_name_to_reach_right_edge(a: usize, b: usize) -> usize { a + b }\n```";
+        let out = lay_out(md);
+        let page = &out.pages[0];
+        let texts: Vec<(&str, f32, f32)> = page
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                DrawCmd::Text(t) => Some((t.run.text.as_str(), t.baseline_y, t.font_size)),
+                _ => None,
+            })
+            .collect();
+        let (_, lang_y, lang_sz) = texts
+            .iter()
+            .copied()
+            .find(|(t, _, _)| *t == "rust")
+            .expect("language label");
+        let (_, code_y, code_sz) = texts
+            .iter()
+            .copied()
+            .find(|(t, _, _)| t.contains("very_long_function_name"))
+            .expect("first code line");
+        assert!(
+            code_y - code_sz * 0.8 > lang_y + lang_sz * 0.2,
+            "first code line ({code_y}) overlaps language badge ({lang_y})"
+        );
+    }
+
+    #[test]
+    fn ordered_list_indent_expands_for_three_digit_markers() {
+        let mut fonts = FontBook::new().unwrap();
+        let doc = build_document_model(
+            "100. First item\n101. Second item\n",
+            FileType::Markdown,
+            None,
+            None,
+        );
+        let settings = PdfExportSettings {
+            font_size: crate::model::PdfFontSize::Large,
+            ..Default::default()
+        };
+        let out = layout_document(&doc, settings, &mut fonts);
+        let page = &out.pages[0];
+        let mut marker_right = None;
+        let mut text_left = None;
+        for cmd in &page.cmds {
+            if let DrawCmd::Text(t) = cmd {
+                if t.run.text == "100." {
+                    marker_right = Some(t.x + t.run.width);
+                } else if t.run.text.contains("First item") {
+                    text_left = Some(t.x);
+                }
+            }
+        }
+        let marker_right = marker_right.expect("100. marker");
+        let text_left = text_left.expect("item text");
+        assert!(
+            text_left > marker_right + 3.0,
+            "marker right ({marker_right}) overlaps item text ({text_left})"
+        );
+    }
+
+    #[test]
+    fn blockquote_does_not_leave_orphan_bar_on_previous_page() {
+        for filler in 25..70 {
+            let mut md = String::new();
+            for i in 0..filler {
+                md.push_str(&format!("Filler paragraph number {i}.\n\n"));
+            }
+            md.push_str("> Quoted body text on the boundary.\n");
+            let out = lay_out(&md);
+            for (p, page) in out.pages.iter().enumerate() {
+                let has_bar = page.cmds.iter().any(
+                    |c| matches!(c, DrawCmd::Rect(r) if r.fill == Some(out.palette.quote_bar)),
+                );
+                if has_bar {
+                    assert!(
+                        page_texts(page)
+                            .iter()
+                            .any(|(t, _)| t.contains("Quoted body")),
+                        "orphan quote bar on page {p} with {filler} filler paragraphs"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn list_item_starting_with_heading_keeps_marker_aligned_and_on_same_page() {
+        for filler in 25..70 {
+            let mut md = String::new();
+            for i in 0..filler {
+                md.push_str(&format!("Filler paragraph number {i}.\n\n"));
+            }
+            md.push_str("- # HeadingItem\n");
+            let out = lay_out(&md);
+            for (p, page) in out.pages.iter().enumerate() {
+                let texts = page_texts(page);
+                if let Some(&(_, bullet_y)) = texts.iter().find(|(t, _)| t.contains('\u{2022}')) {
+                    let &(_, heading_y) = texts
+                        .iter()
+                        .find(|(t, _)| t.contains("HeadingItem"))
+                        .unwrap_or_else(|| {
+                            panic!("bullet orphaned on page {p} with {filler} filler paragraphs")
+                        });
+                    assert!(
+                        (bullet_y - heading_y).abs() < 1.0,
+                        "bullet ({bullet_y}) misaligned with heading ({heading_y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn table_cell_with_br_measures_per_line_width() {
+        let md = "| Narrow | Wide |\n| --- | --- |\n| aa<br>bb<br>cc<br>dd<br>ee<br>ff<br>gg<br>hh | This is a single long line of text |\n";
+        let out = lay_out(md);
+        let page = &out.pages[0];
+        let divider_x = page
+            .cmds
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::Line(l) if (l.x1 - l.x2).abs() < 0.01 => Some(l.x1),
+                _ => None,
+            })
+            .expect("column divider");
+        let table_w = out.page_w - 2.0 * out.margin;
+        let col0_w = divider_x - out.margin;
+        let col1_w = table_w - col0_w;
+        assert!(
+            col0_w < col1_w * 0.5,
+            "multi-line <br> column ({col0_w}) should stay much narrower than wide column ({col1_w})"
         );
     }
 }
