@@ -71,8 +71,10 @@ fn line_marker(
         return None;
     }
     let text = &src[line.source.clone()];
-    let (_, q_len) = crate::markdown::strip_blockquote_markers(text, 64)?;
-    crate::markdown::scan_list_marker(&text[q_len..]).map(|m| (q_len, m))
+    if let Some((_, q_len)) = crate::markdown::strip_blockquote_markers(text, 64) {
+        return crate::markdown::scan_list_marker(&text[q_len..]).map(|m| (q_len, m));
+    }
+    accepted_list_marker_in(parsed, src, line.source.start).map(|m| (0, m))
 }
 
 /// What `line` of `parsed` (a parse of `src`, which starts at `base` in the
@@ -565,5 +567,23 @@ impl DocumentTab {
             end = digits.end;
         }
         Some((range.start..end, text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_marker_falls_back_when_the_quote_prefix_is_missing() {
+        let src = "7. item";
+        let mut parsed = parse_document(src);
+        // Model a list item classified within a quote but lacking a source prefix.
+        parsed.lines[0].quote_depth = 1;
+
+        let (prefix, marker) = line_marker(src, &parsed, &parsed.lines[0]).unwrap();
+        assert_eq!(prefix, 0);
+        assert!(marker.ordered);
+        assert_eq!(marker.number, 7);
     }
 }
