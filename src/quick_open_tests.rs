@@ -215,3 +215,42 @@ fn escape_closes_the_pop_up() {
         assert_eq!(app.field_focus, TextInput::Editor);
     });
 }
+
+#[std_test]
+fn contents_search_sees_unsaved_edits_in_open_notes() {
+    let fixture = Fixture::new("unsaved");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    view.update(cx, |app, cx| {
+        let path = fixture.root.join("alpha.md");
+        app.open_loaded_tab(
+            "alpha.md".into(),
+            read_note(&path).unwrap(),
+            Some(path.clone()),
+            None,
+        );
+        // Typed but not saved: the file still says "nothing here".
+        let tab = app.active_tab_mut().unwrap();
+        tab.content = "# Alpha\n\nfreshly typed words\n".into();
+        tab.revision += 1;
+        tab.is_modified = true;
+        app.open_quick_open(QuickMode::Contents, cx);
+        app.quick_open_query_changed("freshly".into(), cx);
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        let open = app.quick_open.as_ref().unwrap();
+        assert_eq!(open.contents.len(), 1);
+        assert_eq!(open.contents[0].name, "alpha.md");
+        // Text that is only in the old file is no longer found there.
+        app.quick_open_query_changed("nothing here".into(), cx);
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    view.read_with(cx, |app, _| {
+        assert!(app.quick_open.as_ref().unwrap().contents.is_empty());
+    });
+}
