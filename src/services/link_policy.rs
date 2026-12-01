@@ -4,7 +4,8 @@
 //! platform opener (`ShellExecuteW`, `xdg-open`, `open`). Left unchecked, a
 //! note from an untrusted source could open a local program, a `\\host\share`
 //! path (leaking NTLM credentials on Windows) or a custom protocol handler
-//! such as `ms-msdt:`. Only web and email links are opened.
+//! such as `ms-msdt:`. Only web and email links are opened by the OS; links
+//! to other notes are opened inside LiteMark (see [`link_action`]).
 
 /// Schemes the editor opens on Ctrl/Cmd+click.
 const ALLOWED_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
@@ -59,6 +60,93 @@ pub fn describe_blocked_link(raw: &str) -> String {
         shown.push('…');
     }
     shown
+}
+
+/// What a Ctrl/Cmd+click on a link does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAction {
+    /// A web or email link, handed to the OS.
+    Web(String),
+    /// A link to a heading in the same note (`#decisions`).
+    Heading(String),
+    /// Another note, opened in LiteMark, then scrolled to `heading` if set.
+    Note {
+        path: std::path::PathBuf,
+        heading: Option<String>,
+    },
+    /// Not opened. The message says why.
+    Blocked(String),
+}
+
+/// Decide what a click on a link to `raw` does, for a note stored in
+/// `base_dir` (relative links resolve from there).
+///
+/// Links to other notes stay inside LiteMark: the target is opened as a tab,
+/// never handed to the OS, and only when it is a note, a code or text file,
+/// or a PDF. As for pictures, network paths (`\\host\share`, `//host/x`) are
+/// refused before and after percent-decoding, because just reading one
+/// makes Windows send the user's credentials to that host.
+pub fn link_action(raw: &str, base_dir: Option<&std::path::Path>) -> LinkAction {
+    use crate::markdown::image::{has_url_scheme, is_network_path, is_rooted, percent_decode};
+    let blocked = || LinkAction::Blocked(describe_blocked_link(raw));
+    let target = raw.trim();
+    if let Some(url) = openable_link(target) {
+        return LinkAction::Web(url.to_string());
+    }
+    if target.is_empty() || target.chars().any(char::is_control) || has_url_scheme(target) {
+        return blocked();
+    }
+    let (path_part, heading) = match target.split_once('#') {
+        Some((path, frag)) => (path, Some(percent_decode(frag)).filter(|f| !f.is_empty())),
+        None => (target, None),
+    };
+    if path_part.is_empty() {
+        return match heading {
+            Some(heading) => LinkAction::Heading(heading),
+            None => blocked(),
+        };
+    }
+    let decoded = percent_decode(path_part);
+    if is_network_path(path_part)
+        || is_network_path(&decoded)
+        || decoded.chars().any(char::is_control)
+    {
+        return blocked();
+    }
+    let path = if std::path::Path::new(&decoded).is_absolute() || is_rooted(&decoded) {
+        std::path::PathBuf::from(&decoded)
+    } else {
+        match base_dir {
+            Some(base) => {
+                // A name that really contains `%20` wins over its decoded form.
+                let decoded_path = base.join(&decoded);
+                let literal = base.join(path_part);
+                if decoded != path_part && !decoded_path.exists() && literal.exists() {
+                    literal
+                } else {
+                    decoded_path
+                }
+            }
+            None => return blocked(),
+        }
+    };
+    if !is_linkable_note(&path) {
+        return blocked();
+    }
+    LinkAction::Note { path, heading }
+}
+
+/// Files a link may open in LiteMark: Markdown, plain text, the code files
+/// the sidebar can show, and PDFs (shown in LiteMark's own viewer).
+fn is_linkable_note(path: &std::path::Path) -> bool {
+    use crate::model::FileType;
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    match FileType::from_filename(name) {
+        FileType::Markdown | FileType::Code | FileType::Pdf => true,
+        FileType::PlainText => name.to_ascii_lowercase().ends_with(".txt"),
+    }
 }
 
 #[cfg(test)]
@@ -136,5 +224,82 @@ mod tests {
         let shown = describe_blocked_link(&long);
         assert_eq!(shown.chars().count(), 121);
         assert!(shown.ends_with('…'));
+    }
+
+    fn note(path: &std::path::Path, heading: Option<&str>) -> LinkAction {
+        LinkAction::Note {
+            path: path.to_path_buf(),
+            heading: heading.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn note_links_resolve_from_the_notes_folder() {
+        let base = std::path::Path::new("/notes/projects");
+        assert_eq!(
+            link_action("./meeting.md#decisions", Some(base)),
+            note(&base.join("./meeting.md"), Some("decisions"))
+        );
+        assert_eq!(
+            link_action("../index.md", Some(base)),
+            note(&base.join("../index.md"), None)
+        );
+        assert_eq!(
+            link_action("Weekly%20plan.md#next%20steps", Some(base)),
+            note(&base.join("Weekly plan.md"), Some("next steps"))
+        );
+        assert_eq!(
+            link_action("todo.txt", Some(base)),
+            note(&base.join("todo.txt"), None)
+        );
+        assert_eq!(
+            link_action("report.pdf", Some(base)),
+            note(&base.join("report.pdf"), None)
+        );
+    }
+
+    #[test]
+    fn heading_links_and_web_links() {
+        assert_eq!(
+            link_action("#decisions", None),
+            LinkAction::Heading("decisions".into())
+        );
+        assert_eq!(
+            link_action("https://example.com", None),
+            LinkAction::Web("https://example.com".into())
+        );
+        assert_eq!(
+            link_action("mailto:a@example.com", None),
+            LinkAction::Web("mailto:a@example.com".into())
+        );
+    }
+
+    #[test]
+    fn links_that_must_not_be_followed_are_blocked() {
+        let base = Some(std::path::Path::new("/notes"));
+        for raw in [
+            "",
+            "#",
+            r"\\attacker\share\x.md",
+            "//attacker/share/x.md",
+            "%5C%5Cattacker%5Cshare%5Cx.md",
+            "file:///C:/notes/a.md",
+            "ms-msdt:/id x",
+            "javascript:alert(1)",
+            "tool.exe",
+            "script.bat",
+            "folder/",
+            "notes\u{0}.md",
+        ] {
+            assert!(
+                matches!(link_action(raw, base), LinkAction::Blocked(_)),
+                "{raw:?} must be blocked"
+            );
+        }
+        // A relative link with nowhere to resolve from.
+        assert!(matches!(
+            link_action("meeting.md", None),
+            LinkAction::Blocked(_)
+        ));
     }
 }

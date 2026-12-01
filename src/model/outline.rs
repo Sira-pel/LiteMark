@@ -598,3 +598,90 @@ mod tests {
         assert!(patched_count > 50, "only {patched_count}/200 patched");
     }
 }
+
+/// The anchor GitHub and most Markdown tools give a heading: lowercase,
+/// punctuation dropped, spaces turned into hyphens. `## Next steps!` is
+/// `next-steps`.
+pub fn heading_slug(text: &str) -> String {
+    text.trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+/// The heading a `#fragment` link points to. Headings with the same anchor
+/// are told apart as `name`, `name-1`, `name-2`, as on GitHub. Failing
+/// that, a fragment that is a heading's own text (any case) also matches,
+/// for links written by hand as `#Next steps`.
+pub fn find_heading_anchor(items: &[OutlineItem], fragment: &str) -> Option<usize> {
+    let wanted = fragment.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for item in items {
+        let slug = heading_slug(&item.text);
+        let count = seen.entry(slug.clone()).or_insert(0);
+        let anchor = if *count == 0 {
+            slug
+        } else {
+            format!("{slug}-{count}")
+        };
+        *count += 1;
+        if anchor == wanted {
+            return Some(item.offset);
+        }
+    }
+    items
+        .iter()
+        .find(|item| item.text.trim().to_lowercase() == wanted)
+        .map(|item| item.offset)
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+
+    fn item(text: &str, offset: usize) -> OutlineItem {
+        OutlineItem {
+            level: 2,
+            text: text.into(),
+            offset,
+            line_index: 0,
+        }
+    }
+
+    #[test]
+    fn slugs_match_common_markdown_anchors() {
+        assert_eq!(heading_slug("Decisions"), "decisions");
+        assert_eq!(heading_slug("Next steps!"), "next-steps");
+        assert_eq!(heading_slug("Q&A: 2026 plan"), "qa-2026-plan");
+        assert_eq!(heading_slug("snake_case and-dash"), "snake_case-and-dash");
+        assert_eq!(heading_slug("Café notes"), "café-notes");
+    }
+
+    #[test]
+    fn anchors_find_headings_including_repeats() {
+        let items = [
+            item("Intro", 0),
+            item("Notes", 10),
+            item("Decisions", 20),
+            item("Notes", 30),
+        ];
+        assert_eq!(find_heading_anchor(&items, "decisions"), Some(20));
+        assert_eq!(find_heading_anchor(&items, "Decisions"), Some(20));
+        assert_eq!(find_heading_anchor(&items, "notes"), Some(10));
+        assert_eq!(find_heading_anchor(&items, "notes-1"), Some(30));
+        assert_eq!(find_heading_anchor(&items, "missing"), None);
+        assert_eq!(find_heading_anchor(&items, ""), None);
+    }
+
+    #[test]
+    fn a_heading_text_written_out_also_matches() {
+        let items = [item("Next steps", 5)];
+        assert_eq!(find_heading_anchor(&items, "Next steps"), Some(5));
+        assert_eq!(find_heading_anchor(&items, "next-steps"), Some(5));
+    }
+}

@@ -36,6 +36,7 @@ mod input_handler;
 mod key_bindings;
 mod menus;
 mod note_assets;
+mod note_links;
 mod outline;
 mod quick_open;
 mod render;

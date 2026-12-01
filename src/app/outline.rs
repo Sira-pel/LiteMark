@@ -17,7 +17,7 @@ fn outline_max_chars(items: &[OutlineItem]) -> usize {
 impl LiteMarkApp {
     /// Headings of the active tab, kept until the text changes. Empty for
     /// tabs that are not Markdown.
-    fn outline_headings(&mut self) -> Arc<Vec<OutlineItem>> {
+    pub(super) fn outline_headings(&mut self) -> Arc<Vec<OutlineItem>> {
         let view_mode = self.effective_view_mode();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) else {
             return Arc::default();
