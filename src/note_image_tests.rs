@@ -592,6 +592,7 @@ fn mode_and_tab_switches_clear_transient_state_and_invalidate_follow_caret() {
         app.editor_context_menu = Some(EditorContextMenu {
             position: point(px(10.0), px(10.0)),
             is_table: true,
+            is_link: false,
         });
         app.image_drag = Some(crate::ui::note_images::ImageDrag {
             range: 0..1,

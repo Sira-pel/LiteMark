@@ -125,6 +125,16 @@ impl LiteMarkApp {
         match outcome {
             DispatchOutcome::ReadOnly => self.show_error("PDF files are read-only."),
             DispatchOutcome::Applied => {
+                if let Some(state) = &self.link_editor {
+                    let stale = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == state.tab_id)
+                        .is_some_and(|t| t.revision != state.revision);
+                    if stale {
+                        self.close_link_editor();
+                    }
+                }
                 self.refresh_find();
             }
             DispatchOutcome::Swallowed | DispatchOutcome::Ignored => {}
@@ -235,10 +245,12 @@ impl LiteMarkApp {
                 self.table_drag = None;
                 self.clear_table_drag_press();
                 self.open_menu = None;
+                self.close_link_editor();
                 self.table_action_anchor = Some(anchor);
                 self.editor_context_menu = Some(EditorContextMenu {
                     position: event.position,
                     is_table: true,
+                    is_link: false,
                 });
             }
         }
@@ -544,6 +556,7 @@ impl LiteMarkApp {
 
         self.sidebar_menu = None;
         self.dismiss_editor_context_menu();
+        self.close_link_editor();
         self.table_drag = None;
         self.clear_table_drag_press();
         self.focus_handle.focus(window);
@@ -728,6 +741,7 @@ impl LiteMarkApp {
         };
 
         self.sidebar_menu = None;
+        self.close_link_editor();
         self.table_action_anchor = None;
         self.focus_handle.focus(window);
         self.applied_focus = Some(FocusSlot::Editor);
@@ -744,10 +758,15 @@ impl LiteMarkApp {
         let is_table = self
             .active_tab()
             .is_some_and(|tab| tab.active_formats.table);
+        let is_link = self.effective_view_mode() == ViewMode::Wysiwyg
+            && self
+                .active_tab_mut()
+                .is_some_and(|tab| !tab.is_read_only() && tab.editable_link_at(offset).is_some());
         self.open_menu = None;
         self.editor_context_menu = Some(EditorContextMenu {
             position: event.position,
             is_table,
+            is_link,
         });
 
         window.refresh();

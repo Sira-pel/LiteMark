@@ -299,6 +299,8 @@ pub enum TextInput {
     Create,
     Search,
     QuickOpen,
+    LinkLabel,
+    LinkUrl,
 }
 
 /// Printable keys and editing actions reach the document only while the editor owns input.
@@ -312,10 +314,13 @@ pub fn sidebar_keyboard_after_claim(was_on: bool, claimed: TextInput) -> bool {
     was_on && claimed == TextInput::Editor
 }
 
-/// Undo and redo always edit the document, including while Replace is focused.
+/// Undo and redo always edit the document, including while Find/Replace is focused
+/// (except inside the Link Editor popover fields, which edit their own state).
 /// Other format commands stay with the editor so the field keeps its own keys.
 pub fn command_edits_document(cmd: &str, owner: TextInput, field_owns_keys: bool) -> bool {
-    if cmd == "undo" || cmd == "redo" {
+    if (cmd == "undo" || cmd == "redo")
+        && !matches!(owner, TextInput::LinkLabel | TextInput::LinkUrl)
+    {
         return true;
     }
     document_accepts_keystrokes(owner) && !field_owns_keys
@@ -487,6 +492,8 @@ mod tests {
         assert!(!document_accepts_keystrokes(TextInput::Rename));
         assert!(command_edits_document("undo", TextInput::Replace, true));
         assert!(command_edits_document("redo", TextInput::Find, true));
+        assert!(!command_edits_document("undo", TextInput::LinkLabel, true));
+        assert!(!command_edits_document("redo", TextInput::LinkUrl, true));
         assert!(!command_edits_document("bold", TextInput::Replace, true));
         assert!(command_edits_document("bold", TextInput::Editor, false));
     }

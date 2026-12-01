@@ -1,11 +1,13 @@
 //! Pasting text into a note.
 
+use super::wysiwyg_edit::{escape_unescaped_brackets, is_bracket_link};
 use super::*;
 use crate::model::clipboard::clipboard_http_url;
+use std::borrow::Cow;
 
 /// Characters that start or end inline Markdown. Pasted text with any of them
 /// goes in verbatim, as it always did, so a Markdown copy keeps its markers.
-const MARKER_CHARS: [char; 8] = ['*', '~', '`', '<', '_', '[', ']', '\\'];
+const MARKER_CHARS: [char; 9] = ['*', '~', '`', '<', '_', '[', ']', '\\', '='];
 
 /// Pasted text made safe for one table cell: line breaks become one space
 /// and a `|` that is not already escaped is escaped, so the row keeps its
@@ -68,6 +70,30 @@ impl DocumentTab {
         })
     }
 
+    /// Protect a bracketed label in paste paths that edit the source directly.
+    fn escape_paste_in_link_label<'a>(
+        &mut self,
+        range: &Range<usize>,
+        text: &'a str,
+    ) -> Cow<'a, str> {
+        if text.contains(['[', ']', '\\']) {
+            let parsed = self.parsed();
+            let pairs = line_pair_refs(&parsed, range.start);
+            let enclosing =
+                |p: &InlinePair| range.start >= p.inner.start && range.end <= p.inner.end;
+            if pairs
+                .iter()
+                .any(|p| enclosing(p) && is_bracket_link(&self.content, p))
+                && !pairs
+                    .iter()
+                    .any(|p| enclosing(p) && p.kind == InlineTagKind::Code)
+            {
+                return Cow::Owned(escape_unescaped_brackets(text));
+            }
+        }
+        Cow::Borrowed(text)
+    }
+
     /// Turn the selected single line of text into a link to `url`. False
     /// (nothing changed) when the selection cannot become a new link: empty,
     /// several lines, blank, part of a link already, or across table cells.
@@ -124,17 +150,21 @@ impl DocumentTab {
                 // The caret is in a padded cell the row does not have yet.
                 self.insert_text_in_mode(range, &cell_text, mode);
             } else {
+                let cell_text = self.escape_paste_in_link_label(&range, &cell_text);
                 self.edit(range, &cell_text);
             }
             return;
         }
-        if !range.is_empty()
-            && !text.contains(['\r', '\n'])
-            && !text.contains(MARKER_CHARS)
-            && self.replace_wysiwyg_selection(range.clone(), &text)
-        {
+        let replaced =
+            if text.contains(['\r', '\n']) || (!range.is_empty() && text.contains(MARKER_CHARS)) {
+                self.replace_wysiwyg_selection_verbatim(range.clone(), &text)
+            } else {
+                !range.is_empty() && self.replace_wysiwyg_selection(range.clone(), &text)
+            };
+        if replaced {
             return;
         }
+        let text = self.escape_paste_in_link_label(&range, &text);
         self.edit(range, &text);
     }
 }
