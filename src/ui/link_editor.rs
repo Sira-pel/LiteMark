@@ -42,6 +42,8 @@ where
     let on_apply = props.on_apply;
     let on_unlink = props.on_unlink;
     let on_close = props.on_close;
+    let label_field = props.label_field.clone();
+    let url_field = props.url_field.clone();
 
     let input_box = |id: &'static str| {
         div()
@@ -75,6 +77,26 @@ where
         .shadow_lg()
         .text_size(px(12.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_key_down(move |event, window, cx| {
+            let modifiers = event.keystroke.modifiers;
+            if event.keystroke.key != "tab"
+                || modifiers.control
+                || modifiers.alt
+                || modifiers.platform
+            {
+                return;
+            }
+            let next = if label_field.read(cx).is_focused(window) {
+                &url_field
+            } else if url_field.read(cx).is_focused(window) {
+                &label_field
+            } else {
+                return;
+            };
+            next.update(cx, |field, cx| field.focus_from_user(window, cx));
+            window.prevent_default();
+            cx.stop_propagation();
+        })
         .child(
             div()
                 .flex()

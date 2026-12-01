@@ -72,6 +72,13 @@ impl LineField {
         self.focus_handle.focus(window);
     }
 
+    pub(super) fn focus_from_user(&self, window: &mut Window, cx: &mut App) {
+        self.focus(window);
+        let callback = self.on_focus.clone();
+        callback(cx);
+        window.refresh();
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }
@@ -418,12 +425,9 @@ impl LineField {
         }
         // Capture phase: claim the click before a later sibling (the editor
         // or a resize border) can focus itself and swallow the keystrokes.
-        self.focus_handle.focus(window);
         window.prevent_default();
         cx.stop_propagation();
-        let callback = self.on_focus.clone();
-        callback(cx);
-        window.refresh();
+        self.focus_from_user(window, cx);
         self.selecting = true;
         let index = self.index_for_mouse(event.position);
         if event.modifiers.shift {
