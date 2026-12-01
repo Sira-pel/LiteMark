@@ -941,6 +941,10 @@ impl DocumentTab {
     }
 
     pub fn smart_backspace(&mut self) -> bool {
+        self.smart_backspace_impl(ViewMode::Raw)
+    }
+
+    pub(super) fn smart_backspace_impl(&mut self, mode: ViewMode) -> bool {
         if self.is_read_only() {
             return false;
         }
@@ -965,7 +969,7 @@ impl DocumentTab {
             if is_paired {
                 let p_len = prev_char.len_utf8();
                 let n_len = next_char.len_utf8();
-                self.edit(cursor - p_len..cursor + n_len, "");
+                self.edit_text_in_mode(cursor - p_len..cursor + n_len, "", mode);
                 return true;
             }
         }
@@ -1086,7 +1090,7 @@ impl DocumentTab {
 
         // 8. Normal backspace: previous grapheme
         let prev = previous_grapheme(&self.content, cursor);
-        self.edit(prev..cursor, "");
+        self.edit_text_in_mode(prev..cursor, "", mode);
         true
     }
 }
