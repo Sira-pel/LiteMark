@@ -26,6 +26,63 @@ impl RefIndex {
     pub(crate) fn defs_equal(&self, other: &Self) -> bool {
         self.links == other.links && self.footnotes == other.footnotes
     }
+
+    /// When `new` defines exactly the same labels and footnotes and only some
+    /// destinations changed, the `(old, new)` URL pairs that changed. Which
+    /// references resolve depends only on the labels, so such an edit can be
+    /// applied by swapping URLs instead of re-parsing every line.
+    ///
+    /// On success, `new` keeps this index's `Arc` for every unchanged URL, so
+    /// resolved lines (which share those `Arc`s) stay pointer-equal to it.
+    pub(crate) fn url_only_changes(&self, new: &mut Self) -> Option<Vec<(Arc<str>, Arc<str>)>> {
+        if self.links.len() != new.links.len()
+            || self.footnotes != new.footnotes
+            || !self.links.keys().all(|label| new.links.contains_key(label))
+        {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for (label, old_url) in &self.links {
+            let new_url = new.links.get_mut(label).expect("checked above");
+            if old_url == new_url {
+                *new_url = Arc::clone(old_url);
+            } else {
+                changes.push((Arc::clone(old_url), Arc::clone(new_url)));
+            }
+        }
+        Some(changes)
+    }
+}
+
+/// Point every resolved reference link that uses one of the `old` URLs of
+/// `changes` at its `new` URL. Reference links share the index's `Arc`, so a
+/// pointer match never touches an inline link that merely has the same text.
+pub(crate) fn patch_ref_urls(lines: &mut [ParsedLine], changes: &[(Arc<str>, Arc<str>)]) {
+    if changes.is_empty() {
+        return;
+    }
+    let replacement = |url: &Arc<str>| {
+        changes
+            .iter()
+            .find(|(old, _)| Arc::ptr_eq(old, url))
+            .map(|(_, new)| Arc::clone(new))
+    };
+    for line in lines {
+        let Some(inline) = line.inline.as_deref_mut() else {
+            continue;
+        };
+        let Some(hits) = &inline.link_hits else {
+            continue;
+        };
+        if !hits.iter().any(|(_, url)| replacement(url).is_some()) {
+            continue;
+        }
+        let patched: LineLinkHits = hits
+            .iter()
+            .map(|(range, url)| (*range, replacement(url).unwrap_or_else(|| Arc::clone(url))))
+            .collect();
+        inline.link_hits = Some(patched);
+    }
 }
 
 /// CommonMark §4.7 link reference label normalization: trim surrounding
@@ -677,6 +734,12 @@ pub(crate) fn resolve_ref_lines(
     }
 }
 
+/// Longest soft-break chain (consecutive paragraph / quote lines with no blank
+/// line between them) whose inline spans may cross line breaks. Longer chains
+/// keep per-line inline parsing, so an edit never has to re-read more than
+/// this many lines on either side of it.
+pub(crate) const MAX_SOFT_RUN_LINES: usize = 64;
+
 /// Structural check (without needing `text`) whether `cur` could be a
 /// soft-break paragraph continuation of `prev`. Used by incremental
 /// `apply_edit` to avoid splitting a multi-line paragraph at `restart` or
@@ -793,28 +856,45 @@ pub(crate) fn resolve_multiline_inline_paragraphs(
     ref_index: &RefIndex,
     scratch: &mut InlineScratch,
 ) {
-    if lines.len() < 2 || range.start >= range.end {
+    let len = lines.len();
+    if len < 2 || range.start >= range.end {
         return;
     }
-    let mut i = range.start.min(lines.len());
-    // Expand `i` backwards to the start of any enclosing paragraph run.
+    let limit = range.end.min(len);
+    // Expand backwards to the top of the enclosing soft-break chain, but never
+    // more than `MAX_SOFT_RUN_LINES` lines: a longer chain is never resolved,
+    // so the walk can stop there and cost stays local to the edit.
+    let mut i = range.start.min(len);
+    let mut long = false;
     while i > 0 && is_soft_para_continuation(&lines[i - 1], &lines[i], text) {
+        if range.start - i >= MAX_SOFT_RUN_LINES {
+            long = true;
+            break;
+        }
         i -= 1;
     }
-    let limit = range.end.min(lines.len());
     while i < limit {
-        if !is_soft_para_start(&lines[i], text) {
-            i += 1;
+        // `i` is the top of a chain (or inside a chain already known to be long).
+        let chain_start = i;
+        let mut end = i + 1;
+        while end < len && is_soft_para_continuation(&lines[end - 1], &lines[end], text) {
+            end += 1;
+            if end - chain_start > MAX_SOFT_RUN_LINES {
+                long = true;
+            }
+            if long && end >= limit {
+                break;
+            }
+        }
+        i = end;
+        if std::mem::take(&mut long) {
             continue;
         }
-        let run_start = i;
-        let mut run_end = i + 1;
-        while run_end < lines.len()
-            && is_soft_para_continuation(&lines[run_end - 1], &lines[run_end], text)
-        {
-            run_end += 1;
-        }
-        i = run_end;
+        let Some(run_start) = (chain_start..end).find(|&k| is_soft_para_start(&lines[k], text))
+        else {
+            continue;
+        };
+        let run_end = end;
         if run_end - run_start < 2 {
             continue;
         }
@@ -867,28 +947,42 @@ pub(crate) fn multiline_inline_pairs_for_lines(
     ref_index: &RefIndex,
 ) -> Vec<InlinePair> {
     let mut out = Vec::new();
-    if lines.len() < 2 || range.start >= range.end {
+    let len = lines.len();
+    if len < 2 || range.start >= range.end {
         return out;
     }
-    let mut i = range.start.min(lines.len());
+    let limit = range.end.min(len);
+    let mut i = range.start.min(len);
+    let mut long = false;
     while i > 0 && is_soft_para_continuation(&lines[i - 1], &lines[i], text) {
+        if range.start - i >= MAX_SOFT_RUN_LINES {
+            long = true;
+            break;
+        }
         i -= 1;
     }
-    let limit = range.end.min(lines.len());
     let mut scratch = InlineScratch::default();
     while i < limit {
-        if !is_soft_para_start(&lines[i], text) {
-            i += 1;
+        let chain_start = i;
+        let mut end = i + 1;
+        while end < len && is_soft_para_continuation(&lines[end - 1], &lines[end], text) {
+            end += 1;
+            if end - chain_start > MAX_SOFT_RUN_LINES {
+                long = true;
+            }
+            if long && end >= limit {
+                break;
+            }
+        }
+        i = end;
+        if std::mem::take(&mut long) {
             continue;
         }
-        let run_start = i;
-        let mut run_end = i + 1;
-        while run_end < lines.len()
-            && is_soft_para_continuation(&lines[run_end - 1], &lines[run_end], text)
-        {
-            run_end += 1;
-        }
-        i = run_end;
+        let Some(run_start) = (chain_start..end).find(|&k| is_soft_para_start(&lines[k], text))
+        else {
+            continue;
+        };
+        let run_end = end;
         if run_end - run_start < 2 {
             continue;
         }
@@ -960,6 +1054,7 @@ fn reparse_paragraph_run(
     let all_hidden = std::mem::take(&mut scratch.raw_hidden);
     let all_pairs = std::mem::take(&mut scratch.inline_pairs);
     let all_segments = std::mem::take(&mut scratch.styled_segments);
+    let all_subs = std::mem::take(&mut scratch.substitutions);
 
     for (pos, &(k, body_start, j_start, j_end)) in spans.iter().enumerate() {
         let line = &mut lines[k];
@@ -970,6 +1065,7 @@ fn reparse_paragraph_run(
         scratch.raw_hidden.clear();
         scratch.inline_pairs.clear();
         scratch.styled_segments.clear();
+        scratch.substitutions.clear();
 
         if prefix_len > 0 {
             scratch.raw_hidden.push(0..prefix_len);
@@ -1037,8 +1133,28 @@ fn reparse_paragraph_run(
             scratch.styled_segments.clear();
         }
 
+        for sub in &all_subs {
+            let s_start = sub.range.start as usize;
+            let s_end = sub.range.end as usize;
+            if s_start >= j_start && s_end <= j_end {
+                let mapped_start = s_start - j_start + body_start;
+                let mapped_end = s_end - j_start + body_start;
+                if mapped_end <= content_end {
+                    scratch.substitutions.push(LineSubstitution {
+                        range: LineRange::from_rel(mapped_start..mapped_end),
+                        replacement: sub.replacement.clone(),
+                    });
+                }
+            }
+        }
+
         merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-        let display_text_owned = build_display(raw_line, prefix_len, &scratch.merged_hidden);
+        let display_text_owned = build_display(
+            raw_line,
+            prefix_len,
+            &scratch.merged_hidden,
+            &scratch.substitutions,
+        );
         let (prefix_hidden, hidden_ranges) =
             pack_hidden_ranges(line.prefix_len, &scratch.merged_hidden);
         line.content_end = content_end as u32;
@@ -1048,6 +1164,7 @@ fn reparse_paragraph_run(
             &scratch.inline_pairs,
             &mut scratch.styled_segments,
             display_text_owned,
+            &mut scratch.substitutions,
         );
     }
 }
@@ -1283,6 +1400,48 @@ mod tests {
         assert_eq!(par, seq);
     }
 
+    /// Entities whose decoded text has exactly as many UTF-8 bytes as the raw
+    /// entity (`&caps;` -> "∩︀" is 6 bytes both ways) must still map as one
+    /// atomic unit, never into the middle of a character.
+    #[test]
+    fn same_length_entities_map_atomically() {
+        for (entity, decoded) in [
+            ("&caps;", "\u{2229}\u{FE00}"),
+            ("&nvle;", "\u{2264}\u{20D2}"),
+            ("&nang;", "\u{2220}\u{20D2}"),
+            ("&mdash;", "\u{2014}"),
+        ] {
+            let md = format!("a {entity} b");
+            let doc = parse_document(&md);
+            let line = &doc.lines[0];
+            let display = line.display_text(&md).to_string();
+            assert_eq!(display, format!("a {decoded} b"), "{entity}");
+            let (start, end) = (2, 2 + entity.len());
+            let (d_start, d_end) = (2, 2 + decoded.len());
+            let map = line.to_offset_map();
+            for src in 0..=md.len() {
+                for d in [line.source_to_display(src), map.source_to_display(src)] {
+                    assert!(display.is_char_boundary(d), "{entity}: src {src} -> {d}");
+                    assert!(d <= d_start || d >= d_end, "{entity}: src {src} -> {d}");
+                }
+            }
+            for d in 0..=display.len() {
+                for src in [line.display_to_source(d), map.display_to_source(d)] {
+                    assert!(md.is_char_boundary(src), "{entity}: disp {d} -> {src}");
+                    assert!(src <= start || src >= end, "{entity}: disp {d} -> {src}");
+                }
+                let row = map.slice_display(0..d);
+                assert!(
+                    row.line_end <= start || row.line_end >= end,
+                    "{entity}: slice to {d}"
+                );
+            }
+            assert_eq!(line.source_to_display(start + 1), d_start, "{entity}");
+            assert_eq!(line.source_to_display(end), d_end, "{entity}");
+            assert_eq!(line.display_to_source(d_end), end, "{entity}");
+        }
+    }
+
     #[test]
     fn phase3_edge_cases_ref_image_auto_close_fence_3line_ref_and_hard_break() {
         // 1. Reference image `![alt][ref]` must not turn `[ref]` into a shortcut link.
@@ -1328,5 +1487,75 @@ mod tests {
             hb_doc.lines[1].content_end as usize,
             hb_doc.lines[1].source.len() - 1
         );
+    }
+
+    #[test]
+    fn html_entities_decode_in_wysiwyg_with_atomic_offset_mapping_and_safe_exclusions() {
+        let md = "a &mdash; b &amp; &#169; &#x2014; `&mdash;` \\&mdash; &notanentity; &#10;\n\n# A &amp; B\n\n**hi &mdash;\nline &copy;**\n\n| A &amp; B | C &mdash; D |\n| --- | --- |";
+        let doc = parse_document(md);
+
+        // Line 0: named & numeric entities decode; code, escaped, unknown, and `\n` ref stay raw.
+        assert_eq!(
+            doc.lines[0].display_text(md),
+            "a — b & © — &mdash; &mdash; &notanentity; &#10;"
+        );
+        assert_eq!(doc.lines[0].substitutions().len(), 4);
+
+        // RowOffsetMap & ParsedLine mapping treat `&mdash;` (bytes 2..9 -> "—" display 2..5) atomically.
+        let line0 = &doc.lines[0];
+        assert_eq!(line0.source_to_display(2), 2);
+        assert_eq!(line0.source_to_display(5), 2); // interior snaps to start edge
+        assert_eq!(line0.source_to_display(9), 5); // right edge maps after "—" (3 UTF-8 bytes)
+        assert_eq!(line0.display_to_source(2), 2);
+        assert_eq!(line0.display_to_source(4), 9); // past midpoint of "—" snaps to end
+        let map = line0.to_offset_map();
+        assert_eq!(map.source_to_display(2), 2);
+        assert_eq!(map.source_to_display(5), 2);
+        assert_eq!(map.source_to_display(9), 5);
+        assert_eq!(map.display_to_source(2), 2);
+        assert_eq!(map.display_to_source(4), 9);
+
+        // Plain-text visible_text decodes entities cleanly.
+        assert_eq!(
+            doc.visible_text(md, 0..doc.lines[0].source.end),
+            "a — b & © — &mdash; &mdash; &notanentity; &#10;"
+        );
+
+        // Heading & multi-line bold preserve entities.
+        assert_eq!(doc.lines[2].display_text(md), "A & B");
+        assert_eq!(doc.lines[4].display_text(md), "hi —");
+        assert!(doc.lines[4].styled_segments().iter().all(|s| s.bold()));
+        assert_eq!(doc.lines[5].display_text(md), "line ©");
+        assert!(doc.lines[5].styled_segments().iter().all(|s| s.bold()));
+
+        // Table row records substitutions for cell rendering.
+        let table_line = &doc.lines[7];
+        assert_eq!(table_line.substitutions().len(), 2);
+        if let LineKind::TableRow { ref body, .. } = table_line.kind {
+            let mut h_scratch = [LineRange::new(0, 0); 1];
+            let hidden = table_line.hidden_ranges_slice(&mut h_scratch);
+            let c0 = &body.cells[0];
+            let (d0, _) = RowOffsetMap::from_hidden_with_subs(
+                &md[c0.clone()],
+                c0.start,
+                c0.start,
+                table_line.source.start,
+                hidden,
+                table_line.substitutions(),
+            );
+            assert_eq!(d0, "A & B");
+            let c1 = &body.cells[1];
+            let (d1, _) = RowOffsetMap::from_hidden_with_subs(
+                &md[c1.clone()],
+                c1.start,
+                c1.start,
+                table_line.source.start,
+                hidden,
+                table_line.substitutions(),
+            );
+            assert_eq!(d1, "C — D");
+        } else {
+            panic!("expected TableRow");
+        }
     }
 }

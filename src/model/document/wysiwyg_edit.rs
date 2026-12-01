@@ -2129,6 +2129,51 @@ mod tests {
         assert_eq!(tab.content, "see plain docs now");
     }
 
+    /// `&caps;`, `&nvle;` and `&nang;` decode to text with the same byte length
+    /// as the entity, which once made the caret land inside a character.
+    #[test]
+    fn same_length_entities_navigate_select_and_delete_atomically() {
+        for (entity, decoded) in [
+            ("&caps;", "\u{2229}\u{FE00}"),
+            ("&nvle;", "\u{2264}\u{20D2}"),
+            ("&nang;", "\u{2220}\u{20D2}"),
+        ] {
+            let md = format!("a {entity} b");
+            let end = 2 + entity.len();
+            let mut tab = wysiwyg_tab(&md);
+            assert_eq!(display(&mut tab), format!("a {decoded} b"));
+
+            tab.place(2, false);
+            tab.move_right_in_mode(false, ViewMode::Wysiwyg);
+            assert_eq!(tab.cursor_offset(), end, "{entity}");
+            tab.move_left_in_mode(false, ViewMode::Wysiwyg);
+            assert_eq!(tab.cursor_offset(), 2, "{entity}");
+
+            tab.move_right_in_mode(true, ViewMode::Wysiwyg);
+            assert_eq!(tab.selection_range(), 2..end, "{entity}");
+            assert_eq!(tab.selected_visible_text(), decoded, "{entity}");
+            assert_eq!(tab.selected_markdown_for_clipboard(), entity, "{entity}");
+
+            for inside in 3..end {
+                tab.place(inside, false);
+                let at = tab.cursor_offset();
+                assert!(at == 2 || at == end, "{entity}: placed at {inside} -> {at}");
+                // Selecting from any caret position must slice on char boundaries.
+                tab.move_right_in_mode(true, ViewMode::Wysiwyg);
+                let _ = tab.selected_visible_text();
+            }
+
+            tab.place(end, false);
+            tab.smart_backspace_in_mode(ViewMode::Wysiwyg);
+            assert_eq!(tab.content, "a  b", "{entity}");
+
+            let mut tab = wysiwyg_tab(&md);
+            tab.place(2, false);
+            tab.delete_forward_in_mode(ViewMode::Wysiwyg);
+            assert_eq!(tab.content, "a  b", "{entity}");
+        }
+    }
+
     #[test]
     fn flanking_space_split_formatted_link_crlf_and_code_in_link_edge_cases() {
         // 1. Deleting/copying half of a bold span peels flanking spaces cleanly (no `**hello **`).
@@ -2201,5 +2246,113 @@ mod tests {
         code_bold.place(4, false);
         type_text(&mut code_bold, "*");
         assert_eq!(code_bold.content, "**`a*b`**");
+    }
+
+    #[test]
+    fn html_entity_1step_navigation_atomic_delete_and_decoded_copy() {
+        // "a &mdash; b": bytes 0='a', 1=' ', 2..9="&mdash;", 9=' ', 10='b'
+        let mut tab = wysiwyg_tab("a &mdash; b");
+        assert_eq!(display(&mut tab), "a — b");
+
+        // 1-step Right & Left navigation over `&mdash;`
+        tab.place(2, false);
+        tab.move_right_in_mode(false, ViewMode::Wysiwyg);
+        assert_eq!(tab.cursor_offset(), 9);
+        tab.move_left_in_mode(false, ViewMode::Wysiwyg);
+        assert_eq!(tab.cursor_offset(), 2);
+
+        // Shift+Right selects the entire `&mdash;` atomically, and copy gives decoded text + raw MD.
+        tab.move_right_in_mode(true, ViewMode::Wysiwyg);
+        assert_eq!(tab.selection_range(), 2..9);
+        assert_eq!(tab.selected_visible_text(), "—");
+        assert_eq!(tab.selected_markdown_for_clipboard(), "&mdash;");
+
+        // Clicking/placing strictly inside `&mdash;` snaps to the nearer edge.
+        tab.place(4, false);
+        assert_eq!(tab.cursor_offset(), 2);
+        tab.place(7, false);
+        assert_eq!(tab.cursor_offset(), 9);
+
+        // Atomic Backspace removes `&mdash;` in one keypress.
+        tab.place(9, false);
+        tab.smart_backspace_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab.content, "a  b");
+        assert_eq!(tab.cursor_offset(), 2);
+
+        // Atomic Delete removes `&mdash;` in one keypress.
+        let mut tab2 = wysiwyg_tab("a &mdash; b");
+        tab2.place(2, false);
+        tab2.delete_forward_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab2.content, "a  b");
+        assert_eq!(tab2.cursor_offset(), 2);
+
+        // Entity as sole content of bold span: Backspace & Delete remove the whole `**&mdash;**`.
+        let mut tab3 = wysiwyg_tab("**&mdash;**");
+        tab3.place(tab3.content.len(), false);
+        tab3.smart_backspace_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab3.content, "");
+
+        let mut tab4 = wysiwyg_tab("**&mdash;**");
+        tab4.place(0, false);
+        tab4.delete_forward_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab4.content, "");
+
+        // Raw mode keeps raw byte-by-byte navigation & editing.
+        let mut tab5 = wysiwyg_tab("a &mdash; b");
+        tab5.set_view_mode(ViewMode::Raw);
+        tab5.place(2, false);
+        tab5.move_right_in_mode(false, ViewMode::Raw);
+        assert_eq!(tab5.cursor_offset(), 3);
+    }
+
+    #[test]
+    fn html_entity_word_nav_word_delete_select_word_and_mode_switch_snap() {
+        // Ctrl+Right / Ctrl+Left must cross `&mdash;` without getting trapped.
+        let mut tab = wysiwyg_tab("a &mdash; b");
+        tab.place(2, false);
+        tab.move_word_right(false);
+        assert_eq!(tab.cursor_offset(), 9);
+        tab.move_word_left(false);
+        assert_eq!(tab.cursor_offset(), 2);
+
+        // Ctrl+Delete / Ctrl+Backspace remove `&mdash;` atomically.
+        let mut del_r = wysiwyg_tab("a &mdash; b");
+        del_r.place(2, false);
+        del_r.delete_word_right();
+        assert_eq!(del_r.content, "a  b");
+
+        let mut del_l = wysiwyg_tab("a &mdash; b");
+        del_l.place(9, false);
+        del_l.delete_word_left();
+        assert_eq!(del_l.content, "a  b");
+
+        // Compound word `&eacute;lan` ("élan") steps and selects as one whole word.
+        let mut word = wysiwyg_tab("go &eacute;lan now");
+        word.place(3, false);
+        word.move_word_right(false);
+        assert_eq!(word.cursor_offset(), 14);
+        word.move_word_left(false);
+        assert_eq!(word.cursor_offset(), 3);
+        word.place(3, false);
+        word.select_word();
+        assert_eq!(word.selection_range(), 3..14);
+        assert_eq!(word.selected_visible_text(), "\u{e9}lan");
+
+        // Partial raw range inside an entity must not emit the full decoded glyph in visible_text.
+        word.caret.range = 4..10; // "eacute"
+        assert_eq!(word.selected_visible_text(), "eacute");
+        assert_eq!(word.selected_markdown_for_clipboard(), "eacute");
+
+        // Switching Raw -> WYSIWYG with caret mid-entity snaps to an edge so Delete is atomic.
+        let mut mode_tab = wysiwyg_tab("a &mdash; b");
+        mode_tab.set_view_mode(ViewMode::Raw);
+        mode_tab.place(5, false); // inside `&mdash;` (2..9)
+        mode_tab.set_view_mode(ViewMode::Wysiwyg);
+        assert!(mode_tab.cursor_offset() == 2 || mode_tab.cursor_offset() == 9);
+
+        let mut mid_del = wysiwyg_tab("a &mdash; b");
+        mid_del.caret.move_to(5);
+        mid_del.delete_forward_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(mid_del.content, "a  b");
     }
 }

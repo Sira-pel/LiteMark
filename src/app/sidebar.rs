@@ -544,14 +544,24 @@ impl LiteMarkApp {
     }
 
     pub(super) fn refresh_workspace_ids(&mut self) {
+        if self.tabs.iter().all(|tab| tab.file_path.is_none()) {
+            for tab in &mut self.tabs {
+                tab.workspace_file_id = None;
+            }
+            return;
+        }
+        // One lookup table instead of a scan of every file per tab. The first
+        // file with a path wins, as `find` did.
+        let mut by_path: std::collections::HashMap<&std::path::Path, &_> =
+            std::collections::HashMap::with_capacity(self.workspace.files.len());
+        for file in &self.workspace.files {
+            by_path.entry(file.path.as_path()).or_insert(&file.id);
+        }
         for tab in &mut self.tabs {
-            tab.workspace_file_id = tab.file_path.as_ref().and_then(|path| {
-                self.workspace
-                    .files
-                    .iter()
-                    .find(|file| &file.path == path)
-                    .map(|file| file.id.clone())
-            });
+            tab.workspace_file_id = tab
+                .file_path
+                .as_deref()
+                .and_then(|path| by_path.get(path).map(|id| (*id).clone()));
         }
     }
 

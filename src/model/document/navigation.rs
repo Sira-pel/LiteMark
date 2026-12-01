@@ -122,12 +122,19 @@ impl DocumentTab {
             }
         }
         pos = skip_hidden_left(&parsed, pos);
-        let ending = line_ending_len_before(&self.content, pos);
-        pos = if ending > 0 {
-            pos - ending
+        if let Some(sub) = parsed
+            .line_at_offset(pos)
+            .and_then(|l| l.substitution_ending_or_containing(pos))
+        {
+            pos = sub.start;
         } else {
-            previous_grapheme(&self.content, pos)
-        };
+            let ending = line_ending_len_before(&self.content, pos);
+            pos = if ending > 0 {
+                pos - ending
+            } else {
+                previous_grapheme(&self.content, pos)
+            };
+        }
         pos = skip_hidden_interior_left(&parsed, pos);
         if let Some(pline) = parsed.line_at_offset(pos) {
             if pos < pline.prefix_end() {
@@ -256,7 +263,14 @@ impl DocumentTab {
                 return;
             }
         }
-        pos = next_grapheme(&self.content, pos);
+        if let Some(sub) = parsed
+            .line_at_offset(pos)
+            .and_then(|l| l.substitution_starting_or_containing(pos))
+        {
+            pos = sub.end;
+        } else {
+            pos = next_grapheme(&self.content, pos);
+        }
         pos = skip_hidden_right(&parsed, pos);
         self.place(pos, extend);
     }
@@ -320,6 +334,21 @@ impl DocumentTab {
         if offset > vend && offset <= line.source.end {
             let prefer = self.caret.preferred_col;
             self.caret.range = vend..vend;
+            self.caret.reversed = false;
+            self.caret.preferred_col = prefer;
+            return;
+        }
+        if let Some(sub) = line
+            .substitution_ending_or_containing(offset)
+            .filter(|sub| offset > sub.start && offset < sub.end)
+        {
+            let snapped = if offset - sub.start <= sub.end - offset {
+                sub.start
+            } else {
+                sub.end
+            };
+            let prefer = self.caret.preferred_col;
+            self.caret.range = snapped..snapped;
             self.caret.reversed = false;
             self.caret.preferred_col = prefer;
         }
@@ -568,7 +597,10 @@ impl DocumentTab {
     }
 
     pub fn select_word(&mut self) {
-        let range = crate::model::text_ops::word_extent(&self.content, self.cursor_offset());
+        let cursor = self.cursor_offset();
+        let range = self
+            .visible_word_extent(cursor)
+            .unwrap_or_else(|| crate::model::text_ops::word_extent(&self.content, cursor));
         self.caret.range = range;
         self.caret.reversed = false;
         self.caret.preferred_col = None;
@@ -599,6 +631,31 @@ impl DocumentTab {
                         offset = vend;
                     }
                 }
+            }
+        }
+        if self.view_mode == ViewMode::Wysiwyg && self.file_type.supports_markdown_features() {
+            if let Some(sub) = self
+                .parsed()
+                .line_at_offset(offset)
+                .and_then(|l| l.substitution_ending_or_containing(offset))
+                .filter(|sub| offset > sub.start && offset < sub.end)
+            {
+                let anchor = if self.caret.reversed {
+                    self.caret.range.end
+                } else {
+                    self.caret.range.start
+                };
+                offset = if extend {
+                    if offset > anchor {
+                        sub.end
+                    } else {
+                        sub.start
+                    }
+                } else if offset - sub.start <= sub.end - offset {
+                    sub.start
+                } else {
+                    sub.end
+                };
             }
         }
         if self.file_type.supports_markdown_features() {

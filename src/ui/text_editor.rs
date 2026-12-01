@@ -3356,64 +3356,66 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 let empty_lines = Vec::new();
                                 let lines = table_rows.get(table_source).unwrap_or(&empty_lines);
                                 let cell_widths = &mut table_width_cache.cell_widths;
-                                let mut measure =
-                                    |pline: &ParsedLine, cell_range: &Range<usize>| -> Pixels {
-                                        let (row_fs, _, _, _) = wysiwyg_line_metrics(
-                                            &pline.kind,
-                                            pline.quote_depth,
-                                            self.font_size,
-                                        );
-                                        let raw = self
-                                            .entity
-                                            .read(cx)
-                                            .editor_content()
-                                            .get(cell_range.clone())
-                                            .unwrap_or("");
-                                        let mut hidden_scratch = [LineRange::new(0, 0); 1];
-                                        let pline_hidden =
-                                            pline.hidden_ranges_slice(&mut hidden_scratch);
-                                        let key = table_cell_key(
+                                let mut measure = |pline: &ParsedLine,
+                                                   cell_range: &Range<usize>|
+                                 -> Pixels {
+                                    let (row_fs, _, _, _) = wysiwyg_line_metrics(
+                                        &pline.kind,
+                                        pline.quote_depth,
+                                        self.font_size,
+                                    );
+                                    let raw = self
+                                        .entity
+                                        .read(cx)
+                                        .editor_content()
+                                        .get(cell_range.clone())
+                                        .unwrap_or("");
+                                    let mut hidden_scratch = [LineRange::new(0, 0); 1];
+                                    let pline_hidden =
+                                        pline.hidden_ranges_slice(&mut hidden_scratch);
+                                    let key = table_cell_key(
+                                        raw,
+                                        cell_range.start,
+                                        pline.source.start,
+                                        pline_hidden,
+                                        &self.font_family,
+                                        &self.mono_font_family,
+                                        row_fs,
+                                    );
+                                    if let Some(width) = cell_widths.get(&key) {
+                                        return *width;
+                                    }
+                                    let width = (|| {
+                                        let (display, map) = RowOffsetMap::from_hidden_with_subs(
                                             raw,
+                                            cell_range.start,
                                             cell_range.start,
                                             pline.source.start,
                                             pline_hidden,
-                                            &self.font_family,
-                                            &self.mono_font_family,
-                                            row_fs,
+                                            pline.substitutions(),
                                         );
-                                        if let Some(width) = cell_widths.get(&key) {
-                                            return *width;
+                                        if display.is_empty() {
+                                            return px(0.0);
                                         }
-                                        let width = (|| {
-                                            let (display, map) = RowOffsetMap::from_hidden(
-                                                raw,
-                                                cell_range.start,
-                                                cell_range.start,
-                                                pline.source.start,
-                                                pline_hidden,
-                                            );
-                                            if display.is_empty() {
-                                                return px(0.0);
-                                            }
-                                            let slice = SharedString::from(display.clone());
-                                            let runs = wysiwyg_cell_runs(
-                                                pline,
-                                                display.len(),
-                                                slice.len(),
-                                                &map,
-                                                self.marked.as_ref(),
-                                                &base_font,
-                                                &mono_font,
-                                                &colors,
-                                            );
-                                            window
-                                                .text_system()
-                                                .shape_line(slice, row_fs, &runs, None)
-                                                .width
-                                        })();
-                                        cell_widths.insert(key, width);
-                                        width
-                                    };
+                                        let slice = SharedString::from(display.clone());
+                                        let runs = wysiwyg_cell_runs(
+                                            pline,
+                                            display.len(),
+                                            slice.len(),
+                                            &map,
+                                            self.marked.as_ref(),
+                                            &base_font,
+                                            &mono_font,
+                                            &colors,
+                                        );
+                                        window
+                                            .text_system()
+                                            .shape_line(slice, row_fs, &runs, None)
+                                            .width
+                                    })();
+                                    cell_widths.insert(key, width);
+                                    width
+                                };
                                 let widths =
                                     compute_table_column_widths(lines, content_width, &mut measure);
                                 table_width_cache
@@ -3583,12 +3585,13 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 .get(cell_range.clone())
                                 .unwrap_or("");
                             let mut cell_hidden_scratch = [LineRange::new(0, 0); 1];
-                            let (cell_display, cell_map) = RowOffsetMap::from_hidden(
+                            let (cell_display, cell_map) = RowOffsetMap::from_hidden_with_subs(
                                 cell_raw_str,
                                 cell_range.start,
                                 cell_range.start,
                                 parsed_line.source.start,
                                 parsed_line.hidden_ranges_slice(&mut cell_hidden_scratch),
+                                parsed_line.substitutions(),
                             );
                             let disp_len = cell_display.len();
                             let cell_has_marked = self.marked.as_ref().is_some_and(|m| {

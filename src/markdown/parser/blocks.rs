@@ -369,7 +369,7 @@ pub(super) fn atx_line(
             scratch.raw_hidden.push(content.end..line.len());
         }
         merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-        let display_text_owned = build_display(line, content.start, &scratch.merged_hidden);
+        let display_text_owned = build_display(line, content.start, &scratch.merged_hidden, &[]);
         let (prefix_hidden, hidden_ranges) = pack_hidden_ranges(prefix_len, &scratch.merged_hidden);
         return ParsedLine {
             line_index: index as u32,
@@ -381,7 +381,12 @@ pub(super) fn atx_line(
             prefix_hidden,
             kind: LineKind::Heading { level },
             hidden_ranges,
-            inline: LineInline::boxed_slices(&[], &mut scratch.styled_segments, display_text_owned),
+            inline: LineInline::boxed_slices(
+                &[],
+                &mut scratch.styled_segments,
+                display_text_owned,
+                &mut scratch.substitutions,
+            ),
         };
     }
     parse_inline_syntax(
@@ -397,7 +402,12 @@ pub(super) fn atx_line(
         scratch.raw_hidden.push(content.end..line.len());
     }
     merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-    let display_text_owned = build_display(line, content.start, &scratch.merged_hidden);
+    let display_text_owned = build_display(
+        line,
+        content.start,
+        &scratch.merged_hidden,
+        &scratch.substitutions,
+    );
     let (prefix_hidden, hidden_ranges) = pack_hidden_ranges(prefix_len, &scratch.merged_hidden);
     ParsedLine {
         line_index: index as u32,
@@ -413,6 +423,7 @@ pub(super) fn atx_line(
             &scratch.inline_pairs,
             &mut scratch.styled_segments,
             display_text_owned,
+            &mut scratch.substitutions,
         ),
     }
 }
