@@ -18,9 +18,14 @@ const DRAFT_SAVE_MAX_WAIT: Duration = Duration::from_secs(5);
 /// The draft kept for one tab.
 struct DraftTrack {
     draft_id: String,
-    /// The revision, file and title last sent to the writer.
-    written: Option<(u64, Option<PathBuf>, String)>,
+    /// What was last sent to the writer.
+    written: Option<Written>,
 }
+
+/// The state of a tab a draft was written from. The disk version is part of
+/// it: a save that lands after the draft was written changes the file the
+/// draft is based on, and the draft is written again with the new base.
+type Written = (u64, Option<PathBuf>, String, Option<DiskVersion>);
 
 /// Draft bookkeeping for the window.
 pub(crate) struct DraftState {
@@ -38,6 +43,9 @@ pub(crate) struct DraftState {
     save_pending: bool,
     /// A failed write was reported already (once per run is enough).
     error_shown: bool,
+    /// The window is closing and its drafts were removed: write no more,
+    /// or a timer firing during teardown would bring discarded edits back.
+    closed: bool,
 }
 
 impl DraftState {
@@ -52,6 +60,7 @@ impl DraftState {
             dirty_since: None,
             save_pending: false,
             error_shown: false,
+            closed: false,
         }
     }
 }
@@ -66,18 +75,29 @@ impl LiteMarkApp {
     /// schedule a draft write for a moment after they stop.
     pub(super) fn note_draft_changes(&mut self, cx: &mut Context<Self>) {
         use std::hash::{Hash, Hasher};
+        if self.drafts.closed {
+            return;
+        }
+        // Only tabs that keep a draft count. A tab leaving this set (saved,
+        // discarded, closed) changes the hash too, so its draft is removed;
+        // what `sync_drafts` does to its own bookkeeping doesn't, so a sync
+        // never schedules another, empty one.
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for tab in &self.tabs {
-            if needs_draft(tab) || self.drafts.tracks.contains_key(&tab.id) {
+            let in_flight = self.saves_in_flight.contains(&tab.id);
+            if needs_draft(tab) || in_flight {
                 tab.id.hash(&mut hasher);
                 tab.revision.hash(&mut hasher);
                 tab.is_modified.hash(&mut hasher);
                 tab.file_path.hash(&mut hasher);
                 tab.title.hash(&mut hasher);
-                self.saves_in_flight.contains(&tab.id).hash(&mut hasher);
+                tab.disk_version
+                    .as_ref()
+                    .map(|v| (v.len, v.content_hash))
+                    .hash(&mut hasher);
+                in_flight.hash(&mut hasher);
             }
         }
-        self.drafts.tracks.len().hash(&mut hasher);
         let sig = hasher.finish();
         if sig == self.drafts.seen {
             return;
@@ -130,6 +150,9 @@ impl LiteMarkApp {
     /// saved, discarded or closed. A note still being written keeps its
     /// draft until the write lands, in case it fails.
     pub(super) fn sync_drafts(&mut self, cx: &mut Context<Self>) {
+        if self.drafts.closed {
+            return;
+        }
         let drafts = &mut self.drafts;
         for tab in self.tabs.iter().filter(|tab| needs_draft(tab)) {
             let track = drafts
@@ -139,7 +162,12 @@ impl LiteMarkApp {
                     draft_id: new_draft_id(),
                     written: None,
                 });
-            let current = (tab.revision, tab.file_path.clone(), tab.title.clone());
+            let current = (
+                tab.revision,
+                tab.file_path.clone(),
+                tab.title.clone(),
+                tab.disk_version.clone(),
+            );
             if track.written.as_ref() == Some(&current) {
                 continue;
             }
@@ -184,6 +212,7 @@ impl LiteMarkApp {
     /// The window is closing for good: every note was saved or the user
     /// chose to discard the rest, so no draft is needed any more.
     pub(super) fn remove_drafts_for_exit(&mut self) {
+        self.drafts.closed = true;
         for (_, track) in self.drafts.tracks.drain() {
             self.drafts.writer.remove(&track.draft_id);
         }
@@ -445,6 +474,63 @@ mod tests {
         let written = load_drafts(&drafts_dir);
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].1.text, "hello!");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[std_test]
+    fn review_fixes_hold() {
+        let dir = temp_dir("review");
+        let drafts_dir = dir.join("drafts");
+        let mut cx = TestAppContext::single();
+        let (app, cx) = cx.add_window_view(|_w, cx| {
+            let mut app = LiteMarkApp::test_new("hello", cx);
+            app.drafts = DraftState::new(Some(drafts_dir.clone()));
+            app
+        });
+        app.update(cx, |app, cx| {
+            let tab = app.active_tab_mut().unwrap();
+            tab.revision += 1;
+            tab.is_modified = true;
+            app.sync_drafts(cx);
+            app.drafts.writer.flush();
+        });
+        let first_draft = load_drafts(&drafts_dir)[0].1.clone();
+
+        // A save landing after the draft (new disk version, same text)
+        // writes the draft again, with the new base.
+        let rewritten = app.update(cx, |app, cx| {
+            let tab = app.active_tab_mut().unwrap();
+            tab.disk_version = Some(DiskVersion::from_bytes(b"saved meanwhile"));
+            let track = &app.drafts.tracks[&app.active_tab_id];
+            let before = track.written.clone();
+            app.sync_drafts(cx);
+            app.drafts.writer.flush();
+            before != app.drafts.tracks[&app.active_tab_id].written
+        });
+        assert!(rewritten);
+        assert_eq!(load_drafts(&drafts_dir)[0].1.text, first_draft.text);
+
+        // A sync leaves the change signature alone: no empty timer follows.
+        app.update(cx, |app, cx| {
+            app.note_draft_changes(cx);
+            app.drafts.save_pending = false;
+            app.sync_drafts(cx);
+            app.note_draft_changes(cx);
+            assert!(!app.drafts.save_pending);
+        });
+
+        // After the exit cleanup, nothing writes a draft again, even though
+        // the discarded tab is still marked modified.
+        app.update(cx, |app, cx| {
+            app.remove_drafts_for_exit();
+            let tab = app.active_tab_mut().unwrap();
+            tab.revision += 1;
+            app.note_draft_changes(cx);
+            assert!(!app.drafts.save_pending);
+            app.sync_drafts(cx);
+            app.drafts.writer.flush();
+        });
+        assert!(load_drafts(&drafts_dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
