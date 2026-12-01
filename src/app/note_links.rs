@@ -15,7 +15,10 @@ impl LiteMarkApp {
             .and_then(Path::parent)
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.workspace.folder_path.clone());
-        match link_action(url, Some(&base)) {
+        // An empty folder would resolve from the process's working
+        // directory; with none, relative links are refused instead.
+        let base = (!base.as_os_str().is_empty()).then_some(base.as_path());
+        match link_action(url, base) {
             LinkAction::Web(target) => cx.open_url(&target),
             LinkAction::Heading(heading) => self.jump_to_anchor(&heading, cx),
             LinkAction::Note { path, heading } => self.open_note_link(path, heading, cx),
@@ -175,6 +178,33 @@ mod tests {
             app.follow_link(r"\\host\share\x.md", cx);
             assert!(app.error_message.as_deref().unwrap().contains("Blocked"));
             assert_eq!(app.tabs.len(), tabs);
+        });
+    }
+
+    #[std_test]
+    fn a_dot_dot_link_switches_to_the_open_tab_and_keeps_its_edits() {
+        let fixture = Fixture::new("dotdot");
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("", cx));
+        view.update(cx, |app, cx| {
+            open_index(app, &fixture.root);
+            let index_id = app.active_tab_id.clone();
+            let index = app.active_tab_mut().unwrap();
+            index.content.push_str(
+                "unsaved
+",
+            );
+            index.is_modified = true;
+            app.follow_link("sub/meeting.md", cx);
+            let tabs = app.tabs.len();
+
+            app.follow_link("../index.md", cx);
+            assert_eq!(app.tabs.len(), tabs, "no duplicate tab");
+            assert_eq!(app.active_tab_id, index_id);
+            assert!(app.active_tab().unwrap().content.ends_with(
+                "unsaved
+"
+            ));
         });
     }
 }

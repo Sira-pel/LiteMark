@@ -130,6 +130,10 @@ pub fn link_action(raw: &str, base_dir: Option<&std::path::Path>) -> LinkAction 
             None => return blocked(),
         }
     };
+    // `sub/../index.md` must match the tab and sidebar entry for
+    // `index.md`, which compare paths exactly (`./` and mixed separators
+    // already compare equal; `..` does not).
+    let path = normalize_lexically(&path);
     if !is_linkable_note(&path) {
         return blocked();
     }
@@ -138,6 +142,28 @@ pub fn link_action(raw: &str, base_dir: Option<&std::path::Path>) -> LinkAction 
 
 /// Files a link may open in LiteMark: Markdown, plain text, the code files
 /// the sidebar can show, and PDFs (shown in LiteMark's own viewer).
+/// `path` with `.` dropped and each `..` removing the name before it,
+/// without touching the disk. A `..` at the root stays at the root, and
+/// one with nothing to remove in a relative path is kept.
+fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn is_linkable_note(path: &std::path::Path) -> bool {
     use crate::model::FileType;
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -238,11 +264,11 @@ mod tests {
         let base = std::path::Path::new("/notes/projects");
         assert_eq!(
             link_action("./meeting.md#decisions", Some(base)),
-            note(&base.join("./meeting.md"), Some("decisions"))
+            note(&base.join("meeting.md"), Some("decisions"))
         );
         assert_eq!(
             link_action("../index.md", Some(base)),
-            note(&base.join("../index.md"), None)
+            note(std::path::Path::new("/notes/index.md"), None)
         );
         assert_eq!(
             link_action("Weekly%20plan.md#next%20steps", Some(base)),
@@ -301,5 +327,27 @@ mod tests {
             link_action("meeting.md", None),
             LinkAction::Blocked(_)
         ));
+    }
+
+    #[test]
+    fn dot_dot_is_resolved_so_open_tabs_match() {
+        let base = std::path::Path::new("/notes/projects/q4");
+        assert_eq!(
+            link_action("../../index.md", Some(base)),
+            note(std::path::Path::new("/notes/index.md"), None)
+        );
+        assert_eq!(
+            link_action("./a/../b/./c.md", Some(base)),
+            note(&base.join("b").join("c.md"), None)
+        );
+        // Climbing past the root stays at the root.
+        assert_eq!(
+            link_action("../../../../../x.md", Some(base)),
+            note(std::path::Path::new("/x.md"), None)
+        );
+        assert_eq!(
+            normalize_lexically(std::path::Path::new("../a.md")),
+            std::path::PathBuf::from("../a.md")
+        );
     }
 }
