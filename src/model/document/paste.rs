@@ -76,7 +76,7 @@ impl DocumentTab {
         range: &Range<usize>,
         text: &'a str,
     ) -> Cow<'a, str> {
-        if text.contains(['[', ']']) {
+        if text.contains(['[', ']', '\\']) {
             let parsed = self.parsed();
             let pairs = line_pair_refs(&parsed, range.start);
             let enclosing =
@@ -160,9 +160,12 @@ impl DocumentTab {
                 if self.replace_wysiwyg_selection(range.clone(), &text) {
                     return;
                 }
-            } else if self.replace_wysiwyg_selection_verbatim(range.clone(), &text) {
-                return;
             }
+        }
+        if (text.contains(['\r', '\n']) || (!range.is_empty() && text.contains(MARKER_CHARS)))
+            && self.replace_wysiwyg_selection_verbatim(range.clone(), &text)
+        {
+            return;
         }
         let text = self.escape_paste_in_link_label(&range, &text);
         self.edit(range, &text);

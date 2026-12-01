@@ -37,7 +37,7 @@ fn escape_for_flags(text: &str, flags: &FormatFlags, in_bracket_link: bool) -> S
     if flags.highlight {
         out = out.replace('=', "\\=");
     }
-    if in_bracket_link && out.contains(['[', ']']) {
+    if in_bracket_link && out.contains(['[', ']', '\\']) {
         out = escape_unescaped_brackets(&out);
     }
     out
@@ -532,7 +532,8 @@ impl DocumentTab {
         verbatim_insert: bool,
         renumber_lists: bool,
     ) -> bool {
-        if range.is_empty() || range.end > self.content.len() {
+        let paste_breaks_link = verbatim_insert && text.contains(['\r', '\n']);
+        if range.end > self.content.len() || (range.is_empty() && !paste_breaks_link) {
             return false;
         }
 
@@ -605,9 +606,34 @@ impl DocumentTab {
             let mut right_split_link: Option<InlinePair> = None;
             let mut strictly_inside_bracket_link = false;
 
+            if range.is_empty()
+                && !same_link.as_ref().is_some_and(|link| {
+                    is_bracket_link(&self.content, link)
+                        && range.start >= link.inner.start
+                        && range.end <= link.inner.end
+                })
+            {
+                return false;
+            }
+
             if let Some(link) = same_link {
                 if range.start >= link.inner.start && range.end <= link.inner.end {
-                    if text.is_empty()
+                    if paste_breaks_link && is_bracket_link(&self.content, &link) {
+                        // A block of pasted Markdown belongs between the
+                        // surviving parts of the link label.
+                        if range.start > link.inner.start {
+                            left_split_link = Some(link.clone());
+                        } else {
+                            range.start = link.open_delim.start;
+                            link_range_expanded = true;
+                        }
+                        if range.end < link.inner.end {
+                            right_split_link = Some(link.clone());
+                        } else {
+                            range.end = link.close_delim.end;
+                            link_range_expanded = true;
+                        }
+                    } else if text.is_empty()
                         && range.start <= link.inner.start
                         && range.end >= link.inner.end
                     {
@@ -831,7 +857,7 @@ impl DocumentTab {
                 })
             } else if verbatim_insert {
                 let escaped;
-                let insertion = if strictly_inside_bracket_link && text.contains(['[', ']']) {
+                let insertion = if strictly_inside_bracket_link && text.contains(['[', ']', '\\']) {
                     escaped = escape_unescaped_brackets(text);
                     escaped.as_str()
                 } else {
@@ -878,7 +904,7 @@ impl DocumentTab {
                         && p.close_delim.end > range.start
                 });
                 if !has_non_link && !link_range_expanded {
-                    if strictly_inside_bracket_link && text.contains(['[', ']']) {
+                    if strictly_inside_bracket_link && text.contains(['[', ']', '\\']) {
                         let escaped = escape_unescaped_brackets(text);
                         let caret = range.start + escaped.len();
                         Some(Plan::VerbatimBoundary {
@@ -1451,6 +1477,38 @@ mod tests {
         type_text(&mut tab, "[");
         assert_eq!(tab.content, "[l\\[abel](url)");
         assert_eq!(display(&mut tab), "l[abel");
+    }
+
+    #[test]
+    fn link_edge_trailing_backslash_keeps_the_closing_bracket_active() {
+        for paste in [false, true] {
+            let mut tab = wysiwyg_tab("[label](url)");
+            if paste {
+                tab.paste_text_in_mode(6..6, "\\", ViewMode::Wysiwyg);
+            } else {
+                tab.insert_text_in_mode(6..6, "\\", ViewMode::Wysiwyg);
+            }
+            assert_eq!(tab.content, r"[label\\](url)");
+            assert_eq!(tab.editable_link_at(2).unwrap().url, "url");
+        }
+        let mut tab = wysiwyg_tab("[label](url)");
+        tab.paste_text_in_mode(1..6, "replacement\\", ViewMode::Wysiwyg);
+        assert_eq!(tab.content, r"[replacement\\](url)");
+    }
+
+    #[test]
+    fn link_edge_paragraph_paste_keeps_only_complete_links() {
+        for (range, expected) in [
+            (1..6, "first\n\nsecond"),
+            (3..4, "[la](url)first\n\nsecond[el](url)"),
+            (3..3, "[la](url)first\n\nsecond[bel](url)"),
+        ] {
+            let mut tab = wysiwyg_tab("[label](url)");
+            tab.paste_text_in_mode(range, "first\n\nsecond", ViewMode::Wysiwyg);
+            assert_eq!(tab.content, expected);
+            assert!(tab.undo());
+            assert_eq!(tab.content, "[label](url)");
+        }
     }
 
     #[test]

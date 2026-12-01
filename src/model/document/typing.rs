@@ -258,7 +258,7 @@ impl DocumentTab {
                 if has(&[InlineTagKind::Highlight]) {
                     out = out.replace('=', "\\=");
                 }
-                if has_bracket_link && out.contains(['[', ']']) {
+                if has_bracket_link && out.contains(['[', ']', '\\']) {
                     out = escape_unescaped_brackets(&out);
                 }
                 if out != text {
