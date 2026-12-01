@@ -109,6 +109,8 @@ pub fn link_action(raw: &str, base_dir: Option<&std::path::Path>) -> LinkAction 
     let decoded = percent_decode(path_part);
     if is_network_path(path_part)
         || is_network_path(&decoded)
+        || is_drive_relative(path_part)
+        || is_drive_relative(&decoded)
         || decoded.chars().any(char::is_control)
     {
         return blocked();
@@ -134,6 +136,17 @@ pub fn link_action(raw: &str, base_dir: Option<&std::path::Path>) -> LinkAction 
         return blocked();
     }
     LinkAction::Note { path, heading }
+}
+
+/// Windows drive-relative paths like `C:notes.md` (drive letter without a
+/// leading slash): `Path::join` discards the base directory and Windows
+/// resolves them against the process's current working directory on that drive.
+fn is_drive_relative(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && !matches!(bytes.get(2), Some(b'\\' | b'/'))
 }
 
 /// Files a link may open in LiteMark: Markdown, plain text, the code files
@@ -256,6 +269,10 @@ mod tests {
             link_action("report.pdf", Some(base)),
             note(&base.join("report.pdf"), None)
         );
+        assert_eq!(
+            link_action("C:/notes/a.md", Some(base)),
+            note(std::path::Path::new("C:/notes/a.md"), None)
+        );
     }
 
     #[test]
@@ -283,6 +300,9 @@ mod tests {
             r"\\attacker\share\x.md",
             "//attacker/share/x.md",
             "%5C%5Cattacker%5Cshare%5Cx.md",
+            "C:notes.md",
+            "c:sub/notes.md",
+            "C%3Anotes.md",
             "file:///C:/notes/a.md",
             "ms-msdt:/id x",
             "javascript:alert(1)",

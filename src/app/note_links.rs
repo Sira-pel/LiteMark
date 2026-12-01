@@ -223,10 +223,7 @@ mod tests {
             open_index(app, &fixture.root);
             let index_id = app.active_tab_id.clone();
             let index = app.active_tab_mut().unwrap();
-            index.content.push_str(
-                "unsaved
-",
-            );
+            index.content.push_str("unsaved\n");
             index.is_modified = true;
             app.follow_link("sub/meeting.md", cx);
             let tabs = app.tabs.len();
@@ -234,10 +231,7 @@ mod tests {
             app.follow_link("../index.md", cx);
             assert_eq!(app.tabs.len(), tabs, "no duplicate tab");
             assert_eq!(app.active_tab_id, index_id);
-            assert!(app.active_tab().unwrap().content.ends_with(
-                "unsaved
-"
-            ));
+            assert!(app.active_tab().unwrap().content.ends_with("unsaved\n"));
         });
     }
 
