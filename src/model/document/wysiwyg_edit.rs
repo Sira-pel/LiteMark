@@ -77,7 +77,7 @@ fn escape_for_flags(text: &str, flags: &FormatFlags, in_bracket_link: bool) -> S
     if flags.highlight {
         out = out.replace('=', "\\=");
     }
-    if in_bracket_link && out.contains(['[', ']']) {
+    if in_bracket_link && out.contains(['[', ']', '\\']) {
         out = escape_unescaped_brackets(&out);
     }
     out
@@ -439,6 +439,37 @@ fn multiline_pairs_on_line(
     parsed.multiline_inline_pairs_for_lines(content, index..index + 1)
 }
 
+/// The line-local and cross-line pairs available to a WYSIWYG text edit.
+pub(super) fn pairs_for_wysiwyg_edit<'a>(
+    content: &str,
+    parsed: &'a ParsedDocument,
+    offset: usize,
+) -> impl Iterator<Item = InlinePair> + 'a {
+    let line = parsed.line_at_offset(offset);
+    let multiline = line.map_or_else(Vec::new, |line| {
+        multiline_pairs_on_line(content, parsed, line)
+    });
+    multiline
+        .into_iter()
+        .chain(line.into_iter().flat_map(ParsedLine::inline_pairs))
+}
+
+fn paste_breaks_paragraph(text: &str) -> bool {
+    let mut start = 0;
+    while start < text.len() {
+        let end = line_end(text, start);
+        let ending = line_ending_len(text, end);
+        if ending == 0 {
+            break;
+        }
+        if start > 0 && text[start..end].trim().is_empty() {
+            return true;
+        }
+        start = end + ending;
+    }
+    false
+}
+
 fn multiline_pairs_at_edges(
     content: &str,
     parsed: &ParsedDocument,
@@ -594,6 +625,47 @@ pub struct EditableLink {
 }
 
 impl DocumentTab {
+    /// Edit the visible text and carry an implicit reference's original key
+    /// as a trailing patch in the same undo step. Returns any extra suffix bytes.
+    pub(super) fn edit_text_in_mode(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        mode: ViewMode,
+    ) -> usize {
+        let mut extra = 0;
+        if mode == ViewMode::Wysiwyg
+            && self.file_type.supports_markdown_features()
+            && self.next_tail_patches.is_none()
+            && !self.is_read_only()
+            && self
+                .content
+                .get(range.clone())
+                .is_some_and(|old| old != text)
+        {
+            let parsed = self.parsed();
+            let reference = (!parsed.meta.ref_index.links.is_empty())
+                .then(|| {
+                    pairs_for_wysiwyg_edit(&self.content, &parsed, range.start).find(|pair| {
+                        is_bracket_link(&self.content, pair)
+                            && range.start >= pair.inner.start
+                            && range.end <= pair.inner.end
+                            && (!text.is_empty() || range != pair.inner)
+                            && uses_label_as_reference_key(&self.content[pair.close_delim.clone()])
+                    })
+                })
+                .flatten();
+            if let Some(reference) = reference {
+                let suffix =
+                    link_suffix_after_label_change(&self.content, &parsed, &reference).into_owned();
+                extra = suffix.len() - reference.close_delim.len();
+                self.stage_tail_patches(vec![(reference.close_delim, suffix)]);
+            }
+        }
+        self.edit(range, text);
+        extra
+    }
+
     /// Balanced Markdown for the current selection (for internal clipboard copy
     /// and cut). In Raw mode or non-Markdown files, returns exact raw bytes.
     pub fn selected_markdown_for_clipboard(&mut self) -> String {
@@ -656,7 +728,9 @@ impl DocumentTab {
         verbatim_insert: bool,
         renumber_lists: bool,
     ) -> bool {
-        if range.is_empty() || range.end > self.content.len() {
+        let paste_breaks_span =
+            verbatim_insert && text.contains(['\r', '\n']) && paste_breaks_paragraph(text);
+        if range.end > self.content.len() || (range.is_empty() && !paste_breaks_span) {
             return false;
         }
 
@@ -700,8 +774,14 @@ impl DocumentTab {
 
             let multiline = multiline_pairs_at_edges(&self.content, &parsed, first_line, last_line);
             if multiline.iter().any(|pair| {
+                let clips_label = range.start < pair.inner.start || range.end > pair.inner.end;
+                let touches_inner_edge =
+                    range.start == pair.inner.start || range.end == pair.inner.end;
                 partially_covers_pair(pair, &range)
-                    && (range.start <= pair.inner.start || range.end >= pair.inner.end)
+                    && (paste_breaks_span
+                        || clips_label
+                        || (touches_inner_edge
+                            && (pair.kind != InlineTagKind::Link || text.is_empty())))
             }) {
                 let mut edit_range = range.clone();
                 // Include any enclosing pairs at the edit boundaries so the
@@ -745,20 +825,26 @@ impl DocumentTab {
             }
 
             // Find bracketed links touched by range.start or range.end.
-            let start_link = first_line.inline_pairs().find(|p| {
-                p.kind == InlineTagKind::Link
-                    && p.open_delim.start < range.end
-                    && p.close_delim.end > range.start
-                    && range.start >= p.open_delim.start
-                    && range.start < p.close_delim.end
-            });
-            let end_link = last_line.inline_pairs().find(|p| {
-                p.kind == InlineTagKind::Link
-                    && p.open_delim.start < range.end
-                    && p.close_delim.end > range.start
-                    && range.end > p.open_delim.start
-                    && range.end <= p.close_delim.end
-            });
+            let start_link = first_line
+                .inline_pairs()
+                .chain(multiline.iter().cloned())
+                .find(|p| {
+                    p.kind == InlineTagKind::Link
+                        && p.open_delim.start < range.end
+                        && p.close_delim.end > range.start
+                        && range.start >= p.open_delim.start
+                        && range.start < p.close_delim.end
+                });
+            let end_link = last_line
+                .inline_pairs()
+                .chain(multiline.iter().cloned())
+                .find(|p| {
+                    p.kind == InlineTagKind::Link
+                        && p.open_delim.start < range.end
+                        && p.close_delim.end > range.start
+                        && range.end > p.open_delim.start
+                        && range.end <= p.close_delim.end
+                });
 
             let same_link = match (&start_link, &end_link) {
                 (Some(a), Some(b))
@@ -774,10 +860,36 @@ impl DocumentTab {
             let mut left_split_link: Option<InlinePair> = None;
             let mut right_split_link: Option<InlinePair> = None;
             let mut strictly_inside_bracket_link = false;
+            let mut implicit_label = None;
+
+            if range.is_empty()
+                && !same_link.as_ref().is_some_and(|link| {
+                    is_bracket_link(&self.content, link)
+                        && range.start >= link.inner.start
+                        && range.end <= link.inner.end
+                })
+            {
+                return false;
+            }
 
             if let Some(link) = same_link {
                 if range.start >= link.inner.start && range.end <= link.inner.end {
-                    if text.is_empty()
+                    if paste_breaks_span && is_bracket_link(&self.content, &link) {
+                        // A block of pasted Markdown belongs between the
+                        // surviving parts of the link label.
+                        if range.start > link.inner.start {
+                            left_split_link = Some(link.clone());
+                        } else {
+                            range.start = link.open_delim.start;
+                            link_range_expanded = true;
+                        }
+                        if range.end < link.inner.end {
+                            right_split_link = Some(link.clone());
+                        } else {
+                            range.end = link.close_delim.end;
+                            link_range_expanded = true;
+                        }
+                    } else if text.is_empty()
                         && range.start <= link.inner.start
                         && range.end >= link.inner.end
                     {
@@ -815,6 +927,9 @@ impl DocumentTab {
                         });
                     } else if is_bracket_link(&self.content, &link) {
                         strictly_inside_bracket_link = true;
+                        if uses_label_as_reference_key(&self.content[link.close_delim.clone()]) {
+                            implicit_label = Some(link);
+                        }
                     }
                 } else if range.start <= link.inner.start && range.end >= link.inner.end {
                     range =
@@ -1012,12 +1127,44 @@ impl DocumentTab {
                 })
             } else if verbatim_insert {
                 let escaped;
-                let insertion = if strictly_inside_bracket_link && text.contains(['[', ']']) {
+                let insertion = if strictly_inside_bracket_link && text.contains(['[', ']', '\\']) {
                     escaped = escape_unescaped_brackets(text);
                     escaped.as_str()
                 } else {
                     text
                 };
+                if let Some(link) = implicit_label.as_ref().filter(|link| {
+                    first_line.source.start <= link.inner.start
+                        && link.inner.end <= first_line.source.end
+                }) {
+                    let outer_flags = enclosing_non_link_flags(
+                        first_line,
+                        &(link.open_delim.start..link.close_delim.end),
+                    );
+                    let left = rewrite_styled_subrange_minus(
+                        &self.content,
+                        &parsed,
+                        first_line,
+                        link.inner.start..range.start,
+                        false,
+                        outer_flags,
+                    );
+                    let right = rewrite_styled_subrange_minus(
+                        &self.content,
+                        &parsed,
+                        first_line,
+                        range.end..link.inner.end,
+                        false,
+                        outer_flags,
+                    );
+                    let (replacement, caret_rel) =
+                        join_surviving_fragments(&left, &right, insertion);
+                    break 'plan Some(Plan::VerbatimBoundary {
+                        edit_range: link.inner.clone(),
+                        replacement,
+                        caret: link.inner.start + caret_rel,
+                    });
+                }
                 let (left_edge, left_slices) =
                     boundary_styled_survivor(&self.content, &parsed, first_line, range.start, true);
                 let (right_edge, right_slices) =
@@ -1059,7 +1206,7 @@ impl DocumentTab {
                         && p.close_delim.end > range.start
                 });
                 if !has_non_link && !link_range_expanded {
-                    if strictly_inside_bracket_link && text.contains(['[', ']']) {
+                    if strictly_inside_bracket_link && text.contains(['[', ']', '\\']) {
                         let escaped = escape_unescaped_brackets(text);
                         let caret = range.start + escaped.len();
                         Some(Plan::VerbatimBoundary {
@@ -1081,13 +1228,13 @@ impl DocumentTab {
                     })
                 } else {
                     let group_pairs = collect_group_pairs(&parsed, range.clone());
-                    let replace_start = group_pairs
+                    let mut replace_start = group_pairs
                         .iter()
                         .map(|p| p.open_delim.start)
                         .min()
                         .unwrap_or(range.start)
                         .min(range.start);
-                    let replace_end = group_pairs
+                    let mut replace_end = group_pairs
                         .iter()
                         .map(|p| span_close_end(&parsed, p))
                         .max()
@@ -1099,7 +1246,11 @@ impl DocumentTab {
                         .collect();
                     let segs: Vec<AbsStyledSegment> = first_line.abs_styled_segments().collect();
                     let local_pairs: Vec<InlinePair> = first_line.inline_pairs().collect();
-                    let slices = collect_rewrite_slices(
+                    if let Some(link) = &implicit_label {
+                        replace_start = replace_start.max(link.inner.start);
+                        replace_end = replace_end.min(link.inner.end);
+                    }
+                    let mut slices = collect_rewrite_slices(
                         &self.content,
                         &local_pairs,
                         &segs,
@@ -1108,6 +1259,15 @@ impl DocumentTab {
                         &skip,
                         None,
                     );
+                    if let Some(link) = &implicit_label {
+                        let outer = enclosing_non_link_flags(
+                            first_line,
+                            &(link.open_delim.start..link.close_delim.end),
+                        );
+                        for slice in &mut slices {
+                            slice.flags = subtract_flags(slice.flags, outer);
+                        }
+                    }
                     Some(Plan::SingleLineStyled {
                         replace_start,
                         replace_end,
@@ -1159,7 +1319,7 @@ impl DocumentTab {
                 replacement,
                 caret,
             } => {
-                self.edit(edit_range, &replacement);
+                self.edit_text_in_mode(edit_range, &replacement, ViewMode::Wysiwyg);
                 self.caret.move_to(floor_boundary(&self.content, caret));
                 self.pending_formats = ActiveFormats::default();
                 self.refresh_cursor();
@@ -1213,7 +1373,7 @@ impl DocumentTab {
                 if renumber_lists {
                     self.stage_renumber_for_removal(&(replace_start..replace_end));
                 }
-                self.edit(replace_start..replace_end, &rendered);
+                self.edit_text_in_mode(replace_start..replace_end, &rendered, ViewMode::Wysiwyg);
                 self.caret
                     .move_to(floor_boundary(&self.content, replace_start + caret_rel));
                 self.pending_formats = ActiveFormats::default();
@@ -1675,6 +1835,129 @@ mod tests {
         type_text(&mut tab, "[");
         assert_eq!(tab.content, "[l\\[abel](url)");
         assert_eq!(display(&mut tab), "l[abel");
+    }
+
+    #[test]
+    fn link_edge_trailing_backslash_keeps_the_closing_bracket_active() {
+        for paste in [false, true] {
+            let mut tab = wysiwyg_tab("[label](url)");
+            if paste {
+                tab.paste_text_in_mode(6..6, "\\", ViewMode::Wysiwyg);
+            } else {
+                tab.insert_text_in_mode(6..6, "\\", ViewMode::Wysiwyg);
+            }
+            assert_eq!(tab.content, r"[label\\](url)");
+            assert_eq!(tab.editable_link_at(2).unwrap().url, "url");
+        }
+        let mut tab = wysiwyg_tab("[label](url)");
+        tab.paste_text_in_mode(1..6, "replacement\\", ViewMode::Wysiwyg);
+        assert_eq!(tab.content, r"[replacement\\](url)");
+    }
+
+    #[test]
+    fn link_edge_paragraph_paste_keeps_only_complete_links() {
+        for (range, expected) in [
+            (1..6, "first\n\nsecond"),
+            (3..4, "[la](url)first\n\nsecond[el](url)"),
+            (3..3, "[la](url)first\n\nsecond[bel](url)"),
+        ] {
+            let mut tab = wysiwyg_tab("[label](url)");
+            tab.paste_text_in_mode(range, "first\n\nsecond", ViewMode::Wysiwyg);
+            assert_eq!(tab.content, expected);
+            assert!(tab.undo());
+            assert_eq!(tab.content, "[label](url)");
+        }
+    }
+
+    #[test]
+    fn link_edge_text_edits_keep_implicit_reference_targets_and_carets() {
+        for suffix in ["[]", ""] {
+            let original = format!("[foo]{suffix}\n\n[foo]: https://example.test");
+            for (expected_label, expected_caret, operation) in [
+                ("fxoo", 3, "type"),
+                ("bar", 4, "paste"),
+                ("fo", 2, "backspace"),
+                ("oo", 1, "delete"),
+            ] {
+                let mut tab = wysiwyg_tab(&original);
+                match operation {
+                    "type" => tab.insert_text_in_mode(2..2, "x", ViewMode::Wysiwyg),
+                    "paste" => tab.paste_text_in_mode(1..4, "bar", ViewMode::Wysiwyg),
+                    "backspace" => {
+                        tab.place(3, false);
+                        tab.smart_backspace_in_mode(ViewMode::Wysiwyg);
+                    }
+                    "delete" => {
+                        tab.place(1, false);
+                        tab.delete_forward_in_mode(ViewMode::Wysiwyg);
+                    }
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    tab.content,
+                    format!("[{expected_label}][foo]\n\n[foo]: https://example.test"),
+                    "{operation}"
+                );
+                assert_eq!(tab.cursor_offset(), expected_caret, "{operation}");
+                assert_eq!(tab.editable_link_at(2).unwrap().url, "https://example.test");
+                assert!(tab.undo());
+                assert_eq!(tab.content, original);
+            }
+
+            let mut tab = wysiwyg_tab(&original);
+            tab.insert_text_in_mode(2..2, "x", ViewMode::Raw);
+            assert!(tab.content.starts_with(&format!("[fxoo]{suffix}\n")));
+        }
+
+        let mut tab = wysiwyg_tab("**[foo][]**\n\n[foo]: https://example.test");
+        tab.paste_text_in_mode(3..6, "a]b", ViewMode::Wysiwyg);
+        assert_eq!(
+            tab.content,
+            "**[a\\]b][foo]**\n\n[foo]: https://example.test"
+        );
+        assert_eq!(tab.editable_link_at(4).unwrap().url, "https://example.test");
+    }
+
+    #[test]
+    fn link_edge_brackets_are_escaped_inside_multiline_links() {
+        let original = "[first\nlabel](url)";
+        let mut tab = wysiwyg_tab(original);
+        tab.paste_text_in_mode(3..3, "]", ViewMode::Wysiwyg);
+        assert_eq!(tab.content, "[fi\\]rst\nlabel](url)");
+        assert_eq!(tab.editable_link_at(2).unwrap().url, "url");
+
+        let mut tab = wysiwyg_tab(original);
+        let at = original.find("bel").unwrap();
+        tab.insert_text_in_mode(at..at, "[", ViewMode::Wysiwyg);
+        assert_eq!(tab.content, "[first\nla\\[bel](url)");
+        assert_eq!(tab.editable_link_at(at).unwrap().url, "url");
+
+        let mut tab = wysiwyg_tab("[label](url)");
+        tab.paste_text_in_mode(1..6, "first\nsecond", ViewMode::Wysiwyg);
+        assert_eq!(tab.content, "[first\nsecond](url)");
+        assert_eq!(tab.editable_link_at(2).unwrap().url, "url");
+    }
+
+    #[test]
+    fn multiline_span_edge_paragraph_paste_keeps_balanced_bold() {
+        for (ending, pasted_ending) in [("\n", "\n"), ("\r\n", "\r\n"), ("\r", "\n")] {
+            let original = format!("**line 1{ending}line 2**");
+            let mut tab = wysiwyg_tab(&original);
+            tab.paste_text_in_mode(6..7, "\n\n", ViewMode::Wysiwyg);
+            assert_eq!(
+                tab.content,
+                format!("**line**{pasted_ending}{pasted_ending}**1**{ending}**line 2**")
+            );
+            assert!(tab.undo());
+            assert_eq!(tab.content, original);
+
+            let mut tab = wysiwyg_tab(&original);
+            tab.paste_text_in_mode(5..5, "\n\n", ViewMode::Wysiwyg);
+            assert_eq!(
+                tab.content,
+                format!("**lin**{pasted_ending}{pasted_ending}**e 1**{ending}**line 2**")
+            );
+        }
     }
 
     #[test]
