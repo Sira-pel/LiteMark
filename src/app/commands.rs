@@ -1354,6 +1354,7 @@ impl LiteMarkApp {
             self.show_error("PDF files are read-only.");
             return;
         }
+        self.close_link_editor();
         let mode = self.effective_view_mode();
         if let Some(tab) = self.active_tab_mut() {
             if !tab.cut_selected_picture() {
@@ -1387,6 +1388,7 @@ impl LiteMarkApp {
             // A picture with no text goes into the note's assets folder.
             if let Some(image) = clipboard_image(&item) {
                 if self.paste_clipboard_image(image, note_assets::unix_now(), cx) {
+                    self.close_link_editor();
                     return;
                 }
             }
@@ -1399,6 +1401,7 @@ impl LiteMarkApp {
                     self.show_error("PDF files are read-only.");
                     return;
                 }
+                self.close_link_editor();
                 let mode = self.effective_view_mode();
                 if let Some(tab) = self.active_tab_mut() {
                     let range = tab.selection_range();

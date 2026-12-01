@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn is_bracket_link(content: &str, pair: &InlinePair) -> bool {
+pub(super) fn is_bracket_link(content: &str, pair: &InlinePair) -> bool {
     pair.kind == InlineTagKind::Link && content.as_bytes().get(pair.open_delim.start) == Some(&b'[')
 }
 
@@ -37,8 +37,8 @@ fn escape_for_flags(text: &str, flags: &FormatFlags, in_bracket_link: bool) -> S
     if flags.highlight {
         out = out.replace('=', "\\=");
     }
-    if in_bracket_link {
-        out = out.replace(']', "\\]");
+    if in_bracket_link && out.contains(['[', ']']) {
+        out = escape_unescaped_brackets(&out);
     }
     out
 }
@@ -627,6 +627,7 @@ impl DocumentTab {
                         && is_bracket_link(&self.content, &link)
                     {
                         left_split_link = Some(link.clone());
+                        range.end = range.end.max(link.close_delim.end);
                     } else if range.end > link.inner.start
                         && range.end < link.inner.end
                         && is_bracket_link(&self.content, &link)
@@ -667,16 +668,18 @@ impl DocumentTab {
 
             // Also cover any link on first/last line whose inner is fully inside
             // range while its hidden `[` or `](url)` sticks out past an edge.
-            for line in [first_line, last_line] {
-                for p in line.inline_pairs() {
-                    if p.kind == InlineTagKind::Link
-                        && range.start <= p.inner.start
-                        && range.end >= p.inner.end
-                        && (range.start > p.open_delim.start || range.end < p.close_delim.end)
-                    {
-                        range.start = range.start.min(p.open_delim.start);
-                        range.end = range.end.max(p.close_delim.end);
-                        link_range_expanded = true;
+            if !strictly_inside_bracket_link {
+                for line in [first_line, last_line] {
+                    for p in line.inline_pairs() {
+                        if p.kind == InlineTagKind::Link
+                            && range.start <= p.inner.start
+                            && range.end >= p.inner.end
+                            && (range.start > p.open_delim.start || range.end < p.close_delim.end)
+                        {
+                            range.start = range.start.min(p.open_delim.start);
+                            range.end = range.end.max(p.close_delim.end);
+                            link_range_expanded = true;
+                        }
                     }
                 }
             }
@@ -827,11 +830,22 @@ impl DocumentTab {
                     renumber_range: orig_range,
                 })
             } else if verbatim_insert {
+                let escaped;
+                let insertion = if strictly_inside_bracket_link && text.contains(['[', ']']) {
+                    escaped = escape_unescaped_brackets(text);
+                    escaped.as_str()
+                } else {
+                    text
+                };
                 let (left_edge, left_slices) =
                     boundary_styled_survivor(&self.content, &parsed, first_line, range.start, true);
                 let (right_edge, right_slices) =
                     boundary_styled_survivor(&self.content, &parsed, last_line, range.end, false);
-                if left_edge == range.start && right_edge == range.end && !link_range_expanded {
+                if left_edge == range.start
+                    && right_edge == range.end
+                    && !link_range_expanded
+                    && insertion == text
+                {
                     None
                 } else {
                     let glued = left_edge > 0
@@ -849,8 +863,8 @@ impl DocumentTab {
                     } else {
                         render_styled_slices_with_selection_glued(&right_slices, false).0
                     };
-                    let replacement = format!("{left_md}{text}{right_md}");
-                    let caret = left_edge + left_md.len() + text.len();
+                    let replacement = format!("{left_md}{insertion}{right_md}");
+                    let caret = left_edge + left_md.len() + insertion.len();
                     Some(Plan::VerbatimBoundary {
                         edit_range: left_edge..right_edge,
                         replacement,
@@ -864,9 +878,8 @@ impl DocumentTab {
                         && p.close_delim.end > range.start
                 });
                 if !has_non_link && !link_range_expanded {
-                    if strictly_inside_bracket_link && text.contains(']') {
-                        // Escape `]` when replacing text inside a bracketed link label.
-                        let escaped = text.replace(']', "\\]");
+                    if strictly_inside_bracket_link && text.contains(['[', ']']) {
+                        let escaped = escape_unescaped_brackets(text);
                         let caret = range.start + escaped.len();
                         Some(Plan::VerbatimBoundary {
                             edit_range: range,
@@ -1151,7 +1164,7 @@ impl DocumentTab {
 /// Escape any unescaped `[` or `]` so the link label stays balanced inside
 /// `[...]`, while keeping inline code spans, linked images `![alt](url)`, and
 /// trailing backslash escapes intact.
-fn escape_unescaped_brackets(s: &str) -> String {
+pub(super) fn escape_unescaped_brackets(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0usize;
@@ -1402,6 +1415,42 @@ mod tests {
         tab4.delete_wysiwyg_selection(s4..e4);
         assert_eq!(tab4.content, "[o](https://1.com)[o](https://2.com)");
         assert_eq!(display(&mut tab4), "oo");
+    }
+
+    #[test]
+    fn deleting_into_link_destination_consumes_the_entire_closing_delimiter() {
+        let mut tab = wysiwyg_tab("[hello](url) next");
+        tab.set_view_mode(ViewMode::Raw);
+        tab.place(3, false);
+        tab.place(8, true);
+        tab.set_view_mode(ViewMode::Wysiwyg);
+
+        tab.smart_backspace_in_mode(ViewMode::Wysiwyg);
+        assert_eq!(tab.content, "[he](url) next");
+        assert_eq!(display(&mut tab), "he next");
+
+        tab.undo();
+        assert_eq!(tab.content, "[hello](url) next");
+    }
+
+    #[test]
+    fn bracket_paste_and_typing_preserve_the_link_destination() {
+        for (range, expected) in [
+            (2..5, "[la\\]bl](url)"),
+            (1..6, "[a\\]b](url)"),
+            (2..2, "[la\\]babel](url)"),
+        ] {
+            let mut tab = wysiwyg_tab("[label](url)");
+            tab.paste_text_in_mode(range, "a]b", ViewMode::Wysiwyg);
+            assert_eq!(tab.content, expected);
+            assert_eq!(tab.editable_link_at(2).unwrap().url, "url");
+        }
+
+        let mut tab = wysiwyg_tab("[label](url)");
+        tab.place(2, false);
+        type_text(&mut tab, "[");
+        assert_eq!(tab.content, "[l\\[abel](url)");
+        assert_eq!(display(&mut tab), "l[abel");
     }
 
     #[test]
