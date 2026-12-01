@@ -128,7 +128,8 @@ impl DocumentTab {
 
                 if range.is_empty() {
                     // Check if cursor is strictly inside an existing InlinePair of `tag_kind`
-                    if let Some(pair) = line_pair_refs(&parsed, range.start)
+                    // (including multi-line pairs like `**line 1\nline 2**`).
+                    if let Some(pair) = pair_refs_at(&self.content, &parsed, range.start)
                         .iter()
                         .rev()
                         .find(|p| {
@@ -157,7 +158,11 @@ impl DocumentTab {
                             // formats stacked around the caret stay armed for
                             // the next letter, and a second press of the same
                             // toggle then disarms them. Links unwrap instead.
-                            let mut pending = pending_formats_at(&parsed, range.start);
+                            let mut pending = pending_formats_at_with_multiline(
+                                &self.content,
+                                &parsed,
+                                range.start,
+                            );
                             match tag_kind {
                                 InlineTagKind::Bold => pending.bold = false,
                                 InlineTagKind::Italic => pending.italic = false,
@@ -182,12 +187,15 @@ impl DocumentTab {
                             return;
                         }
                         let new_start = pair.open_delim.start;
-                        self.edit(edit_range, &inner_text);
+                        let between =
+                            self.content[pair.open_delim.end..pair.close_delim.start].to_string();
+                        self.edit(edit_range, &between);
                         let rel = range
                             .start
-                            .saturating_sub(pair.inner.start)
-                            .min(inner_text.len());
-                        self.caret.move_to(new_start + rel);
+                            .saturating_sub(pair.open_delim.end)
+                            .min(between.len());
+                        self.caret
+                            .move_to(floor_boundary(&self.content, new_start + rel));
                         self.pending_formats = ActiveFormats::default();
                         self.refresh_cursor();
                         return;
@@ -221,16 +229,17 @@ impl DocumentTab {
 
             if range.is_empty() {
                 // Caret on the opener: unwrap the span (Left to offset 0 of
-                // `**Hello**` then Ctrl+B must drop the markers).
-                if let Some(pair) = line_pair_refs(&parsed, range.start)
+                // `**Hello**` or `**line 1\nline 2**` then Ctrl+B must drop the markers).
+                if let Some(pair) = pair_refs_at(&self.content, &parsed, range.start)
                     .iter()
                     .rev()
                     .find(|p| p.kind == tag_kind && range.start == p.open_delim.start)
                     .cloned()
                 {
-                    let inner_text = self.content[pair.inner.clone()].to_string();
+                    let between =
+                        self.content[pair.open_delim.end..pair.close_delim.start].to_string();
                     let edit_range = pair.open_delim.start..pair.close_delim.end;
-                    self.edit(edit_range, &inner_text);
+                    self.edit(edit_range, &between);
                     self.caret.move_to(pair.open_delim.start);
                     self.pending_formats = ActiveFormats::default();
                     self.refresh_cursor();
@@ -394,49 +403,240 @@ impl DocumentTab {
             }
 
             if tag_kind != InlineTagKind::Link {
-                // Rewrite each line (or table cell) on its own. Inline pairs never
-                // cross lines, and one span over several lines would put markers
-                // before list, task and quote prefixes and across paragraphs.
-                let rewrite_ranges: Vec<Range<usize>> = candidate_ranges.clone();
-                let rewrite = |on: bool| -> Vec<Option<InlineRewrite>> {
-                    rewrite_ranges
+                // Rewrite each line (or table cell) on its own so markers never
+                // cross list, task, or quote prefixes. When the selection touches
+                // a multi-line inline pair (e.g. `**line 1\nline 2**`), pull in
+                // every line spanned by that pair so opening/closing markers stay
+                // balanced and toggling off cleanly strips cross-line delimiters.
+                struct RewriteItem {
+                    selected: Option<Range<usize>>,
+                    ml_cover: Option<Range<usize>>,
+                    ml_skips: Vec<Range<usize>>,
+                    ml_group: Option<usize>,
+                }
+
+                let first_line = parsed
+                    .line_index_at(candidate_ranges.first().unwrap().start)
+                    .unwrap_or(0);
+                let last_end = candidate_ranges.last().unwrap().end;
+                let last_start = candidate_ranges.last().unwrap().start;
+                let last_line = parsed
+                    .line_index_at(last_end.saturating_sub(1).max(last_start))
+                    .unwrap_or(first_line);
+                let all_ml_pairs: Vec<InlinePair> = parsed
+                    .multiline_inline_pairs_for_lines(&self.content, first_line..last_line + 1)
+                    .into_iter()
+                    .filter(|p| p.kind != InlineTagKind::Link)
+                    .collect();
+
+                let mut touched_ml_pairs: Vec<InlinePair> = Vec::new();
+                let items: Vec<RewriteItem> = if all_ml_pairs.is_empty() {
+                    candidate_ranges
                         .iter()
-                        .map(|p_range| {
+                        .cloned()
+                        .map(|r| RewriteItem {
+                            selected: Some(r),
+                            ml_cover: None,
+                            ml_skips: Vec::new(),
+                            ml_group: None,
+                        })
+                        .collect()
+                } else {
+                    let overlaps_pair = |p: &InlinePair, r: &Range<usize>| {
+                        p.open_delim.start < r.end && span_close_end(&parsed, p) > r.start
+                    };
+                    let mut touched = vec![false; all_ml_pairs.len()];
+                    for (idx, p) in all_ml_pairs.iter().enumerate() {
+                        if candidate_ranges.iter().any(|r| overlaps_pair(p, r)) {
+                            touched[idx] = true;
+                        }
+                    }
+                    loop {
+                        let mut changed = false;
+                        for j in 0..all_ml_pairs.len() {
+                            if touched[j] {
+                                continue;
+                            }
+                            let pj = &all_ml_pairs[j];
+                            let pj_end = span_close_end(&parsed, pj);
+                            let hits = (0..all_ml_pairs.len()).any(|i| {
+                                touched[i]
+                                    && pj.open_delim.start
+                                        < span_close_end(&parsed, &all_ml_pairs[i])
+                                    && pj_end > all_ml_pairs[i].open_delim.start
+                            });
+                            if hits {
+                                touched[j] = true;
+                                changed = true;
+                            }
+                        }
+                        if !changed {
+                            break;
+                        }
+                    }
+
+                    // Connected component IDs among touched multi-line pairs so
+                    // verification accepts or rejects each cross-line group atomically.
+                    let touched_indices: Vec<usize> =
+                        (0..all_ml_pairs.len()).filter(|&i| touched[i]).collect();
+                    let mut comp: Vec<usize> = (0..touched_indices.len()).collect();
+                    for a in 0..touched_indices.len() {
+                        let pa = &all_ml_pairs[touched_indices[a]];
+                        let pa_end = span_close_end(&parsed, pa);
+                        for b in (a + 1)..touched_indices.len() {
+                            let pb = &all_ml_pairs[touched_indices[b]];
+                            let pb_end = span_close_end(&parsed, pb);
+                            if pa.open_delim.start < pb_end && pa_end > pb.open_delim.start {
+                                let old = comp[b];
+                                let new = comp[a];
+                                for c in &mut comp {
+                                    if *c == old {
+                                        *c = new;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    touched_ml_pairs = touched_indices
+                        .iter()
+                        .map(|&i| all_ml_pairs[i].clone())
+                        .collect();
+
+                    // Project each touched multi-line pair onto every line it spans.
+                    struct MlLineProjection {
+                        cover: Range<usize>,
+                        skips: Vec<Range<usize>>,
+                        group: usize,
+                    }
+                    let mut per_line: std::collections::BTreeMap<usize, MlLineProjection> =
+                        std::collections::BTreeMap::new();
+                    for (ti, &pair_idx) in touched_indices.iter().enumerate() {
+                        let p = &all_ml_pairs[pair_idx];
+                        let cid = comp[ti];
+                        let p_end = span_close_end(&parsed, p);
+                        let Some(open_line) = parsed.line_index_at(p.open_delim.start) else {
+                            continue;
+                        };
+                        let close_line = parsed
+                            .line_index_at(p_end.saturating_sub(1).max(p.open_delim.start))
+                            .unwrap_or(open_line);
+                        for (k, line) in parsed
+                            .lines
+                            .iter()
+                            .enumerate()
+                            .take(close_line + 1)
+                            .skip(open_line)
+                        {
+                            let body_start = line.prefix_end().max(line.source.start);
+                            let body_end = (line.source.start + line.content_end as usize)
+                                .min(line.source.end);
+                            let seg_start = p.open_delim.start.max(body_start);
+                            let seg_end = p_end.min(body_end);
+                            if seg_start >= seg_end {
+                                continue;
+                            }
+                            let entry = per_line.entry(k).or_insert_with(|| MlLineProjection {
+                                cover: seg_start..seg_end,
+                                skips: Vec::new(),
+                                group: cid,
+                            });
+                            entry.cover.start = entry.cover.start.min(seg_start);
+                            entry.cover.end = entry.cover.end.max(seg_end);
+                            if p.open_delim.start >= body_start && p.open_delim.end <= body_end {
+                                entry.skips.push(p.open_delim.clone());
+                            }
+                            if p.close_delim.start >= body_start && p.close_delim.end <= body_end {
+                                entry.skips.push(p.close_delim.clone());
+                            }
+                        }
+                    }
+
+                    let mut out: Vec<RewriteItem> =
+                        Vec::with_capacity(candidate_ranges.len() + per_line.len());
+                    for r in &candidate_ranges {
+                        let line_idx = parsed.line_index_at(r.start);
+                        if let Some(proj) = line_idx.and_then(|k| per_line.remove(&k)) {
+                            out.push(RewriteItem {
+                                selected: Some(r.clone()),
+                                ml_cover: Some(proj.cover),
+                                ml_skips: proj.skips,
+                                ml_group: Some(proj.group),
+                            });
+                        } else {
+                            out.push(RewriteItem {
+                                selected: Some(r.clone()),
+                                ml_cover: None,
+                                ml_skips: Vec::new(),
+                                ml_group: None,
+                            });
+                        }
+                    }
+                    for (_k, proj) in per_line {
+                        out.push(RewriteItem {
+                            selected: None,
+                            ml_cover: Some(proj.cover),
+                            ml_skips: proj.skips,
+                            ml_group: Some(proj.group),
+                        });
+                    }
+                    out.sort_by_key(|it| {
+                        it.selected
+                            .as_ref()
+                            .or(it.ml_cover.as_ref())
+                            .map_or(0, |r| r.start)
+                    });
+                    out
+                };
+
+                let is_selected: Vec<bool> = items.iter().map(|it| it.selected.is_some()).collect();
+                let rewrite = |on: bool| -> Vec<Option<InlineRewrite>> {
+                    items
+                        .iter()
+                        .map(|item| {
+                            let anchor = item.selected.as_ref().or(item.ml_cover.as_ref())?;
+                            let p_range =
+                                item.selected.clone().unwrap_or(anchor.start..anchor.start);
                             let p_start = p_range.start;
                             let p_end = p_range.end;
-                            let pline = match parsed.line_at_offset(p_start) {
-                                Some(l) => l,
-                                None => return None,
+                            let pline = parsed.line_at_offset(anchor.start)?;
+
+                            let seed = match &item.ml_cover {
+                                Some(cover) if item.selected.is_some() => {
+                                    p_start.min(cover.start)..p_end.max(cover.end)
+                                }
+                                Some(cover) => cover.clone(),
+                                None => p_start..p_end,
                             };
+                            let mut group_pairs = collect_group_pairs(&parsed, seed.clone());
 
-                            let mut group_pairs = collect_group_pairs(&parsed, p_start..p_end);
-
-                            let (replace_start, replace_end) = if group_pairs.is_empty() {
-                                (p_start, p_end)
+                            let (mut replace_start, mut replace_end) = if group_pairs.is_empty() {
+                                (seed.start, seed.end)
                             } else {
                                 let r_start = group_pairs
                                     .iter()
                                     .map(|p| p.open_delim.start)
                                     .min()
                                     .unwrap()
-                                    .min(p_start);
+                                    .min(seed.start);
                                 let r_end = group_pairs
                                     .iter()
                                     .map(|p| span_close_end(&parsed, p))
                                     .max()
                                     .unwrap()
-                                    .max(p_end);
+                                    .max(seed.end);
                                 (r_start, r_end)
                             };
-                            let (replace_start, replace_end) = expand_replace_to_matching_neighbors(
-                                &self.content,
-                                &parsed,
-                                pline,
-                                p_start..p_end,
-                                replace_start..replace_end,
-                                tag_kind,
-                                on,
-                            );
+                            if item.selected.is_some() {
+                                (replace_start, replace_end) = expand_replace_to_matching_neighbors(
+                                    &self.content,
+                                    &parsed,
+                                    pline,
+                                    p_start..p_end,
+                                    replace_start..replace_end,
+                                    tag_kind,
+                                    on,
+                                );
+                            }
                             // Neighbor expansion may pull in spans that did not overlap
                             // the selection (`aa` next to `**bb cc**`). Skip those
                             // delimiters so they are rewritten instead of kept as text.
@@ -446,7 +646,10 @@ impl DocumentTab {
                                 &mut group_pairs,
                             );
 
-                            let simple_wrap = group_pairs.is_empty()
+                            let simple_wrap = item.selected.is_some()
+                                && item.ml_cover.is_none()
+                                && item.ml_skips.is_empty()
+                                && group_pairs.is_empty()
                                 && replace_start == p_start
                                 && replace_end == p_end;
                             let slices: Vec<StyledSlice> = if simple_wrap {
@@ -458,17 +661,20 @@ impl DocumentTab {
                                     is_selected: true,
                                 }]
                             } else {
-                                let skip: Vec<Range<usize>> = group_pairs
+                                let mut skip: Vec<Range<usize>> = group_pairs
                                     .iter()
                                     .flat_map(|p| [p.open_delim.clone(), p.close_delim.clone()])
                                     .collect();
+                                skip.extend(item.ml_skips.iter().cloned());
                                 let segs: Vec<AbsStyledSegment> = parsed
                                     .lines_overlapping(replace_start..replace_end)
                                     .iter()
                                     .flat_map(|l| l.abs_styled_segments())
                                     .collect();
-                                let local_pairs =
+                                let mut local_pairs =
                                     nearby_pair_refs(&parsed, replace_start..replace_end);
+                                local_pairs.extend(touched_ml_pairs.iter().cloned());
+                                let toggle = item.selected.is_some().then_some((tag_kind, on));
                                 collect_rewrite_slices(
                                     &self.content,
                                     &local_pairs,
@@ -476,7 +682,7 @@ impl DocumentTab {
                                     replace_start..replace_end,
                                     p_start..p_end,
                                     &skip,
-                                    Some((tag_kind, on)),
+                                    toggle,
                                 )
                             };
                             let glued_left = replace_start > 0
@@ -503,25 +709,56 @@ impl DocumentTab {
                         .collect()
                 };
 
+                let enforce_ml_atomicity = |ok: &mut [bool]| {
+                    let mut failed_groups: HashSet<usize> = HashSet::new();
+                    for (item, &passed) in items.iter().zip(ok.iter()) {
+                        if let Some(g) = item.ml_group {
+                            if !passed {
+                                failed_groups.insert(g);
+                            }
+                        }
+                    }
+                    if !failed_groups.is_empty() {
+                        for (item, passed) in items.iter().zip(ok.iter_mut()) {
+                            if let Some(g) = item.ml_group {
+                                if failed_groups.contains(&g) {
+                                    *passed = false;
+                                }
+                            }
+                        }
+                    }
+                };
+
                 // Lines the parser cannot show in this format (a `~~~` fence it
                 // reads as text, an indented line that drops `<u>`) are left
                 // alone. Writing markers there would not render, and the next
                 // press would wrap them again instead of toggling off.
                 let trial_on = rewrite(true);
-                let can_format =
-                    verify_inline_rewrites(&self.content, &parsed, &trial_on, tag_kind, true);
-                if !can_format.iter().any(|ok| *ok) {
+                let mut can_format = verify_inline_rewrites(
+                    &self.content,
+                    &parsed,
+                    &trial_on,
+                    &is_selected,
+                    tag_kind,
+                    true,
+                );
+                enforce_ml_atomicity(&mut can_format);
+                if !items
+                    .iter()
+                    .zip(&can_format)
+                    .any(|(it, ok)| it.selected.is_some() && *ok)
+                {
                     return;
                 }
 
                 // Whitespace between two spans (`**a** **b**`) is unformatted
                 // but invisible, so it must not make a second press re-apply
                 // the format instead of removing it.
-                let global_all_have_format = rewrite_ranges
+                let global_all_have_format = items
                     .iter()
                     .zip(&can_format)
-                    .filter(|(_, ok)| **ok)
-                    .all(|(p_range, _)| {
+                    .filter_map(|(it, ok)| if *ok { it.selected.as_ref() } else { None })
+                    .all(|p_range| {
                         let Some(pline) = parsed.line_at_offset(p_range.start) else {
                             return false;
                         };
@@ -542,7 +779,15 @@ impl DocumentTab {
                     (trial_on, can_format)
                 } else {
                     let off = rewrite(false);
-                    let ok = verify_inline_rewrites(&self.content, &parsed, &off, tag_kind, false);
+                    let mut ok = verify_inline_rewrites(
+                        &self.content,
+                        &parsed,
+                        &off,
+                        &is_selected,
+                        tag_kind,
+                        false,
+                    );
+                    enforce_ml_atomicity(&mut ok);
                     (off, ok)
                 };
                 let mut candidate_results: Vec<InlineRewrite> = results
@@ -551,7 +796,7 @@ impl DocumentTab {
                     .filter_map(|(result, ok)| if ok { result } else { None })
                     .collect();
 
-                if rewrite_ranges.len() == 1 && !candidate_results.is_empty() {
+                if items.len() == 1 && !candidate_results.is_empty() {
                     let (rep_range, rendered_str, sel_in_rendered, p_start) =
                         candidate_results.remove(0);
                     self.edit(rep_range.clone(), &rendered_str);
@@ -574,10 +819,9 @@ impl DocumentTab {
                     return;
                 }
 
-                let edits: Vec<(Range<usize>, String, Range<usize>)> = candidate_results
+                let edits: Vec<InlineRewrite> = candidate_results
                     .into_iter()
                     .filter(|(r, repl, _, _)| self.content[r.clone()] != *repl)
-                    .map(|(r, repl, sel, _)| (r, repl, sel))
                     .collect();
 
                 if edits.is_empty() {
@@ -592,7 +836,7 @@ impl DocumentTab {
                     max_end - min_start + edits.len() * (prefix.len() + suffix.len()),
                 );
                 let mut cursor = min_start;
-                for (r, repl, _) in &edits {
+                for (r, repl, _, _) in &edits {
                     if r.start > cursor {
                         replacement.push_str(&self.content[cursor..r.start]);
                     }
@@ -605,38 +849,66 @@ impl DocumentTab {
 
                 self.edit(span_range, &replacement);
 
-                // A selection edge inside a rewritten span lands on the selected
-                // text's edge in the replacement, not at the end of the span.
-                let map_offset = |offset: usize, is_start: bool| -> usize {
-                    if offset < min_start {
-                        return offset;
-                    }
+                if let Some(cur) = orig_cursor {
                     let mut mapped = min_start;
-                    let mut orig_cursor = min_start;
-                    for (r, repl, sel) in &edits {
-                        if offset < r.start {
-                            mapped += offset - orig_cursor;
-                            return mapped;
+                    let mut orig_pos = min_start;
+                    let mut target_pos = None;
+                    for (r, repl, sel, p_start) in &edits {
+                        if cur < r.start {
+                            target_pos = Some(mapped + (cur - orig_pos));
+                            break;
                         }
-                        mapped += r.start - orig_cursor;
-                        if offset <= r.end {
-                            mapped += if is_start { sel.start } else { sel.end };
-                            return mapped;
+                        mapped += r.start - orig_pos;
+                        if cur <= r.end {
+                            let cursor_in_sel = cur.saturating_sub(*p_start);
+                            target_pos = Some(mapped + sel.start + cursor_in_sel.min(sel.len()));
+                            break;
                         }
                         mapped += repl.len();
-                        orig_cursor = r.end;
+                        orig_pos = r.end;
                     }
-                    if offset > orig_cursor {
-                        mapped += offset - orig_cursor;
-                    }
-                    mapped
-                };
-                let new_start = map_offset(orig_sel.start, true);
-                let new_end = map_offset(orig_sel.end, false);
-                let new_start = floor_boundary(&self.content, new_start);
-                let new_end = floor_boundary(&self.content, new_end);
-                self.caret.range = new_start..new_end;
-                self.caret.reversed = false;
+                    let pos = target_pos.unwrap_or_else(|| {
+                        if cur < min_start {
+                            cur
+                        } else {
+                            mapped + cur.saturating_sub(orig_pos)
+                        }
+                    });
+                    self.caret.move_to(floor_boundary(&self.content, pos));
+                } else {
+                    // A selection edge inside a rewritten span lands on the selected
+                    // text's edge in the replacement, not at the end of the span.
+                    let map_offset = |offset: usize, is_start: bool| -> usize {
+                        if offset < min_start {
+                            return offset;
+                        }
+                        let mut mapped = min_start;
+                        let mut orig_cursor = min_start;
+                        for (r, repl, sel, _) in &edits {
+                            if offset < r.start {
+                                mapped += offset - orig_cursor;
+                                return mapped;
+                            }
+                            mapped += r.start - orig_cursor;
+                            if offset <= r.end {
+                                mapped += if is_start { sel.start } else { sel.end };
+                                return mapped;
+                            }
+                            mapped += repl.len();
+                            orig_cursor = r.end;
+                        }
+                        if offset > orig_cursor {
+                            mapped += offset - orig_cursor;
+                        }
+                        mapped
+                    };
+                    let new_start = map_offset(orig_sel.start, true);
+                    let new_end = map_offset(orig_sel.end, false);
+                    let new_start = floor_boundary(&self.content, new_start);
+                    let new_end = floor_boundary(&self.content, new_end);
+                    self.caret.range = new_start..new_end;
+                    self.caret.reversed = false;
+                }
                 self.pending_formats = ActiveFormats::default();
                 self.refresh_cursor();
                 return;
@@ -940,9 +1212,11 @@ impl DocumentTab {
         let (win_start, win_end) = {
             let parsed = self.parsed();
             let first_idx = parsed.line_index_at(range.start).unwrap_or(0);
-            let last_idx = parsed
-                .line_index_at(range.end.saturating_sub(1).max(range.start))
-                .unwrap_or(first_idx);
+            let last_idx = parsed.soft_para_end(
+                parsed
+                    .line_index_at(range.end.saturating_sub(1).max(range.start))
+                    .unwrap_or(first_idx),
+            );
             let win_start = parsed.clean_slice_start(first_idx);
             let mut win_end = parsed
                 .lines
@@ -1115,7 +1389,7 @@ pub(super) fn covering_span(
     parsed: &ParsedDocument,
     pline: &ParsedLine,
     seg: &AbsStyledSegment,
-) -> (usize, usize) {
+) -> Option<(usize, usize)> {
     let overlapping: Vec<InlinePair> = pline
         .inline_pairs()
         .filter(|p| {
@@ -1125,7 +1399,12 @@ pub(super) fn covering_span(
         })
         .collect();
     if overlapping.is_empty() {
-        return (seg.source.start, seg.source.end);
+        // A formatted segment with no covering single-line pair belongs to a
+        // multi-line inline span; do not merge a single-line rewrite into it.
+        if segment_flags(seg).any_set() {
+            return None;
+        }
+        return Some((seg.source.start, seg.source.end));
     }
     let open = overlapping
         .iter()
@@ -1137,7 +1416,7 @@ pub(super) fn covering_span(
         .map(|p| span_close_end(parsed, p))
         .max()
         .unwrap_or(seg.source.end);
-    (open, close)
+    Some((open, close))
 }
 
 /// When turning a format on, extend the rewrite so a neighboring span that
@@ -1195,23 +1474,26 @@ pub(super) fn expand_replace_to_matching_neighbors(
             if seg.source.end <= left_front
                 && gap_is_ws_and_markers(content, line_start, hidden, seg.source.end, left_front)
             {
-                let (open, close) = covering_span(parsed, pline, &seg);
-                if open < replace.start || close > replace.end || seg.source.start < left_front {
-                    replace.start = replace.start.min(open);
-                    replace.end = replace.end.max(close);
-                    left_front = left_front.min(seg.source.start);
-                    changed = true;
+                if let Some((open, close)) = covering_span(parsed, pline, &seg) {
+                    if open < replace.start || close > replace.end || seg.source.start < left_front
+                    {
+                        replace.start = replace.start.min(open);
+                        replace.end = replace.end.max(close);
+                        left_front = left_front.min(seg.source.start);
+                        changed = true;
+                    }
                 }
             }
             if seg.source.start >= right_front
                 && gap_is_ws_and_markers(content, line_start, hidden, right_front, seg.source.start)
             {
-                let (open, close) = covering_span(parsed, pline, &seg);
-                if close > replace.end || open < replace.start || seg.source.end > right_front {
-                    replace.start = replace.start.min(open);
-                    replace.end = replace.end.max(close);
-                    right_front = right_front.max(seg.source.end);
-                    changed = true;
+                if let Some((open, close)) = covering_span(parsed, pline, &seg) {
+                    if close > replace.end || open < replace.start || seg.source.end > right_front {
+                        replace.start = replace.start.min(open);
+                        replace.end = replace.end.max(close);
+                        right_front = right_front.max(seg.source.end);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1290,6 +1572,23 @@ pub(super) fn line_pair_refs(parsed: &ParsedDocument, offset: usize) -> Vec<Inli
         .line_at_offset(offset)
         .map(|l| l.inline_pairs().collect())
         .unwrap_or_default()
+}
+
+/// Inline pairs covering `offset`: any enclosing multi-line pairs (outer-to-inner)
+/// followed by the line's own single-line pairs, so `.rev().find(...)` prefers
+/// innermost pairs while still seeing cross-line spans like `**line 1\nline 2**`.
+pub(super) fn pair_refs_at(
+    content: &str,
+    parsed: &ParsedDocument,
+    offset: usize,
+) -> Vec<InlinePair> {
+    let mut pairs: Vec<InlinePair> = parsed
+        .multiline_inline_pairs_at(content, offset)
+        .into_iter()
+        .filter(|p| offset >= p.open_delim.start && offset <= span_close_end(parsed, p))
+        .collect();
+    pairs.extend(line_pair_refs(parsed, offset));
+    pairs
 }
 
 pub(super) fn pair_id(p: &InlinePair) -> (usize, usize, InlineTagKind) {

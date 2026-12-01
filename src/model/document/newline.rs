@@ -11,6 +11,33 @@ fn quoted_continuation_prefix(line: &str, quote_prefix_len: usize) -> String {
     }
 }
 
+fn quote_prefix_in_list_item<'a>(item: &crate::markdown::ListMarker, body: &'a str) -> &'a str {
+    if item.task.is_none() {
+        if let Some((_, len)) = crate::markdown::strip_blockquote_markers(body, 3) {
+            return &body[..len];
+        }
+    }
+    ""
+}
+
+fn list_item_continuation(
+    item: &crate::markdown::ListMarker,
+    line: &str,
+    nl: &str,
+    quote_prefix: &str,
+) -> String {
+    let mut continuation = item
+        .continuation(&line[..item.indent_bytes])
+        .replacen('\n', nl, 1);
+    if !quote_prefix.is_empty() {
+        continuation.push_str(&quoted_continuation_prefix(
+            quote_prefix,
+            quote_prefix.len(),
+        ));
+    }
+    continuation
+}
+
 /// What Enter inserts after a list item inside a quote: the quote prefix and
 /// the next item's marker. An ordered item at the largest number ends the
 /// list (`1000000000.` is not a marker) but stays in the quote.
@@ -270,6 +297,7 @@ impl DocumentTab {
 
         if let Some(item) = accepted_list_marker_in(&local, line, 0) {
             let body = &line[item.prefix_end()..];
+            let quote_prefix = quote_prefix_in_list_item(&item, body);
             let ending_is_cr = self.content.as_bytes().get(line_end_pos) == Some(&b'\r');
             let cr_keeps_item =
                 ending_is_cr && (item.punct == b')' || (item.ordered && item.task.is_some()));
@@ -299,11 +327,15 @@ impl DocumentTab {
                 self.edit(line_start..line_start, nl);
                 self.caret.move_to(cursor + nl.len());
                 self.refresh_cursor();
+            } else if range.is_empty()
+                && !quote_prefix.is_empty()
+                && body[quote_prefix.len()..].trim().is_empty()
+            {
+                self.edit(line_start + item.prefix_end()..line_end_pos, "");
             } else if item.ordered && item.number >= MAX_LIST_NUMBER {
                 self.edit(range, nl);
             } else {
-                let kept = &line[..item.indent_bytes];
-                let cont = item.continuation(kept).replacen('\n', nl, 1);
+                let cont = list_item_continuation(&item, line, nl, quote_prefix);
                 if item.ordered && range.end <= line_end_pos {
                     self.stage_renumber_after_enter(line_start, line_end_pos, item.number);
                 }
@@ -661,6 +693,7 @@ impl DocumentTab {
 
         if let Some(item) = list_item {
             let body = &line[item.prefix_end()..];
+            let quote_prefix = quote_prefix_in_list_item(&item, body);
             // The caret stops before a CR line ending, so the CR is not in
             // `body`. An ordered task or a paren marker still does not exit
             // when that ending is a CR. A plain `1. ` or `- [ ] ` does.
@@ -700,6 +733,13 @@ impl DocumentTab {
                     self.refresh_cursor();
                     return;
                 }
+                if range.is_empty()
+                    && !quote_prefix.is_empty()
+                    && body[quote_prefix.len()..].trim().is_empty()
+                {
+                    self.edit(line_start + item.prefix_end()..line_end_pos, "");
+                    return;
+                }
                 // `1000000000.` has ten digits and is no longer a list
                 // marker, so the list ends here with a plain break.
                 if item.ordered && item.number >= MAX_LIST_NUMBER {
@@ -709,8 +749,7 @@ impl DocumentTab {
                     self.edit(range, nl);
                     return;
                 }
-                let kept = &line[..item.indent_bytes];
-                let cont = item.continuation(kept).replacen('\n', nl, 1);
+                let cont = list_item_continuation(&item, line, nl, quote_prefix);
                 if item.ordered && range.end <= line_end_pos {
                     self.stage_renumber_after_enter(line_start, line_end_pos, item.number);
                 }
@@ -902,6 +941,10 @@ impl DocumentTab {
     }
 
     pub fn smart_backspace(&mut self) -> bool {
+        self.smart_backspace_impl(ViewMode::Raw)
+    }
+
+    pub(super) fn smart_backspace_impl(&mut self, mode: ViewMode) -> bool {
         if self.is_read_only() {
             return false;
         }
@@ -926,7 +969,7 @@ impl DocumentTab {
             if is_paired {
                 let p_len = prev_char.len_utf8();
                 let n_len = next_char.len_utf8();
-                self.edit(cursor - p_len..cursor + n_len, "");
+                self.edit_text_in_mode(cursor - p_len..cursor + n_len, "", mode);
                 return true;
             }
         }
@@ -1047,7 +1090,7 @@ impl DocumentTab {
 
         // 8. Normal backspace: previous grapheme
         let prev = previous_grapheme(&self.content, cursor);
-        self.edit(prev..cursor, "");
+        self.edit_text_in_mode(prev..cursor, "", mode);
         true
     }
 }

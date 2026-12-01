@@ -1,6 +1,6 @@
 //! Text insertion and deletion in source and WYSIWYG modes.
 
-use super::wysiwyg_edit::{escape_unescaped_brackets, is_bracket_link};
+use super::wysiwyg_edit::{escape_unescaped_brackets, is_bracket_link, pairs_for_wysiwyg_edit};
 use super::*;
 
 impl DocumentTab {
@@ -136,7 +136,7 @@ impl DocumentTab {
                 }
             }
             let pf = self.pending_formats;
-            self.edit(range, text);
+            self.edit_text_in_mode(range, text, mode);
             self.pending_formats = pf;
             return;
         }
@@ -156,7 +156,7 @@ impl DocumentTab {
                 };
                 if let Some((run_range, repl, caret)) = extended {
                     self.pending_formats = ActiveFormats::default();
-                    self.edit(run_range, &repl);
+                    self.edit_text_in_mode(run_range, &repl, mode);
                     self.caret.move_to(floor_boundary(&self.content, caret));
                     self.refresh_cursor();
                     return;
@@ -203,7 +203,7 @@ impl DocumentTab {
                     self.pending_formats = ActiveFormats::default();
                 }
                 self.next_edit_opens_span_group = true;
-                self.edit(range, &wrapped);
+                self.edit_text_in_mode(range, &wrapped, mode);
                 self.caret
                     .move_to(floor_boundary(&self.content, cursor_after));
                 self.refresh_cursor();
@@ -222,7 +222,8 @@ impl DocumentTab {
             && !text.is_empty()
         {
             let parsed = self.parsed();
-            let pairs = line_pair_refs(&parsed, range.start);
+            let pairs: Vec<_> =
+                pairs_for_wysiwyg_edit(&self.content, &parsed, range.start).collect();
             let enclosing: Vec<_> = pairs
                 .iter()
                 .filter(|p| range.start >= p.inner.start && range.start <= p.inner.end)
@@ -304,7 +305,7 @@ impl DocumentTab {
                     let escaped = format!("\\{text}");
                     let start = range.start;
                     self.pending_formats = ActiveFormats::default();
-                    self.edit(start..start, &escaped);
+                    self.edit_text_in_mode(start..start, &escaped, mode);
                     self.caret
                         .move_to(floor_boundary(&self.content, start + escaped.len()));
                     self.refresh_cursor();
@@ -317,7 +318,7 @@ impl DocumentTab {
                     let repl = format!("\\<{text}");
                     let caret = lt + repl.len();
                     self.pending_formats = ActiveFormats::default();
-                    self.edit(lt..range.start, &repl);
+                    self.edit_text_in_mode(lt..range.start, &repl, mode);
                     self.caret.move_to(floor_boundary(&self.content, caret));
                     self.refresh_cursor();
                     return;
@@ -325,7 +326,15 @@ impl DocumentTab {
             }
         }
         self.pending_formats = ActiveFormats::default();
-        self.edit(range, text);
+        if mode == ViewMode::Wysiwyg
+            && self.file_type.supports_markdown_features()
+            && !range.is_empty()
+        {
+            let text = self.escape_brackets_in_link_label(&range, text);
+            self.edit_text_in_mode(range, &text, mode);
+        } else {
+            self.edit_text_in_mode(range, text, mode);
+        }
     }
 
     /// Typing a backtick inside a code span cannot be escaped (backslash is
@@ -365,7 +374,11 @@ impl DocumentTab {
         };
         let caret_after =
             pair.open_delim.start + fence.len() + pad + (caret - inner_start) + text.len();
-        self.edit(pair.open_delim.start..pair.close_delim.end, &repl);
+        self.edit_text_in_mode(
+            pair.open_delim.start..pair.close_delim.end,
+            &repl,
+            ViewMode::Wysiwyg,
+        );
         self.caret
             .move_to(floor_boundary(&self.content, caret_after));
         self.refresh_cursor();
@@ -429,7 +442,8 @@ impl DocumentTab {
 
             // 1. Check if cursor is inside or immediately after an InlinePair
             let mut found = BackspaceAction::Fallthrough;
-            for pair in line_pair_refs(&parsed, cursor).iter().rev() {
+            let pairs: Vec<_> = pairs_for_wysiwyg_edit(&self.content, &parsed, cursor).collect();
+            for pair in pairs.iter().rev() {
                 let group_end = span_close_end(&parsed, pair);
                 let prev_vis = if cursor >= pair.inner.end && cursor <= group_end {
                     pair.inner.end
@@ -474,13 +488,13 @@ impl DocumentTab {
                 prev_vis,
                 caret_after,
             } => {
-                self.edit(prev_g..prev_vis, "");
+                let suffix_growth = self.edit_text_in_mode(prev_g..prev_vis, "", mode);
                 self.caret
-                    .move_to(floor_boundary(&self.content, caret_after));
+                    .move_to(floor_boundary(&self.content, caret_after + suffix_growth));
                 self.refresh_cursor();
                 true
             }
-            BackspaceAction::Fallthrough => self.smart_backspace(),
+            BackspaceAction::Fallthrough => self.smart_backspace_impl(mode),
         }
     }
 
@@ -659,7 +673,7 @@ impl DocumentTab {
                     end,
                     caret_after,
                 } => {
-                    self.edit(start..end, "");
+                    self.edit_text_in_mode(start..end, "", mode);
                     self.caret
                         .move_to(floor_boundary(&self.content, caret_after));
                     self.refresh_cursor();
@@ -669,7 +683,7 @@ impl DocumentTab {
             }
         }
         let next = next_grapheme(&self.content, cursor);
-        self.edit(cursor..next, "");
+        self.edit_text_in_mode(cursor..next, "", mode);
     }
 
     pub fn delete_word_left(&mut self) {

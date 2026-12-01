@@ -1050,7 +1050,7 @@ impl DocumentTab {
         {
             return;
         }
-        // Staged renumbering rides along: the edit grows to cover it, while
+        // Staged tail patches ride along: the edit grows to cover them, while
         // the carets stay where the plain edit would have put them.
         let folded = self.fold_tail_patches(staged_patches, &range, new_text);
         let (edit_end, plain_end) = (range.end, range.start + new_text.len());

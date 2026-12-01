@@ -1,6 +1,6 @@
 //! Pasting text into a note.
 
-use super::wysiwyg_edit::{escape_unescaped_brackets, is_bracket_link};
+use super::wysiwyg_edit::{escape_unescaped_brackets, is_bracket_link, pairs_for_wysiwyg_edit};
 use super::*;
 use crate::model::clipboard::clipboard_http_url;
 use std::borrow::Cow;
@@ -71,14 +71,15 @@ impl DocumentTab {
     }
 
     /// Protect a bracketed label in paste paths that edit the source directly.
-    fn escape_paste_in_link_label<'a>(
+    pub(super) fn escape_brackets_in_link_label<'a>(
         &mut self,
         range: &Range<usize>,
         text: &'a str,
     ) -> Cow<'a, str> {
         if text.contains(['[', ']', '\\']) {
             let parsed = self.parsed();
-            let pairs = line_pair_refs(&parsed, range.start);
+            let pairs: Vec<_> =
+                pairs_for_wysiwyg_edit(&self.content, &parsed, range.start).collect();
             let enclosing =
                 |p: &InlinePair| range.start >= p.inner.start && range.end <= p.inner.end;
             if pairs
@@ -150,8 +151,8 @@ impl DocumentTab {
                 // The caret is in a padded cell the row does not have yet.
                 self.insert_text_in_mode(range, &cell_text, mode);
             } else {
-                let cell_text = self.escape_paste_in_link_label(&range, &cell_text);
-                self.edit(range, &cell_text);
+                let cell_text = self.escape_brackets_in_link_label(&range, &cell_text);
+                self.edit_text_in_mode(range, &cell_text, mode);
             }
             return;
         }
@@ -164,7 +165,7 @@ impl DocumentTab {
         if replaced {
             return;
         }
-        let text = self.escape_paste_in_link_label(&range, &text);
-        self.edit(range, &text);
+        let text = self.escape_brackets_in_link_label(&range, &text);
+        self.edit_text_in_mode(range, &text, mode);
     }
 }

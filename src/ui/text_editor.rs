@@ -4656,13 +4656,20 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         };
 
                         // Block backgrounds / decorations
+                        let quote_bg_offset = px(16.0 * parsed_line.quote_depth as f32);
+                        let list_indent = indent_x - quote_bg_offset;
                         for d in 0..parsed_line.quote_depth {
-                            let bar_x = base_x + px(4.0 + 16.0 * d as f32);
+                            let mut bar_x = base_x + px(4.0 + 16.0 * d as f32);
+                            if d >= parsed_line.outer_quote_depth() {
+                                bar_x += list_indent;
+                            }
                             bg_quads.push(fill(
                                 Bounds::new(point(bar_x, cur_y), size(px(3.0), row_line_height)),
                                 self.border_color,
                             ));
                         }
+                        let code_bg_x = base_x + quote_bg_offset;
+                        let code_bg_w = (content_width - quote_bg_offset).max(px(0.0));
                         match &parsed_line.kind {
                             LineKind::CodeFence {
                                 language,
@@ -4670,13 +4677,13 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             } => {
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y),
-                                        size(content_width, row_line_height),
+                                        point(code_bg_x, cur_y),
+                                        size(code_bg_w, row_line_height),
                                     ),
                                     self.surface_bg,
                                 ));
                                 bg_quads.push(fill(
-                                    Bounds::new(point(base_x, cur_y), size(content_width, px(1.0))),
+                                    Bounds::new(point(code_bg_x, cur_y), size(code_bg_w, px(1.0))),
                                     self.border_color,
                                 ));
                                 if sub_idx == 0 {
@@ -4699,7 +4706,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                         );
                                         decor_lines.push((
                                             point(
-                                                base_x + content_width
+                                                code_bg_x + code_bg_w
                                                     - shaped_badge.width
                                                     - px(10.0),
                                                 cur_y,
@@ -4713,8 +4720,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             LineKind::CodeLine => {
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y),
-                                        size(content_width, row_line_height),
+                                        point(code_bg_x, cur_y),
+                                        size(code_bg_w, row_line_height),
                                     ),
                                     self.surface_bg,
                                 ));
@@ -4722,15 +4729,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             LineKind::CodeFence { opening: false, .. } => {
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y),
-                                        size(content_width, row_line_height),
+                                        point(code_bg_x, cur_y),
+                                        size(code_bg_w, row_line_height),
                                     ),
                                     self.surface_bg,
                                 ));
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x, cur_y + row_line_height - px(1.0)),
-                                        size(content_width, px(1.0)),
+                                        point(code_bg_x, cur_y + row_line_height - px(1.0)),
+                                        size(code_bg_w, px(1.0)),
                                     ),
                                     self.border_color,
                                 ));
@@ -4787,9 +4794,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 ..
                             } = parsed_line.kind
                             {
+                                let marker_origin_x =
+                                    row_origin.x - px(16.0 * parsed_line.inner_quote_depth as f32);
                                 if let Some(checked) = task {
                                     let box_sz = px(14.0);
-                                    let box_x = row_origin.x - px(20.0);
+                                    let box_x = marker_origin_x - px(20.0);
                                     let box_y = cur_y + (row_line_height - box_sz) * 0.5;
                                     let box_bounds =
                                         Bounds::new(point(box_x, box_y), size(box_sz, box_sz));
@@ -4855,7 +4864,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                             )
                                         });
                                     let marker_x =
-                                        (row_origin.x - shaped_marker.width - px(6.0)).max(base_x);
+                                        (marker_origin_x - shaped_marker.width - px(6.0))
+                                            .max(base_x);
                                     decor_lines.push((
                                         point(marker_x, cur_y),
                                         row_line_height,
@@ -4863,7 +4873,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     ));
                                 } else {
                                     let dot_sz = px(5.0);
-                                    let dot_x = row_origin.x - px(14.0);
+                                    let dot_x = marker_origin_x - px(14.0);
                                     let dot_y = cur_y + (row_line_height - dot_sz) * 0.5;
                                     let mut q = fill(
                                         Bounds::new(point(dot_x, dot_y), size(dot_sz, dot_sz)),

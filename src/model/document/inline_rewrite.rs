@@ -244,8 +244,13 @@ pub(super) fn peel_flanking_whitespace(slices: Vec<WorkSlice>) -> Vec<WorkSlice>
         return slices;
     }
     let mut out = Vec::new();
-    for s in slices {
-        if !s.flags.flanking_sensitive() || s.text.chars().all(char::is_whitespace) {
+    for mut s in slices {
+        if !s.flags.flanking_sensitive() {
+            out.push(s);
+            continue;
+        }
+        if s.text.chars().all(char::is_whitespace) {
+            s.flags = s.flags.glue();
             out.push(s);
             continue;
         }
@@ -898,6 +903,7 @@ pub(super) fn verify_inline_rewrites(
     content: &str,
     parsed: &ParsedDocument,
     rewrites: &[Option<InlineRewrite>],
+    is_selected: &[bool],
     kind: InlineTagKind,
     on: bool,
 ) -> Vec<bool> {
@@ -912,9 +918,11 @@ pub(super) fn verify_inline_rewrites(
     }
 
     let first_line_idx = parsed.line_index_at(first_offset).unwrap_or(0);
-    let last_line_idx = parsed
-        .line_index_at(last_offset.saturating_sub(1).max(first_offset))
-        .unwrap_or(first_line_idx);
+    let last_line_idx = parsed.soft_para_end(
+        parsed
+            .line_index_at(last_offset.saturating_sub(1).max(first_offset))
+            .unwrap_or(first_line_idx),
+    );
     let (cp_line, cp_state) = parsed.local_window_checkpoint(first_line_idx);
     let win_start = parsed.lines.get(cp_line).map_or(0, |l| l.source.start);
     let mut win_end = parsed
@@ -943,7 +951,8 @@ pub(super) fn verify_inline_rewrites(
         placed.push(Some((range.start, start + sel.start..start + sel.end)));
     }
     next.push_str(&content[cursor..win_end]);
-    let reparsed_lines = ParsedDocument::parse_window_from_state(&next, cp_line, cp_state);
+    let reparsed_lines =
+        ParsedDocument::parse_window_from_state(&next, cp_line, cp_state, &parsed.meta.ref_index);
     let line_at = |offset: usize| -> Option<&ParsedLine> {
         let i = reparsed_lines.partition_point(|l| l.source.start <= offset);
         let idx = i.checked_sub(1)?;
@@ -953,7 +962,8 @@ pub(super) fn verify_inline_rewrites(
 
     placed
         .into_iter()
-        .map(|place| {
+        .zip(is_selected.iter().copied())
+        .map(|(place, selected)| {
             let Some((old_start, sel)) = place else {
                 return false;
             };
@@ -964,6 +974,9 @@ pub(super) fn verify_inline_rewrites(
             };
             if std::mem::discriminant(&old_line.kind) != std::mem::discriminant(&new_line.kind) {
                 return false;
+            }
+            if !selected {
+                return true;
             }
             let mut any = false;
             let all_match = new_line
@@ -1609,6 +1622,28 @@ pub(super) fn pending_formats_at(parsed: &ParsedDocument, cursor: usize) -> Acti
     fmt
 }
 
+pub(super) fn pending_formats_at_with_multiline(
+    content: &str,
+    parsed: &ParsedDocument,
+    cursor: usize,
+) -> ActiveFormats {
+    let mut fmt = ActiveFormats::default();
+    for pair in pair_refs_at(content, parsed, cursor) {
+        if cursor >= pair.open_delim.start && cursor <= pair.close_delim.end {
+            match pair.kind {
+                InlineTagKind::Bold => fmt.bold = true,
+                InlineTagKind::Italic => fmt.italic = true,
+                InlineTagKind::Underline => fmt.underline = true,
+                InlineTagKind::Strike => fmt.strike = true,
+                InlineTagKind::Highlight => fmt.highlight = true,
+                InlineTagKind::Code => fmt.code = true,
+                InlineTagKind::Link => {}
+            }
+        }
+    }
+    fmt
+}
+
 pub(super) fn compute_active_formats(
     parsed: &ParsedDocument,
     cursor: usize,
@@ -1656,6 +1691,18 @@ pub(super) fn compute_active_formats(
                     InlineTagKind::Code => fmt.code = true,
                     InlineTagKind::Link => fmt.link = true,
                 }
+            }
+        }
+        // Multi-line spans (e.g. `**line 1\nline 2**`) do not store per-line
+        // `InlinePair` entries; reflect their active styles from styled segments.
+        for seg in line.abs_styled_segments() {
+            if cursor >= seg.source.start && cursor <= seg.source.end {
+                fmt.bold |= seg.bold;
+                fmt.italic |= seg.italic;
+                fmt.underline |= seg.underline;
+                fmt.strike |= seg.strike;
+                fmt.highlight |= seg.highlight;
+                fmt.code |= seg.code;
             }
         }
     }

@@ -138,11 +138,13 @@ fn all_states(text: &str) -> Vec<ParseState> {
     let mut state = ParseState::default();
     let mut states = Vec::new();
     let mut scratch = InlineScratch::default();
+    let empty_refs = RefIndex::default();
     parse_lines(
         &mut raw,
         0,
         &mut state,
         &mut lines,
+        &empty_refs,
         &mut scratch,
         None,
         |_, _, now| {
