@@ -91,6 +91,36 @@ fn ctrl_k_on_existing_link_opens_editor_and_commits_in_one_undo_step() {
 }
 
 #[std_test]
+fn ctrl_k_opens_existing_multiline_and_reference_links_without_editing() {
+    for note in [
+        "see [foo\nbar](https://original.test) now\n",
+        "see [foo bar][key] now\n\n[key]: https://original.test\n",
+        "see [foo bar][] now\n\n[foo bar]: https://original.test\n",
+        "see [foo bar] now\n\n[foo bar]: https://original.test\n",
+        "see [foo\nbar][key] now\n\n[key]: https://original.test\n",
+    ] {
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = LiteMarkApp::test_new(note, cx);
+            app.settings.view_mode = ViewMode::Wysiwyg;
+            app.active_tab_mut().unwrap().place(6, false);
+            app
+        });
+        let mut cx = cx.clone();
+
+        view.update(&mut cx, |app, cx| {
+            app.handle_insert_link(cx);
+            let editor = app.link_editor.as_ref().expect("existing link opened");
+            assert_eq!(editor.label, "foo bar");
+            assert_eq!(editor.url, "https://original.test");
+            assert_eq!(app.active_tab().unwrap().content, note);
+            app.commit_link_editor(cx);
+            assert_eq!(app.active_tab().unwrap().content, note);
+        });
+    }
+}
+
+#[std_test]
 fn link_editor_unlink_and_context_remove_unwrap_link() {
     let mut cx = TestAppContext::single();
     let (view, cx) = cx.add_window_view(|_window, cx| {

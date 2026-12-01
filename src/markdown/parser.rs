@@ -933,6 +933,8 @@ pub struct ParsedLine {
     /// Blockquote nesting depth (`0` = not inside a blockquote, `1` = `> `,
     /// `2` = `> > `, etc.). Fits in existing tail padding (`72 B` total).
     pub quote_depth: u8,
+    /// Number of those quote markers that follow a list marker, as in `- > text`.
+    pub(crate) inner_quote_depth: u8,
     /// True when `hidden_ranges` would have held only `[0..prefix_len]`, avoiding
     /// a separate heap allocation for every heading, list, quote, HR, and fence line.
     pub prefix_hidden: bool,
@@ -1031,6 +1033,11 @@ impl LineInline {
 }
 
 impl ParsedLine {
+    /// Number of blockquotes that contain the line's list marker or content.
+    pub(crate) fn outer_quote_depth(&self) -> u8 {
+        self.quote_depth - self.inner_quote_depth
+    }
+
     #[cfg(all(test, feature = "heap-count"))]
     pub fn offset_map_for_bench(&self) -> Option<&RowOffsetMap> {
         None
@@ -3948,6 +3955,7 @@ fn parse_lines(
                     content_end: line.len() as u32,
                     prefix_len: 0,
                     quote_depth: 0,
+                    inner_quote_depth: 0,
                     prefix_hidden: false,
                     kind: LineKind::Frontmatter { delimiter: true },
                     hidden_ranges: Box::default(),
@@ -3968,6 +3976,7 @@ fn parse_lines(
                     content_end: line.len() as u32,
                     prefix_len: 0,
                     quote_depth: 0,
+                    inner_quote_depth: 0,
                     prefix_hidden: false,
                     kind: LineKind::Frontmatter { delimiter },
                     hidden_ranges: Box::default(),
@@ -4174,6 +4183,7 @@ fn parse_lines(
                 content_end: line.len() as u32,
                 prefix_len: 0,
                 quote_depth: 0,
+                inner_quote_depth: 0,
                 prefix_hidden: false,
                 kind: LineKind::Empty,
                 hidden_ranges: Box::default(),
@@ -4200,6 +4210,7 @@ fn parse_lines(
                 content_end: line.len() as u32,
                 prefix_len: line.len() as u32,
                 quote_depth: 0,
+                inner_quote_depth: 0,
                 prefix_hidden: !line.is_empty(),
                 kind: LineKind::HorizontalRule,
                 hidden_ranges: Box::default(),
@@ -4234,6 +4245,7 @@ fn parse_lines(
                     content_end: line.len() as u32,
                     prefix_len: line.len() as u32,
                     quote_depth: 0,
+                    inner_quote_depth: 0,
                     prefix_hidden: !line.is_empty(),
                     kind: LineKind::TableDelimiter,
                     hidden_ranges: Box::default(),
@@ -4291,6 +4303,7 @@ fn parse_lines(
                         content_end: line.len() as u32,
                         prefix_len: 0,
                         quote_depth: 0,
+                        inner_quote_depth: 0,
                         prefix_hidden: false,
                         kind: LineKind::TableRow {
                             is_header,
@@ -4337,6 +4350,7 @@ fn parse_lines(
                         content_end: line.len() as u32,
                         prefix_len: 0,
                         quote_depth: 0,
+                        inner_quote_depth: 0,
                         prefix_hidden: false,
                         kind: LineKind::TableRow {
                             is_header,
@@ -4378,6 +4392,7 @@ fn parse_lines(
                         content_end: content.end as u32,
                         prefix_len: content.start as u32,
                         quote_depth: 0,
+                        inner_quote_depth: 0,
                         prefix_hidden: false,
                         kind: LineKind::Heading { level },
                         hidden_ranges: Box::default(),
@@ -4395,6 +4410,7 @@ fn parse_lines(
         let mut kind = LineKind::Paragraph;
         let mut prefix_len = 0usize;
         let mut quote_depth = 0u8;
+        let mut inner_quote_depth = 0u8;
         let mut content_end = line.len();
         let mut extra_hidden: Option<std::ops::Range<usize>> = None;
 
@@ -4418,6 +4434,7 @@ fn parse_lines(
             if item.task.is_none() {
                 if let Some((depth, q_len)) = strip_blockquote_markers(&line[prefix_len..], 3) {
                     quote_depth = depth;
+                    inner_quote_depth = depth;
                     prefix_len += q_len;
                     list_walk.set_paragraph(false);
                 }
@@ -4478,6 +4495,7 @@ fn parse_lines(
                     content_end: line.len() as u32,
                     prefix_len: line.len() as u32,
                     quote_depth,
+                    inner_quote_depth,
                     prefix_hidden: !line.is_empty(),
                     kind: LineKind::HorizontalRule,
                     hidden_ranges: Box::default(),
@@ -4546,6 +4564,7 @@ fn parse_lines(
                     content_end: content_end as u32,
                     prefix_len: prefix_len as u32,
                     quote_depth,
+                    inner_quote_depth,
                     prefix_hidden: false,
                     kind,
                     hidden_ranges: Box::default(),
@@ -4582,6 +4601,7 @@ fn parse_lines(
             content_end: content_end as u32,
             prefix_len: prefix_len as u32,
             quote_depth,
+            inner_quote_depth,
             prefix_hidden,
             kind,
             hidden_ranges,

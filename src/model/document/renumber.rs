@@ -64,17 +64,15 @@ fn line_marker(
     parsed: &ParsedDocument,
     line: &ParsedLine,
 ) -> Option<(usize, crate::markdown::ListMarker)> {
-    if line.quote_depth == 0 {
+    if line.outer_quote_depth() == 0 {
         return accepted_list_marker_in(parsed, src, line.source.start).map(|m| (0, m));
     }
     if !matches!(line.kind, LineKind::ListItem { .. }) {
         return None;
     }
     let text = &src[line.source.clone()];
-    if let Some((_, q_len)) = crate::markdown::strip_blockquote_markers(text, 64) {
-        return crate::markdown::scan_list_marker(&text[q_len..]).map(|m| (q_len, m));
-    }
-    accepted_list_marker_in(parsed, src, line.source.start).map(|m| (0, m))
+    let (_, q_len) = crate::markdown::strip_blockquote_markers(text, 64)?;
+    crate::markdown::scan_list_marker(&text[q_len..]).map(|m| (q_len, m))
 }
 
 /// What `line` of `parsed` (a parse of `src`, which starts at `base` in the
@@ -88,8 +86,8 @@ fn classify_run_line(
     punct: u8,
     depth: u8,
 ) -> Step {
-    // A list stays at one quote depth: entering or leaving a quote ends it.
-    if line.quote_depth != depth {
+    // The list stays at one outer quote depth. An item's own quote is its content.
+    if line.outer_quote_depth() != depth {
         return Step::Stop;
     }
     match line.kind {
@@ -316,7 +314,8 @@ impl DocumentTab {
             if !marker.ordered || self.fence_before_local(line_start).is_some() {
                 return None;
             }
-            let (level, punct, depth) = (marker.indent_bytes, marker.punct, line.quote_depth);
+            let (level, punct, depth) =
+                (marker.indent_bytes, marker.punct, line.outer_quote_depth());
             let prev = self.prev_line_start(line_start);
             let mut run = self.scan_run_local(prev, false, level, punct, depth);
             let at = run.len();
@@ -333,7 +332,7 @@ impl DocumentTab {
             return None;
         }
         let index = line.line_index as usize;
-        let (level, punct, depth) = (marker.indent_bytes, marker.punct, line.quote_depth);
+        let (level, punct, depth) = (marker.indent_bytes, marker.punct, line.outer_quote_depth());
         let mut run = self.scan_run(index.checked_sub(1), false, level, punct, depth);
         let at = run.len();
         run.extend(self.scan_run(Some(index), true, level, punct, depth));
