@@ -1,3 +1,4 @@
+pub mod drafts;
 pub mod fs_service;
 pub mod link_policy;
 pub mod pdf_service;

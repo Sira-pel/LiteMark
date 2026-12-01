@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod commands;
+mod drafts;
 mod drag_drop;
 mod editor_events;
 mod file_ops;
@@ -314,6 +315,8 @@ pub struct LiteMarkApp {
     tab_settings_dirty: bool,
     /// A delayed write of the tab settings is already scheduled.
     tab_settings_save_pending: bool,
+    /// Drafts of unsaved notes, kept for recovery after a crash.
+    drafts: drafts::DraftState,
     pub rename_target: Option<SidebarTarget>,
     pub rename_value: String,
     pub rename_field: Entity<LineField>,
@@ -841,6 +844,7 @@ impl LiteMarkApp {
             recent_menu_cache: None,
             tab_settings_dirty: false,
             tab_settings_save_pending: false,
+            drafts: drafts::DraftState::new(crate::services::drafts::default_drafts_dir()),
             rename_target: None,
             rename_value: String::new(),
             rename_field,
@@ -869,7 +873,14 @@ impl LiteMarkApp {
             title_drag_armed: Rc::new(Cell::new(false)),
         };
         let reopened = app.restore_saved_tabs(opened_initial);
-        if reopened > 0 {
+        let recovered = app.recover_drafts();
+        if recovered > 0 {
+            let notes = if recovered == 1 { "note" } else { "notes" };
+            app.show_toast(
+                format!("Recovered unsaved changes in {recovered} {notes}"),
+                cx,
+            );
+        } else if reopened > 0 {
             let notes = if reopened == 1 { "note" } else { "notes" };
             app.show_toast(format!("Reopened {reopened} {notes} from last time"), cx);
         }
@@ -1062,6 +1073,7 @@ impl LiteMarkApp {
             recent_menu_cache: None,
             tab_settings_dirty: false,
             tab_settings_save_pending: false,
+            drafts: drafts::DraftState::new(None),
             rename_target: None,
             rename_value: String::new(),
             rename_field: Self::dummy_line_field(cx, "rename-field"),

@@ -30,6 +30,7 @@ impl Render for LiteMarkApp {
         self.sync_frame_state(&theme, window, cx);
         self.sync_tab_settings();
         self.schedule_tab_settings_save(cx);
+        self.note_draft_changes(cx);
         self.start_requested_rescan(cx);
         self.ensure_active_tab_loaded(cx);
 
@@ -2253,6 +2254,7 @@ impl LiteMarkApp {
         self.install_close_hook(window, cx);
         if self.allow_window_close {
             if self.flush_settings_for_exit() {
+                self.remove_drafts_for_exit();
                 window.remove_window();
             } else {
                 // The settings write failed: stay open to show why.
