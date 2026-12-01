@@ -3,12 +3,13 @@
 //! Built from Markdown (via `pulldown-cmark` + LiteMark's `==highlight==`,
 //! `<u>` underline, and `![alt|WxH]` image-sizing rules), plain text, or code.
 
-use crate::markdown::exporter::{apply_highlights, written_size, MAX_EMBED_BYTES, MAX_EMBED_TOTAL};
+use crate::markdown::engine::parse_export_events;
+use crate::markdown::exporter::{written_size, MAX_EMBED_BYTES, MAX_EMBED_TOTAL};
 use crate::markdown::image::{resolve_image_target, size_suffix, ImageTarget};
 use crate::model::FileType;
 use crate::services::link_policy::openable_link;
 use krilla::image::Image as KrillaImage;
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -305,14 +306,7 @@ fn build_markdown_model(
     base_dir: Option<&Path>,
     scope: Option<&Path>,
 ) -> PdfDocumentModel {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_FOOTNOTES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-
-    let raw_events = Parser::new_ext(markdown, options).into_offset_iter();
-    let events = apply_highlights(markdown, raw_events, true);
+    let (markdown, events) = parse_export_events(markdown, true, true);
 
     let mut containers: Vec<Container> = vec![Container::Root(Vec::new())];
     let mut footnotes: Vec<FootnoteEntry> = Vec::new();

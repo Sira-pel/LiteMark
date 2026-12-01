@@ -1,3 +1,7 @@
+use super::engine::{
+    can_close_highlight, can_open_highlight, code_span_has_padding, detect_frontmatter,
+    is_double_tilde_strike, is_escaped_at,
+};
 use std::sync::Arc;
 
 mod blocks;
@@ -381,6 +385,9 @@ pub enum LineKind {
     },
     CodeLine,
     HorizontalRule,
+    Frontmatter {
+        delimiter: bool,
+    },
     TableDelimiter,
     TableRow {
         is_header: bool,
@@ -1398,6 +1405,58 @@ impl PartialEq for ParseMeta {
 impl Eq for ParseMeta {}
 
 impl ParsedDocument {
+    /// Checkpoint `(line_index, state)` at or before `first_line.saturating_sub(1)`
+    /// suitable for reparsing a local window covering `first_line..=last_line`.
+    pub(crate) fn local_window_checkpoint(&self, first_line: usize) -> (usize, ParseState) {
+        let target = first_line.saturating_sub(1);
+        let below = self.meta.checkpoints.partition_point(|(l, _)| *l <= target);
+        self.meta.checkpoints[..below]
+            .iter()
+            .rev()
+            .find(|(_, state)| state.table.is_none() && state.frontmatter_close.is_none())
+            .cloned()
+            .unwrap_or_else(|| (0, ParseState::default()))
+    }
+
+    /// Byte offset of the latest checkpoint at or before `line_idx` whose
+    /// parser state equals `ParseState::default()`, so slicing `content` from
+    /// that offset parses identically to the full document.
+    pub(crate) fn clean_slice_start(&self, line_idx: usize) -> usize {
+        let below = self
+            .meta
+            .checkpoints
+            .partition_point(|(l, _)| *l <= line_idx);
+        let default_state = ParseState::default();
+        self.meta.checkpoints[..below]
+            .iter()
+            .rev()
+            .find(|(_, state)| *state == default_state)
+            .and_then(|(l, _)| self.lines.get(*l).map(|line| line.source.start))
+            .unwrap_or(0)
+    }
+
+    /// Parse a local slice of markdown starting from a saved checkpoint `state`.
+    /// Returned `ParsedLine::source` offsets are relative to `window_text`.
+    pub(crate) fn parse_window_from_state(
+        window_text: &str,
+        base_line: usize,
+        mut state: ParseState,
+    ) -> Vec<ParsedLine> {
+        let mut raw = LineSource::all(window_text);
+        let mut lines = Vec::with_capacity(raw.len_hint());
+        let mut scratch = InlineScratch::default();
+        parse_lines(
+            &mut raw,
+            base_line,
+            &mut state,
+            &mut lines,
+            &mut scratch,
+            None,
+            |_, _, _| Step::Parse,
+        );
+        lines
+    }
+
     /// Every inline delimiter pair in the document, line by line. Only the
     /// tests want the flat view; the editor looks pairs up by line.
     #[cfg(test)]
@@ -1782,6 +1841,9 @@ pub(crate) fn prepare_for_pulldown(input: &str) -> std::borrow::Cow<'_, str> {
                 i += 1;
             }
             let end = i;
+            if delim_byte == b'~' && end - start < 2 {
+                continue;
+            }
 
             // Check opening delimiter preceded by alphanumeric and followed by code backtick (e.g. `a**`hi`**` or `a*`hi`*`)
             if start > 0 && end < len {
@@ -1840,7 +1902,7 @@ pub(super) struct InlineScratch {
     blocked_ranges: Vec<std::ops::Range<usize>>,
     bold_stack: Vec<usize>,
     italic_stack: Vec<usize>,
-    strike_stack: Vec<usize>,
+    strike_stack: Vec<Option<usize>>,
     underline_stack: Vec<usize>,
     link_stack: Vec<(usize, Arc<str>, usize)>,
     image_stack: Vec<usize>,
@@ -1925,12 +1987,13 @@ fn parse_inline_syntax_inner(
 }
 
 /// Text pulldown-cmark and the highlight pass would return as one unstyled run:
-/// no byte that can open inline syntax (`*`, `_`, `~`, `` ` ``, `[`, `<`, `\`)
-/// and no `==` highlight delimiter.
+/// no byte that can open inline syntax (`*`, `_`, `` ` ``, `[`, `<`, `\`),
+/// no `~~` strikethrough delimiter, and no `==` highlight delimiter.
 fn is_plain_inline(input: &str) -> bool {
     let mut prev_eq = false;
+    let mut prev_tilde = false;
     for &b in input.as_bytes() {
-        if matches!(b, b'*' | b'_' | b'~' | b'`' | b'[' | b'<' | b'\\') {
+        if matches!(b, b'*' | b'_' | b'`' | b'[' | b'<' | b'\\') {
             return false;
         }
         if b == b'=' {
@@ -1938,8 +2001,16 @@ fn is_plain_inline(input: &str) -> bool {
                 return false;
             }
             prev_eq = true;
+            prev_tilde = false;
+        } else if b == b'~' {
+            if prev_tilde {
+                return false;
+            }
+            prev_tilde = true;
+            prev_eq = false;
         } else {
             prev_eq = false;
+            prev_tilde = false;
         }
     }
     true
@@ -2001,7 +2072,7 @@ fn parse_inline_with_pulldown(
                                 bold: !bold_stack.is_empty(),
                                 italic: !italic_stack.is_empty(),
                                 underline: !underline_stack.is_empty(),
-                                strike: !strike_stack.is_empty(),
+                                strike: strike_stack.iter().any(Option::is_some),
                                 highlight: false,
                                 code: false,
                                 link_url: link_stack.last().map(|(_, u, _)| u.clone()),
@@ -2060,32 +2131,66 @@ fn parse_inline_with_pulldown(
                 }
             }
             pulldown_cmark::Event::Start(pulldown_cmark::Tag::Strikethrough) => {
-                strike_stack.push(abs_start);
+                if is_double_tilde_strike(input, &range) {
+                    strike_stack.push(Some(abs_start));
+                } else {
+                    strike_stack.push(None);
+                    let tilde_end = (abs_start + 1).min(abs_end);
+                    if let Some(last_link) = link_stack.last_mut() {
+                        last_link.2 = last_link.2.max(tilde_end);
+                    }
+                    if tilde_end > abs_start {
+                        styled_segments.push(RawStyledSegment {
+                            source: abs_start..tilde_end,
+                            bold: !bold_stack.is_empty(),
+                            italic: !italic_stack.is_empty(),
+                            underline: !underline_stack.is_empty(),
+                            strike: strike_stack.iter().any(Option::is_some),
+                            highlight: false,
+                            code: false,
+                            link_url: link_stack.last().map(|(_, u, _)| u.clone()),
+                        });
+                    }
+                }
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Strikethrough) => {
                 if let Some(last_link) = link_stack.last_mut() {
                     last_link.2 = last_link.2.max(abs_end);
                 }
-                if let Some(open_start) = strike_stack.pop() {
-                    let slice_len = abs_end.saturating_sub(open_start);
-                    let delim_len = if input[range.start..range.end].starts_with("~~") {
-                        2.min(slice_len / 2)
-                    } else {
-                        1.min(slice_len / 2)
-                    };
-                    if delim_len > 0 {
-                        let open_d = open_start..(open_start + delim_len);
-                        let close_d = (abs_end - delim_len)..abs_end;
-                        let inner = open_d.end..close_d.start;
-                        raw_hidden.push(open_d.clone());
-                        raw_hidden.push(close_d.clone());
-                        inline_pairs.push(InlinePair::new(
-                            InlineTagKind::Strike,
-                            open_d,
-                            inner,
-                            close_d,
-                        ));
+                match strike_stack.pop() {
+                    Some(Some(open_start)) => {
+                        let slice_len = abs_end.saturating_sub(open_start);
+                        let delim_len = 2.min(slice_len / 2);
+                        if delim_len > 0 {
+                            let open_d = open_start..(open_start + delim_len);
+                            let close_d = (abs_end - delim_len)..abs_end;
+                            let inner = open_d.end..close_d.start;
+                            raw_hidden.push(open_d.clone());
+                            raw_hidden.push(close_d.clone());
+                            inline_pairs.push(InlinePair::new(
+                                InlineTagKind::Strike,
+                                open_d,
+                                inner,
+                                close_d,
+                            ));
+                        }
                     }
+                    Some(None) => {
+                        let tilde_start = abs_end.saturating_sub(1).max(abs_start);
+                        if abs_end > tilde_start {
+                            styled_segments.push(RawStyledSegment {
+                                source: tilde_start..abs_end,
+                                bold: !bold_stack.is_empty(),
+                                italic: !italic_stack.is_empty(),
+                                underline: !underline_stack.is_empty(),
+                                strike: strike_stack.iter().any(Option::is_some),
+                                highlight: false,
+                                code: false,
+                                link_url: link_stack.last().map(|(_, u, _)| u.clone()),
+                            });
+                        }
+                    }
+                    None => {}
                 }
             }
             pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) => {
@@ -2131,8 +2236,13 @@ fn parse_inline_with_pulldown(
                 }
                 let raw_slice = &input[range.start..range.end];
                 let ticks = raw_slice.bytes().take_while(|&b| b == b'`').count();
-                let open_d = abs_start..(abs_start + ticks).min(abs_end);
-                let close_d = abs_end.saturating_sub(ticks).max(open_d.end)..abs_end;
+                let raw_inner_start = (range.start + ticks).min(range.end);
+                let raw_inner_end = range.end.saturating_sub(ticks).max(raw_inner_start);
+                let pad = usize::from(code_span_has_padding(
+                    &input[raw_inner_start..raw_inner_end],
+                ));
+                let open_d = abs_start..(abs_start + ticks + pad).min(abs_end);
+                let close_d = abs_end.saturating_sub(ticks + pad).max(open_d.end)..abs_end;
                 let inner = open_d.end..close_d.start;
                 raw_hidden.push(open_d.clone());
                 raw_hidden.push(close_d.clone());
@@ -2148,7 +2258,7 @@ fn parse_inline_with_pulldown(
                         bold: !bold_stack.is_empty(),
                         italic: !italic_stack.is_empty(),
                         underline: !underline_stack.is_empty(),
-                        strike: !strike_stack.is_empty(),
+                        strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: true,
                         link_url: link_stack.last().map(|(_, u, _)| u.clone()),
@@ -2165,7 +2275,7 @@ fn parse_inline_with_pulldown(
                         bold: !bold_stack.is_empty(),
                         italic: !italic_stack.is_empty(),
                         underline: !underline_stack.is_empty(),
-                        strike: !strike_stack.is_empty(),
+                        strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: false,
                         link_url: link_stack.last().map(|(_, u, _)| u.clone()),
@@ -2325,14 +2435,7 @@ fn finalize_pair_groups(pairs: &mut [InlinePair]) {
 /// True when the delimiter byte at `pos` is backslash-escaped and therefore
 /// not part of any delimiter run.
 fn is_escaped_delim(input: &str, pos: usize) -> bool {
-    let bytes = input.as_bytes();
-    let mut backslashes = 0usize;
-    let mut p = pos;
-    while p > 0 && bytes[p - 1] == b'\\' {
-        backslashes += 1;
-        p -= 1;
-    }
-    backslashes % 2 == 1
+    is_escaped_at(input.as_bytes(), pos)
 }
 
 /// Fast zero-alloc check whether `run` is already covered by `extra_blocked`,
@@ -2364,7 +2467,7 @@ fn delim_covered_fast(
 fn find_synth_delim(bytes: &[u8]) -> Option<usize> {
     match (
         memchr::memchr3(b'*', b'~', b'`', bytes),
-        memchr::memchr(b'=', bytes),
+        memchr::memchr2(b'=', b'_', bytes),
     ) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -2399,12 +2502,17 @@ fn synthesize_flanking_pairs(
     let mut scan = first_delim;
     while scan < bytes.len() {
         let b = bytes[scan];
-        if (b == b'*' || b == b'~' || b == b'`' || b == b'=') && !is_escaped_delim(input, scan) {
+        if (b == b'*' || b == b'~' || b == b'`' || b == b'=' || b == b'_')
+            && !is_escaped_delim(input, scan)
+        {
             let start = scan;
             while scan < bytes.len() && bytes[scan] == b && !is_escaped_delim(input, scan) {
                 scan += 1;
             }
             if b == b'=' && scan - start != 2 {
+                continue;
+            }
+            if b == b'_' && scan - start > 2 {
                 continue;
             }
             let abs_run = (base + start)..(base + scan);
@@ -2430,12 +2538,17 @@ fn synthesize_flanking_pairs(
     let mut i = first_delim;
     while i < bytes.len() {
         let b = bytes[i];
-        if (b == b'*' || b == b'~' || b == b'`' || b == b'=') && !is_escaped_delim(input, i) {
+        if (b == b'*' || b == b'~' || b == b'`' || b == b'=' || b == b'_')
+            && !is_escaped_delim(input, i)
+        {
             let start = i;
             while i < bytes.len() && bytes[i] == b && !is_escaped_delim(input, i) {
                 i += 1;
             }
             if b == b'=' && i - start != 2 {
+                continue;
+            }
+            if b == b'_' && i - start > 2 {
                 continue;
             }
             runs.push((start, i, b));
@@ -2500,20 +2613,26 @@ fn synthesize_flanking_pairs(
         (b'~', 2) => Some(2),
         (b'`', _) => Some(3),
         (b'=', 2) => Some(4),
+        (b'_', 1) => Some(5),
+        (b'_', 2) => Some(6),
         _ => None,
     };
-    let mut closers: [Vec<usize>; 5] = Default::default();
+    let mut closers: [Vec<usize>; 7] = Default::default();
     for (k, &(s, e, ch)) in runs.iter().enumerate() {
-        if input[..s]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_whitespace)
-        {
-            continue;
-        }
-        // `==` is not a word-internal marker: `x==1 and y==2` stays plain.
-        if ch == b'=' && input[e..].chars().next().is_some_and(char::is_alphanumeric) {
-            continue;
+        let prev_ch = input[..s].chars().next_back();
+        let next_ch = input[e..].chars().next();
+        if ch == b'=' {
+            if !can_close_highlight(prev_ch, next_ch) {
+                continue;
+            }
+        } else {
+            if prev_ch.is_some_and(char::is_whitespace) {
+                continue;
+            }
+            // Underscore emphasis is never intraword (`foo_bar_baz` stays plain).
+            if ch == b'_' && next_ch.is_some_and(char::is_alphanumeric) {
+                continue;
+            }
         }
         if let Some(slot) = closer_slot(ch, e - s) {
             closers[slot].push(k);
@@ -2526,21 +2645,21 @@ fn synthesize_flanking_pairs(
         }
         let (o_start, o_end, ch) = runs[open_idx];
         let o_len = o_end - o_start;
-        // An opener must be followed by something (not whitespace).
-        if input[o_end..]
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace)
-        {
-            continue;
-        }
-        if ch == b'='
-            && input[..o_start]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric)
-        {
-            continue;
+        let prev_ch = input[..o_start].chars().next_back();
+        let next_ch = input[o_end..].chars().next();
+        if ch == b'=' {
+            if !can_open_highlight(prev_ch, next_ch) {
+                continue;
+            }
+        } else {
+            // An opener must be followed by something (not whitespace).
+            if next_ch.is_none_or(char::is_whitespace) {
+                continue;
+            }
+            // Underscore emphasis is never intraword (`foo_bar_baz` stays plain).
+            if ch == b'_' && prev_ch.is_some_and(char::is_alphanumeric) {
+                continue;
+            }
         }
         // Equal-length emphasis runs (`~~` only for strike, at most two);
         // code fences pair with a longer later run (the content's own
@@ -3063,6 +3182,9 @@ impl Shift {
             table.delimiter = self.line(table.delimiter);
             self.range(&mut table.source);
         }
+        if let Some(close) = &mut state.frontmatter_close {
+            *close = self.line(*close);
+        }
     }
 
     /// Move every line of `lines` (all after the edit). A long tail is split
@@ -3132,14 +3254,33 @@ impl ParsedDocument {
             .lines
             .partition_point(|l| l.source.start <= old.start)
             .saturating_sub(1);
-        let target = first.saturating_sub(1);
-        let below = checkpoints.partition_point(|(l, _)| *l <= target);
-        let (restart, restart_state) = checkpoints[..below]
-            .iter()
-            .rev()
-            .find(|(_, state)| state.table.is_none())
-            .cloned()
-            .unwrap_or_else(|| (0, ParseState::default()));
+        let old_fm_close = self
+            .lines
+            .first()
+            .is_some_and(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+            .then(|| {
+                self.lines
+                    .iter()
+                    .take_while(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+                    .count()
+                    .saturating_sub(1)
+            });
+        let new_fm_close = detect_frontmatter(text).map(|fm| fm.close_line);
+        let force_restart_zero = old_fm_close != new_fm_close
+            || old_fm_close.is_some_and(|c| first <= c + 1)
+            || new_fm_close.is_some_and(|c| first <= c + 1);
+        let (restart, restart_state) = if force_restart_zero {
+            (0, ParseState::default())
+        } else {
+            let target = first.saturating_sub(1);
+            let below = checkpoints.partition_point(|(l, _)| *l <= target);
+            checkpoints[..below]
+                .iter()
+                .rev()
+                .find(|(_, state)| state.table.is_none() && state.frontmatter_close.is_none())
+                .cloned()
+                .unwrap_or_else(|| (0, ParseState::default()))
+        };
         let restart_byte = self.lines[restart].source.start;
         let mut raw = LineSource::from(text, restart_byte);
 
@@ -3325,6 +3466,8 @@ pub struct ParseState {
     open_fence: Option<OpenFence>,
     table: Option<DetectedTable>,
     list_walk: ListWalk,
+    /// Closing line index of an active YAML frontmatter block starting at line 0.
+    frontmatter_close: Option<usize>,
     /// The previous line ends a block (or there is none): indented code may
     /// start here.
     prev_ends_block: bool,
@@ -3339,6 +3482,7 @@ impl Default for ParseState {
             open_fence: None,
             table: None,
             list_walk: ListWalk::default(),
+            frontmatter_close: None,
             prev_ends_block: true,
             last_content_is_code: false,
         }
@@ -3479,6 +3623,7 @@ fn parse_lines(
             open_fence,
             table,
             list_walk,
+            frontmatter_close,
             prev_ends_block,
             last_content_is_code,
         } = &mut *state;
@@ -3495,6 +3640,7 @@ fn parse_lines(
                     LineKind::Empty
                         | LineKind::Heading { .. }
                         | LineKind::HorizontalRule
+                        | LineKind::Frontmatter { .. }
                         | LineKind::CodeLine
                         | LineKind::CodeFence { opening: false, .. }
                 );
@@ -3511,6 +3657,47 @@ fn parse_lines(
         let trimmed = line.trim();
         let (indent_bytes, indent_cols) = split_indent(line);
         let after_indent = &line[indent_bytes..];
+
+        // YAML frontmatter at line 0 (`---\n...\n---`).
+        if i == 0 && frontmatter_close.is_none() {
+            if let Some(fm) = detect_frontmatter(raw_lines.text) {
+                *frontmatter_close = Some(fm.close_line);
+                list_walk.note_block(line);
+                push_line!(ParsedLine {
+                    line_index: 0,
+                    source: line_source,
+                    content_end: line.len() as u32,
+                    prefix_len: 0,
+                    quote_depth: 0,
+                    prefix_hidden: false,
+                    kind: LineKind::Frontmatter { delimiter: true },
+                    hidden_ranges: Box::default(),
+                    inline: None,
+                });
+                continue;
+            }
+        } else if let Some(close) = *frontmatter_close {
+            if i <= close {
+                let delimiter = i == close;
+                if delimiter {
+                    *frontmatter_close = None;
+                }
+                list_walk.note_block(line);
+                push_line!(ParsedLine {
+                    line_index: i as u32,
+                    source: line_source,
+                    content_end: line.len() as u32,
+                    prefix_len: 0,
+                    quote_depth: 0,
+                    prefix_hidden: false,
+                    kind: LineKind::Frontmatter { delimiter },
+                    hidden_ranges: Box::default(),
+                    inline: None,
+                });
+                continue;
+            }
+            *frontmatter_close = None;
+        }
 
         // Fences. Top-level backtick and tilde fences follow CommonMark. A
         // fence in a list item or quote keeps red's trimmed-marker rule.

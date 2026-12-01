@@ -13,6 +13,36 @@ fn clear(src: &str, sel: Range<usize>) -> (String, DocumentTab) {
 const S: &str = "Hello **bold** and *it* and <u>under</u> ~~st~~ `c` end";
 
 #[test]
+fn local_checkpoint_toggle_and_clear_work_deep_in_large_document() {
+    let mut src = String::new();
+    for i in 0..80 {
+        src.push_str(&format!("Paragraph line {i} with plain text.\n\n"));
+    }
+    let marker = src.len();
+    src.push_str("- parent\n  - **nested** *item* ==marked==\n\n| **H1** | H2 |\n| --- | --- |\n| *cell* | ok |\n");
+    let mut d = DocumentTab::new("deep".into(), "deep.md".into(), src.clone(), None, None);
+    d.set_view_mode(M);
+
+    let nested_at = d.content[marker..].find("nested").unwrap() + marker;
+    d.caret.range = nested_at..nested_at + "nested".len();
+    d.apply_format_in_mode("bold", M);
+    assert!(d.content[marker..].starts_with("- parent\n  - nested *item* ==marked=="));
+
+    // Re-apply bold and then Clear Formatting over the nested list item.
+    d.apply_format_in_mode("bold", M);
+    let line_end_at = d.content[marker..].find("\n\n|").unwrap() + marker;
+    d.caret.range = (marker + "- parent\n  - ".len())..line_end_at;
+    d.apply_format_in_mode("clear", M);
+    assert!(
+        d.content[marker..].starts_with("- parent\n  - nested item marked\n\n| **H1**"),
+        "unexpected content tail: {:?}",
+        &d.content[marker..]
+    );
+    assert!(d.undo());
+    assert!(d.content[marker..].starts_with("- parent\n  - **nested** *item* ==marked=="));
+}
+
+#[test]
 fn select_all_removes_every_format() {
     assert_eq!(
         clear(S, 0..S.len()).0,
@@ -663,4 +693,44 @@ fn typing_inside_nested_highlight_and_bold_escapes_both_markers() {
     // The first insert became `\=`, so "b" now starts at offset 7.
     doc.insert_text_in_mode(7..7, "*", M);
     assert_eq!(doc.content, r"==**a\=\*b**==");
+}
+
+#[test]
+fn clear_formatting_preserves_frontmatter_and_clears_hr_sandwiches_deep_in_doc() {
+    // Multi-line YAML frontmatter: clearing inside frontmatter or across Select All
+    // must never strip markers from frontmatter lines.
+    let fm = "---\ntitle: **keep**\nauthor: *stay*\ndate: 2026\n---\n\nBody **clear** and *italic* ==mark==.";
+    let keep_at = fm.find("keep").unwrap();
+    assert_eq!(clear(fm, keep_at..keep_at + 4).0, fm);
+    assert_eq!(
+        clear(fm, 0..fm.len()).0,
+        "---\ntitle: **keep**\nauthor: *stay*\ndate: 2026\n---\n\nBody clear and italic mark."
+    );
+
+    // Deep in a document, a `---` horizontal rule checkpoint followed by `key: **bold**`
+    // and another `---` must not be mistaken for frontmatter during Clear Formatting.
+    let mut doc_src = String::new();
+    for i in 0..70 {
+        doc_src.push_str(&format!("Paragraph {i}.\n\n"));
+    }
+    let hr_at = doc_src.len();
+    doc_src.push_str("---\n\ntitle: **bold**\n\n---\n");
+    // Also test direct `---\ntitle: **bold**\n---` (where checkpoint lands on the first `---`
+    // and only a blank-line pad prevents `detect_frontmatter` at byte 0).
+    let mut compact_src = String::new();
+    for i in 0..70 {
+        compact_src.push_str(&format!("Paragraph {i}.\n\n"));
+    }
+    let compact_at = compact_src.len();
+    compact_src.push_str("---\ntitle: **bold**\n---\n");
+    let bold_at = compact_src[compact_at..].find("bold").unwrap() + compact_at;
+    let (cleared_compact, _) = clear(&compact_src, bold_at..bold_at + 4);
+    assert_eq!(
+        &cleared_compact[compact_at..],
+        "---\ntitle: bold\n---\n",
+        "HR sandwich deep in doc must still clear bold"
+    );
+    let bold_hr = doc_src[hr_at..].find("bold").unwrap() + hr_at;
+    let (cleared_hr, _) = clear(&doc_src, bold_hr..bold_hr + 4);
+    assert_eq!(&cleared_hr[hr_at..], "---\n\ntitle: bold\n\n---\n");
 }

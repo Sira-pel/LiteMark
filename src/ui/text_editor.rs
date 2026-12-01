@@ -677,6 +677,8 @@ fn wysiwyg_kind_tag(kind: &LineKind) -> u16 {
         LineKind::ListItem {
             task: Some(true), ..
         } => 5,
+        LineKind::Frontmatter { delimiter: true } => 6,
+        LineKind::Frontmatter { delimiter: false } => 7,
         _ => 1,
     }
 }
@@ -2418,11 +2420,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 let wrapped = if disp.is_empty() {
                     1
                 } else {
-                    let widths = if matches!(line.kind, LineKind::CodeLine) {
-                        &*mono_widths
-                    } else {
-                        &*widths
-                    };
+                    let widths =
+                        if matches!(line.kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
+                            &*mono_widths
+                        } else {
+                            &*widths
+                        };
                     visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
                 };
                 f32::from(top_gap + line_h * wrapped as f32)
@@ -2949,11 +2952,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 let wrapped = if disp.is_empty() {
                     1
                 } else {
-                    let widths = if matches!(line.kind, LineKind::CodeLine) {
-                        &*mono_widths
-                    } else {
-                        &*widths
-                    };
+                    let widths =
+                        if matches!(line.kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
+                            &*mono_widths
+                        } else {
+                            &*widths
+                        };
                     visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
                 };
                 f32::from(top_gap + line_h * wrapped as f32)
@@ -4563,7 +4567,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 parsed_line.display_text(content),
                                 row_wrap_cols,
                                 0,
-                                if matches!(parsed_line.kind, LineKind::CodeLine) {
+                                if matches!(
+                                    parsed_line.kind,
+                                    LineKind::CodeLine | LineKind::Frontmatter { .. }
+                                ) {
                                     &layout_cache.mono_widths
                                 } else {
                                     &layout_cache.widths
@@ -4737,6 +4744,36 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     ),
                                     self.border_color,
                                 ));
+                            }
+                            LineKind::Frontmatter { delimiter } => {
+                                bg_quads.push(fill(
+                                    Bounds::new(
+                                        point(base_x, cur_y),
+                                        size(content_width, row_line_height),
+                                    ),
+                                    self.surface_bg,
+                                ));
+                                bg_quads.push(fill(
+                                    Bounds::new(
+                                        point(base_x, cur_y),
+                                        size(px(3.0), row_line_height),
+                                    ),
+                                    self.border_color,
+                                ));
+                                if *delimiter && sub_idx == 0 {
+                                    let edge_y = if parsed_line.line_index == 0 {
+                                        cur_y
+                                    } else {
+                                        cur_y + row_line_height - px(1.0)
+                                    };
+                                    bg_quads.push(fill(
+                                        Bounds::new(
+                                            point(base_x, edge_y),
+                                            size(content_width, px(1.0)),
+                                        ),
+                                        self.border_color,
+                                    ));
+                                }
                             }
                             _ => {}
                         }
@@ -5537,6 +5574,10 @@ fn wysiwyg_line_metrics(
             px(2.0),
             px(0.0),
         ),
+        LineKind::Frontmatter { .. } => {
+            let fs = base_font_size * 0.88;
+            (fs, base_font_size * 1.45, px(0.0), px(14.0))
+        }
         LineKind::TableDelimiter => (px(0.0), px(0.0), px(0.0), px(0.0)),
         LineKind::TableRow { is_header, .. } => {
             let fs = base_font_size * 0.95;
@@ -5607,6 +5648,14 @@ fn wysiwyg_slice_runs(
         LineKind::CodeLine | LineKind::CodeFence { .. } => {
             (FontWeight::NORMAL, colors.code_color, true)
         }
+        LineKind::Frontmatter { delimiter } => {
+            let color = if *delimiter {
+                colors.border_color
+            } else {
+                colors.muted_color
+            };
+            (FontWeight::NORMAL, color, true)
+        }
         LineKind::Blockquote => (FontWeight::NORMAL, colors.muted_color, false),
         LineKind::TableRow { .. } => (FontWeight::NORMAL, colors.text_color, true),
         LineKind::ListItem {
@@ -5614,17 +5663,24 @@ fn wysiwyg_slice_runs(
         } => (FontWeight::NORMAL, colors.muted_color, false),
         _ => (FontWeight::NORMAL, colors.text_color, false),
     };
-
-    if slice_len == 0 {
+    let default_italic = matches!(parsed_line.kind, LineKind::Blockquote);
+    let make_default_font = || {
         let mut f = if use_mono {
             mono_font.clone()
         } else {
             base_font.clone()
         };
         f.weight = default_weight;
+        if default_italic {
+            f.style = FontStyle::Italic;
+        }
+        f
+    };
+
+    if slice_len == 0 {
         return vec![TextRun {
             len: shaped_slice_len.max(1),
-            font: f,
+            font: make_default_font(),
             color: default_color,
             background_color: None,
             underline: None,
@@ -5646,15 +5702,9 @@ fn wysiwyg_slice_runs(
         let seg_start = seg_disp_start.max(display_slice.start);
         let seg_end = seg_disp_end.min(display_slice.end);
         if seg_start > covered {
-            let mut f = if use_mono {
-                mono_font.clone()
-            } else {
-                base_font.clone()
-            };
-            f.weight = default_weight;
             runs.push(TextRun {
                 len: seg_start - covered,
-                font: f,
+                font: make_default_font(),
                 color: default_color,
                 background_color: None,
                 underline: None,
@@ -5678,15 +5728,9 @@ fn wysiwyg_slice_runs(
     }
 
     if covered < display_slice.end {
-        let mut f = if use_mono {
-            mono_font.clone()
-        } else {
-            base_font.clone()
-        };
-        f.weight = default_weight;
         runs.push(TextRun {
             len: display_slice.end - covered,
-            font: f,
+            font: make_default_font(),
             color: default_color,
             background_color: None,
             underline: None,
@@ -7038,6 +7082,66 @@ mod tests {
         );
         let total: Pixels = widths.iter().copied().fold(px(0.0), |a, b| a + b);
         assert!(total <= target_w + px(0.01));
+    }
+
+    #[test]
+    fn plain_blockquote_renders_italic_and_frontmatter_uses_mono() {
+        use gpui::{font, hsla, FontStyle};
+        let colors = super::EditorColors {
+            text_color: hsla(0.0, 0.0, 0.8, 1.0),
+            strong_color: hsla(0.0, 0.0, 1.0, 1.0),
+            muted_color: hsla(0.0, 0.0, 0.5, 1.0),
+            h1_color: hsla(0.1, 0.8, 0.5, 1.0),
+            h2_color: hsla(0.2, 0.8, 0.5, 1.0),
+            code_color: hsla(0.3, 0.8, 0.5, 1.0),
+            code_bg: hsla(0.4, 0.8, 0.5, 1.0),
+            highlight_bg: hsla(0.15, 0.9, 0.6, 0.5),
+            link_color: hsla(0.5, 0.8, 0.5, 1.0),
+            border_color: hsla(0.6, 0.8, 0.5, 1.0),
+        };
+        let base_font = font("Ubuntu");
+        let mono_font = font("Ubuntu Mono");
+
+        // Plain blockquote line (no inline styled segments) must still be italic.
+        let src = "> Plain quote line\n> Quote with **bold**";
+        let doc = parse_document(src);
+        for line in &doc.lines {
+            let map = line.to_offset_map();
+            let runs = super::wysiwyg_slice_runs(
+                line,
+                src,
+                0..line.display_len(),
+                line.display_len(),
+                &map,
+                None,
+                &base_font,
+                &mono_font,
+                &colors,
+            );
+            assert!(!runs.is_empty());
+            for run in &runs {
+                assert_eq!(run.font.style, FontStyle::Italic);
+            }
+        }
+
+        // Frontmatter lines render in monospace font.
+        let fm = "---\ntitle: Note\n---\nBody";
+        let doc = parse_document(fm);
+        let key_line = &doc.lines[1];
+        let map = key_line.to_offset_map();
+        let runs = super::wysiwyg_slice_runs(
+            key_line,
+            fm,
+            0..key_line.display_len(),
+            key_line.display_len(),
+            &map,
+            None,
+            &base_font,
+            &mono_font,
+            &colors,
+        );
+        assert_eq!(runs[0].font.family, mono_font.family);
+        assert_eq!(runs[0].color, colors.muted_color);
     }
 
     #[test]

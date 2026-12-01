@@ -90,9 +90,12 @@ fn plain_inline_shortcut_matches_pulldown() {
         "only {checked} inputs exercised the shortcut"
     );
 
-    for text in ["*a*", "a_b", "x\\y", "<b>", "[l](u)", "~s~", "`c`", "==h=="] {
+    for text in [
+        "*a*", "a_b", "x\\y", "<b>", "[l](u)", "~~s~~", "`c`", "==h==",
+    ] {
         assert!(!is_plain_inline(text), "{text:?} must use pulldown");
     }
+    assert!(is_plain_inline("~10 to ~20"), "single tilde stays plain");
 }
 
 #[test]
@@ -504,6 +507,8 @@ fn leaf_kind_token(kind: &LineKind) -> String {
         LineKind::CodeFence { opening: false, .. } => "fence-close".to_string(),
         LineKind::CodeLine => "code".to_string(),
         LineKind::HorizontalRule => "hr".to_string(),
+        LineKind::Frontmatter { delimiter: true } => "fm-delim".to_string(),
+        LineKind::Frontmatter { delimiter: false } => "fm".to_string(),
         LineKind::TableDelimiter => "tdelim".to_string(),
         LineKind::TableRow { .. } => "row".to_string(),
     }
@@ -1049,7 +1054,7 @@ fn leaf_block_cases() -> Vec<(&'static str, &'static str, Vec<LeafExpect>)> {
             "ex145-backtick-info-not-fence",
             "``` aa ```\nfoo",
             vec![
-                leaf_marks("p", " aa ", "``` aa ```", "C: aa "),
+                leaf_marks("p", "aa", "``` aa ```", "C:aa"),
                 leaf("p", "foo", "foo"),
             ],
         ),
@@ -1355,6 +1360,7 @@ fn kind_report(md: &str, line: &ParsedLine) -> String {
         }
         LineKind::CodeLine => "CodeLine".to_string(),
         LineKind::HorizontalRule => "HorizontalRule".to_string(),
+        LineKind::Frontmatter { delimiter } => format!("Frontmatter delimiter={delimiter}"),
         LineKind::TableDelimiter => "TableDelimiter".to_string(),
         LineKind::TableRow {
             is_header,
@@ -2100,6 +2106,7 @@ fn shape_of(markdown: &str) -> String {
             LineKind::CodeFence { .. } => "CodeFence".to_string(),
             LineKind::CodeLine => "CodeLine".to_string(),
             LineKind::HorizontalRule => "HorizontalRule".to_string(),
+            LineKind::Frontmatter { delimiter } => format!("Frontmatter delimiter={delimiter}"),
             LineKind::TableDelimiter => "TableDelimiter".to_string(),
             LineKind::TableRow {
                 is_header,
