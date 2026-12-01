@@ -35,12 +35,16 @@ fn link_suffix_after_label_change<'a>(
     link: &InlinePair,
 ) -> Cow<'a, str> {
     let suffix = link_source(content, parsed, link.close_delim.clone());
-    if matches!(suffix.as_ref(), "][]" | "]") {
+    if uses_label_as_reference_key(&suffix) {
         let key = link_source(content, parsed, link.open_delim.end..link.close_delim.start);
         Cow::Owned(format!("][{key}]"))
     } else {
         suffix
     }
+}
+
+fn uses_label_as_reference_key(suffix: &str) -> bool {
+    matches!(suffix, "][]" | "]")
 }
 
 /// Flags of all non-link pairs on `line` that strictly enclose `span`.
@@ -780,6 +784,35 @@ impl DocumentTab {
                         // Deleting the entire visible label removes the whole link.
                         range = link.open_delim.start..link.close_delim.end;
                         link_range_expanded = true;
+                    } else if text.is_empty()
+                        && uses_label_as_reference_key(&self.content[link.close_delim.clone()])
+                    {
+                        let edit_range = link.open_delim.start..link.close_delim.end;
+                        let outer_flags = enclosing_non_link_flags(first_line, &edit_range);
+                        let left = rewrite_styled_subrange_minus(
+                            &self.content,
+                            &parsed,
+                            first_line,
+                            link.inner.start..range.start,
+                            false,
+                            outer_flags,
+                        );
+                        let right = rewrite_styled_subrange_minus(
+                            &self.content,
+                            &parsed,
+                            first_line,
+                            range.end..link.inner.end,
+                            !left.is_empty(),
+                            outer_flags,
+                        );
+                        let (label, caret_rel) = join_surviving_fragments(&left, &right, "");
+                        let suffix = link_suffix_after_label_change(&self.content, &parsed, &link);
+                        break 'plan Some(Plan::BalancedFragments {
+                            caret: link.open_delim.end + caret_rel,
+                            edit_range,
+                            replacement: format!("[{label}{suffix}"),
+                            renumber_range: range,
+                        });
                     } else if is_bracket_link(&self.content, &link) {
                         strictly_inside_bracket_link = true;
                     }
@@ -1325,7 +1358,7 @@ impl DocumentTab {
                 .and_then(|link| {
                     let suffix = &self.content[link.label_range.end..full_range.end];
                     if suffix == "]" || suffix.starts_with("][") {
-                        Some(if matches!(suffix, "][]" | "]") {
+                        Some(if uses_label_as_reference_key(suffix) {
                             format!("][{}]", link.label)
                         } else {
                             suffix.to_string()
@@ -1742,16 +1775,20 @@ mod tests {
             tab.caret.range = 1..4;
             assert_eq!(tab.selected_markdown_for_clipboard(), "[foo][foo bar]");
 
-            let end = original.find(" tail").unwrap();
-            tab.delete_wysiwyg_selection(4..end);
-            assert_eq!(
-                tab.content,
-                "[foo][foo bar] tail\n\n[foo bar]: https://original.test"
-            );
-            assert_eq!(
-                tab.editable_link_at(2).unwrap().url,
-                "https://original.test"
-            );
+            for end in [original.find(']').unwrap(), original.find(" tail").unwrap()] {
+                let mut tab = wysiwyg_tab(&original);
+                tab.delete_wysiwyg_selection(4..end);
+                assert_eq!(
+                    tab.content,
+                    "[foo][foo bar] tail\n\n[foo bar]: https://original.test"
+                );
+                assert_eq!(
+                    tab.editable_link_at(2).unwrap().url,
+                    "https://original.test"
+                );
+                assert!(tab.undo());
+                assert_eq!(tab.content, original);
+            }
         }
     }
 
