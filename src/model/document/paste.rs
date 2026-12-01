@@ -155,16 +155,13 @@ impl DocumentTab {
             }
             return;
         }
-        if !range.is_empty() {
-            if !text.contains(['\r', '\n']) && !text.contains(MARKER_CHARS) {
-                if self.replace_wysiwyg_selection(range.clone(), &text) {
-                    return;
-                }
-            }
-        }
-        if (text.contains(['\r', '\n']) || (!range.is_empty() && text.contains(MARKER_CHARS)))
-            && self.replace_wysiwyg_selection_verbatim(range.clone(), &text)
-        {
+        let replaced =
+            if text.contains(['\r', '\n']) || (!range.is_empty() && text.contains(MARKER_CHARS)) {
+                self.replace_wysiwyg_selection_verbatim(range.clone(), &text)
+            } else {
+                !range.is_empty() && self.replace_wysiwyg_selection(range.clone(), &text)
+            };
+        if replaced {
             return;
         }
         let text = self.escape_paste_in_link_label(&range, &text);
