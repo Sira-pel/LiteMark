@@ -1210,14 +1210,14 @@ pub fn find_matches_lowered(content: &str, needle: &str) -> Vec<Range<usize>> {
 
 /// First match of a term at or after a byte position, one at a time, so a
 /// caller can stop scanning as soon as it has what it needs.
-struct Matcher {
+pub(super) struct Matcher {
     term: String,
     needle: String,
     match_case: bool,
 }
 
 impl Matcher {
-    fn new(term: &str, match_case: bool) -> Option<Self> {
+    pub(super) fn new(term: &str, match_case: bool) -> Option<Self> {
         let needle = if match_case {
             String::new()
         } else {
@@ -1244,7 +1244,7 @@ impl Matcher {
         }
     }
 
-    fn next(&self, content: &str, from: usize) -> Option<Range<usize>> {
+    pub(super) fn next(&self, content: &str, from: usize) -> Option<Range<usize>> {
         if self.match_case {
             let rel = content.get(from..)?.find(&self.term)?;
             let start = from + rel;

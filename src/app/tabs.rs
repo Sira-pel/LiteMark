@@ -859,6 +859,16 @@ impl LiteMarkApp {
     /// Open a note from the recent list. A note that is gone is dropped
     /// from the list.
     pub(super) fn open_recent(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_recent_then(path, cx, |_, _| {});
+    }
+
+    /// Run `opened` once the text note is active, including after a queued read.
+    pub(super) fn open_recent_then(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+        opened: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         if !path.is_file() {
             if retain_existing(&mut self.settings.recent_notes, |p| p != path) {
                 self.save_settings();
@@ -884,6 +894,7 @@ impl LiteMarkApp {
                         .find(|file| file.path == path)
                         .map(|file| file.id.clone());
                     this.open_loaded_note(name, loaded, Some(path), file_id);
+                    opened(this, cx);
                 }
                 Err(err) => this.show_error(err),
             }

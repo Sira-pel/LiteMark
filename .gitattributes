@@ -1,0 +1,3 @@
+*.rs text eol=lf
+.cursor/skills/verify-litemark/fixtures/** text eol=lf
+.cursor/skills/verify-litemark/scripts/*.sh text eol=lf

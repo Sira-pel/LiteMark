@@ -24,7 +24,7 @@ pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
         let disp = line.display_text(markdown);
         out.push_str(&format!(
             "line[{line_index}] {} source={} display={}\n",
-            kind_token(&line.kind),
+            kind_token(line),
             range_token(&line.source),
             quote_token(disp),
         ));
@@ -48,6 +48,11 @@ pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
             }
         }
 
+        // Plain paragraphs have no stored inline runs. Make that observable
+        // so fixtures can distinguish plain text from unintended formatting.
+        if matches!(line.kind, LineKind::Paragraph) && line.styled_segments().is_empty() {
+            out.push_str(&format!("plain[{line_index}] text={}\n", quote_token(disp)));
+        }
         for (segment_index, segment) in line.styled_segments().iter().enumerate() {
             out.push_str(&format!(
                 "segment[{line_index}][{segment_index}] {}\n",
@@ -68,8 +73,8 @@ pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
     out
 }
 
-fn kind_token(kind: &LineKind) -> String {
-    match kind {
+fn kind_token(line: &ParsedLine) -> String {
+    match &line.kind {
         LineKind::Empty => "kind=Empty".to_string(),
         LineKind::Paragraph => "kind=Paragraph".to_string(),
         LineKind::Heading { level } => format!("kind=Heading level={level}"),
@@ -79,14 +84,11 @@ fn kind_token(kind: &LineKind) -> String {
             number,
             task,
             indent_cols,
-            checkbox_offset,
+            ..
         } => {
-            let checkbox = if *checkbox_offset != u16::MAX {
-                let start = *checkbox_offset as usize;
-                range_token(&(start..start + 3))
-            } else {
-                "-".to_string()
-            };
+            let checkbox = line
+                .checkbox_source()
+                .map_or_else(|| "-".into(), |r| range_token(&r));
             format!(
                 "kind=ListItem ordered={ordered} number={number} task={} indent_cols={indent_cols} checkbox={checkbox}",
                 task_token(*task),

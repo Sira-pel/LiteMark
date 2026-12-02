@@ -139,6 +139,9 @@ jobs:
       - name: Table-ops gate
         run: .cursor/skills/verify-litemark/scripts/table-ops-gate.sh
 
+      - name: Markdown render fixtures
+        run: .cursor/skills/verify-litemark/scripts/prove-markdown.sh all
+
   # Compile check on Windows and macOS. Not required to pass yet: the port is
   # in progress, so a failure here shows what is left without blocking merges.
   check-cross-platform:
