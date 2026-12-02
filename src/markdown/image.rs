@@ -333,7 +333,7 @@ pub fn resolve_image_target(target: &str, base_dir: Option<&Path>) -> ImageTarge
 /// `/x`, `\x` and `C:\x` count as absolute on every platform: on Windows
 /// `Path` says `/x` is relative to the current drive, and elsewhere it says
 /// `C:\x` is relative, which would join it onto the note's folder.
-fn is_rooted(path: &str) -> bool {
+pub(crate) fn is_rooted(path: &str) -> bool {
     let bytes = path.as_bytes();
     path.starts_with('/')
         || path.starts_with('\\')
@@ -346,7 +346,7 @@ fn is_rooted(path: &str) -> bool {
 /// Two leading separators in any mix (`\\host`, `//host`, `/\host`, `\\?\UNC`)
 /// name a network share or a device path on Windows. Reading one makes
 /// Windows connect to that host and send the user's credentials.
-fn is_network_path(path: &str) -> bool {
+pub(crate) fn is_network_path(path: &str) -> bool {
     let mut chars = path.chars();
     matches!(
         (chars.next(), chars.next()),
@@ -355,7 +355,7 @@ fn is_network_path(path: &str) -> bool {
 }
 
 /// `scheme:` with two or more letters, so `C:\x.png` is a path, not a URL.
-fn has_url_scheme(target: &str) -> bool {
+pub(crate) fn has_url_scheme(target: &str) -> bool {
     let Some((scheme, _)) = target.split_once(':') else {
         return false;
     };
@@ -399,7 +399,7 @@ fn file_url_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     if !text.contains('%') {
         return text.to_string();
     }

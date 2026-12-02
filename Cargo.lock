@@ -3239,6 +3239,7 @@ name = "litemark"
 version = "0.16.0"
 dependencies = [
  "dirs 5.0.1",
+ "dunce",
  "flate2",
  "fontdb 0.23.0",
  "futures",
@@ -3255,11 +3256,13 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustybuzz 0.20.1",
+ "same-file",
  "self_cell",
  "serde",
  "serde_json",
  "trash",
  "ttf-parser 0.25.1",
+ "unicode-properties",
  "unicode-segmentation",
  "ureq",
  "windows-sys 0.59.0",

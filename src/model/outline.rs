@@ -2,6 +2,7 @@
 //! parse the editor already keeps, so nothing is parsed again for it.
 
 use crate::markdown::{atx_display_content_range, parse_document, LineKind, ParsedDocument};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// One heading of the outline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -596,5 +597,124 @@ mod tests {
             assert_eq!(cached, outline_items_raw(&text), "step {step}");
         }
         assert!(patched_count > 50, "only {patched_count}/200 patched");
+    }
+}
+
+/// The anchor GitHub and most Markdown tools give a heading: lowercase,
+/// punctuation dropped, spaces turned into hyphens. `## Next steps!` is
+/// `next-steps`.
+pub fn heading_slug(text: &str) -> String {
+    text.trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| {
+            c.is_alphanumeric()
+                || matches!(c, ' ' | '-' | '_')
+                || c.general_category_group() == GeneralCategoryGroup::Mark
+        })
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+/// The heading a `#fragment` link points to. Headings with the same anchor
+/// are told apart as `name`, `name-1`, `name-2`, as on GitHub. Failing
+/// that, a fragment that is a heading's own text (any case) also matches,
+/// for links written by hand as `#Next steps`.
+pub fn find_heading_anchor(items: &[OutlineItem], fragment: &str) -> Option<usize> {
+    let wanted = fragment.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    // The keys are assigned anchors, and the values record the last suffix
+    // tried for that base. A literal heading can occupy a generated suffix.
+    let mut assigned = std::collections::HashMap::<String, usize>::new();
+    for item in items {
+        let slug = heading_slug(&item.text);
+        let mut anchor = slug.clone();
+        let mut suffix = assigned.get(&slug).copied().unwrap_or(0);
+        while assigned.contains_key(&anchor) {
+            suffix += 1;
+            anchor = format!("{slug}-{suffix}");
+        }
+        if anchor == wanted {
+            return Some(item.offset);
+        }
+        if suffix > 0 {
+            assigned.insert(slug, suffix);
+        }
+        assigned.insert(anchor, 0);
+    }
+    items
+        .iter()
+        .find(|item| item.text.trim().to_lowercase() == wanted)
+        .map(|item| item.offset)
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+
+    fn item(text: &str, offset: usize) -> OutlineItem {
+        OutlineItem {
+            level: 2,
+            text: text.into(),
+            offset,
+            line_index: 0,
+        }
+    }
+
+    #[test]
+    fn slugs_match_common_markdown_anchors() {
+        assert_eq!(heading_slug("Decisions"), "decisions");
+        assert_eq!(heading_slug("Next steps!"), "next-steps");
+        assert_eq!(heading_slug("Q&A: 2026 plan"), "qa-2026-plan");
+        assert_eq!(heading_slug("snake_case and-dash"), "snake_case-and-dash");
+        assert_eq!(heading_slug("Café notes"), "café-notes");
+    }
+
+    #[test]
+    fn anchors_find_headings_including_repeats() {
+        let items = [
+            item("Intro", 0),
+            item("Notes", 10),
+            item("Decisions", 20),
+            item("Notes", 30),
+        ];
+        assert_eq!(find_heading_anchor(&items, "decisions"), Some(20));
+        assert_eq!(find_heading_anchor(&items, "Decisions"), Some(20));
+        assert_eq!(find_heading_anchor(&items, "notes"), Some(10));
+        assert_eq!(find_heading_anchor(&items, "notes-1"), Some(30));
+        assert_eq!(find_heading_anchor(&items, "missing"), None);
+        assert_eq!(find_heading_anchor(&items, ""), None);
+    }
+
+    #[test]
+    fn generated_anchors_skip_all_assigned_names() {
+        let items = [
+            item("Notes", 0),
+            item("Notes-1", 10),
+            item("Notes", 20),
+            item("Notes-2", 30),
+            item("Notes", 40),
+        ];
+        assert_eq!(find_heading_anchor(&items, "notes"), Some(0));
+        assert_eq!(find_heading_anchor(&items, "notes-1"), Some(10));
+        assert_eq!(find_heading_anchor(&items, "notes-2"), Some(20));
+        assert_eq!(find_heading_anchor(&items, "notes-2-1"), Some(30));
+        assert_eq!(find_heading_anchor(&items, "notes-3"), Some(40));
+    }
+
+    #[test]
+    fn anchors_keep_combining_marks_in_multiword_headings() {
+        let items = [item("Cafe\u{0301} notes!", 5)];
+        assert_eq!(heading_slug(&items[0].text), "cafe\u{0301}-notes");
+        assert_eq!(find_heading_anchor(&items, "cafe\u{0301}-notes"), Some(5));
+    }
+
+    #[test]
+    fn a_heading_text_written_out_also_matches() {
+        let items = [item("Next steps", 5)];
+        assert_eq!(find_heading_anchor(&items, "Next steps"), Some(5));
+        assert_eq!(find_heading_anchor(&items, "next-steps"), Some(5));
     }
 }
