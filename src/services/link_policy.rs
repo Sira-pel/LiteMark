@@ -115,7 +115,13 @@ pub fn link_action(raw: &str, base_dir: Option<&std::path::Path>) -> LinkAction 
     {
         return blocked();
     }
-    let path = if std::path::Path::new(&decoded).is_absolute() || is_rooted(&decoded) {
+    let decoded_path = std::path::Path::new(&decoded);
+    // On Windows, a root without a drive otherwise uses the process's drive.
+    #[cfg(windows)]
+    if decoded_path.has_root() && !decoded_path.is_absolute() {
+        return blocked();
+    }
+    let path = if decoded_path.is_absolute() || is_rooted(&decoded) {
         std::path::PathBuf::from(&decoded)
     } else {
         match base_dir {
@@ -321,6 +327,30 @@ mod tests {
             link_action("meeting.md", None),
             LinkAction::Blocked(_)
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rooted_paths_without_a_drive_are_blocked() {
+        let base = Some(std::path::Path::new(r"D:\workspace"));
+        for raw in [
+            "/notes/a.md",
+            r"\notes\a.md",
+            "%2Fnotes/a.md",
+            "%5Cnotes/a.md",
+        ] {
+            assert!(
+                matches!(link_action(raw, base), LinkAction::Blocked(_)),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_absolute_note_paths_do_not_require_a_base() {
+        let path = std::path::Path::new("/notes/a.md");
+        assert_eq!(link_action("/notes/a.md", None), note(path, None));
     }
 
     #[test]

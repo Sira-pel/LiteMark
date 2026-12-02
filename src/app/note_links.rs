@@ -33,7 +33,7 @@ impl LiteMarkApp {
     /// Open the note at `path` in a tab (or switch to it), then scroll to
     /// `heading` when the link named one.
     fn open_note_link(&mut self, path: PathBuf, heading: Option<String>, cx: &mut Context<Self>) {
-        let path = self.resolve_note_link_parent(path);
+        let path = self.resolve_note_link_path(path);
         if !path.is_file() {
             self.show_error(format!(
                 "Couldn't open the link: {} doesn't exist.",
@@ -45,13 +45,20 @@ impl LiteMarkApp {
             self.open_path(path, cx);
             return;
         }
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled.md".into());
+        let tab_ids = self.tab_ids.clone();
         self.read_note_then(path.clone(), cx, move |this, result, cx| {
             match result {
                 Ok(loaded) => {
+                    // A queued read may have waited behind another open of this note.
+                    let path = if this.tab_ids == tab_ids {
+                        path
+                    } else {
+                        this.resolve_note_link_path(path)
+                    };
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Untitled.md".into());
                     let file_id = this
                         .workspace
                         .files
@@ -71,32 +78,64 @@ impl LiteMarkApp {
 
     /// Resolve `..` through the filesystem, since it can follow a symlink.
     /// Prefer an existing tab or workspace spelling of the resolved path.
-    fn resolve_note_link_parent(&self, path: PathBuf) -> PathBuf {
-        if !path
+    fn resolve_note_link_path(&self, path: PathBuf) -> PathBuf {
+        let canonical_parent = path
             .components()
             .any(|part| part == std::path::Component::ParentDir)
-        {
-            return path;
-        }
-        let Some((parent, name)) = path.parent().zip(path.file_name()) else {
-            return path;
+            .then(|| path.parent().and_then(|dir| dunce::canonicalize(dir).ok()))
+            .flatten();
+        let resolved = match canonical_parent.as_ref().zip(path.file_name()) {
+            Some((parent, name)) => parent.join(name),
+            None => path,
         };
-        let Ok(parent) = dunce::canonicalize(parent) else {
-            return path;
+        let Some(name) = resolved.file_name() else {
+            return resolved;
         };
-        let resolved = parent.join(name);
+        let folded_name = name.to_string_lossy().to_uppercase();
+        let folded_path = PathBuf::from(resolved.to_string_lossy().to_uppercase());
+
         self.tabs
             .iter()
             .filter_map(|tab| tab.file_path.as_deref())
             .chain(self.workspace.files.iter().map(|file| file.path.as_path()))
-            .filter(|candidate| candidate.file_name() == Some(name))
             .find(|candidate| {
-                *candidate == resolved.as_path()
-                    || candidate
+                if *candidate == resolved {
+                    return true;
+                }
+                let Some(candidate_name) = candidate.file_name() else {
+                    return false;
+                };
+                // Limit filesystem checks to paths with plausible spellings.
+                if !candidate_name
+                    .to_string_lossy()
+                    .chars()
+                    .flat_map(char::to_uppercase)
+                    .eq(folded_name.chars())
+                {
+                    return false;
+                }
+                if Path::new(&candidate.to_string_lossy().to_uppercase()) == folded_path {
+                    return same_file::is_same_file(candidate, &resolved).unwrap_or(false);
+                }
+
+                // A tab can use a symlink for the directory resolved by `..`.
+                // Keep explicitly opened network tabs out of this lookup.
+                #[cfg(windows)]
+                if let Some(std::path::Component::Prefix(prefix)) = candidate.components().next() {
+                    use std::path::Prefix;
+                    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                        return false;
+                    }
+                }
+                canonical_parent.as_ref().is_some_and(|parent| {
+                    candidate
                         .parent()
                         .and_then(|dir| dunce::canonicalize(dir).ok())
                         .as_ref()
-                        == Some(&parent)
+                        == Some(parent)
+                        && (candidate_name == name
+                            || same_file::is_same_file(candidate, &resolved).unwrap_or(false))
+                })
             })
             .map_or(resolved, Path::to_path_buf)
     }
@@ -232,6 +271,101 @@ mod tests {
             assert_eq!(app.tabs.len(), tabs, "no duplicate tab");
             assert_eq!(app.active_tab_id, index_id);
             assert!(app.active_tab().unwrap().content.ends_with("unsaved\n"));
+        });
+    }
+
+    #[std_test]
+    fn case_variant_links_follow_the_filesystem_and_keep_open_edits() {
+        let fixture = Fixture::new("case");
+        let original = fixture.root.join("sub").join("r\u{e9}sum\u{e9}.md");
+        let variant = fixture.root.join("SUB").join("R\u{c9}SUM\u{c9}.md");
+        std::fs::write(&original, "# Original\n").unwrap();
+        let is_alias = variant.is_file();
+        if !is_alias {
+            std::fs::create_dir_all(variant.parent().unwrap()).unwrap();
+            std::fs::write(&variant, "# Distinct\n").unwrap();
+        }
+
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("", cx));
+        view.update(cx, |app, cx| {
+            open_index(app, &fixture.root);
+            let index_id = app.active_tab_id.clone();
+            app.workspace.files.push(WorkspaceFile {
+                id: "original".into(),
+                name: "r\u{e9}sum\u{e9}.md".into(),
+                path: original.clone(),
+                folder_id: None,
+                file_type: FileType::Markdown,
+            });
+            assert_eq!(
+                app.resolve_note_link_path(variant.clone()),
+                if is_alias {
+                    original.clone()
+                } else {
+                    variant.clone()
+                }
+            );
+            app.workspace.files.clear();
+
+            app.follow_link("sub/r\u{e9}sum\u{e9}.md", cx);
+            let original_id = app.active_tab_id.clone();
+            let tab = app.active_tab_mut().unwrap();
+            tab.content.push_str("unsaved\n");
+            tab.is_modified = true;
+            app.activate_tab(index_id);
+            let tabs = app.tabs.len();
+
+            app.follow_link("SUB/R\u{c9}SUM\u{c9}.md", cx);
+            let tab = app.active_tab().unwrap();
+            assert!(app.error_message.is_none());
+            if is_alias {
+                assert_eq!(app.tabs.len(), tabs);
+                assert_eq!(app.active_tab_id, original_id);
+                assert_eq!(tab.file_path.as_deref(), Some(original.as_path()));
+                assert!(tab.content.ends_with("unsaved\n"));
+            } else {
+                assert_eq!(app.tabs.len(), tabs + 1);
+                assert_eq!(tab.file_path.as_deref(), Some(variant.as_path()));
+                assert_eq!(tab.content, "# Distinct\n");
+            }
+        });
+    }
+
+    #[std_test]
+    fn queued_case_variant_links_reuse_a_tab_opened_while_waiting() {
+        let fixture = Fixture::new("case-queued");
+        let original = fixture.root.join("sub").join("meeting.md");
+        let variant = fixture.root.join("sub").join("MEETING.md");
+        let is_alias = variant.is_file();
+        if !is_alias {
+            std::fs::write(&variant, "# Distinct\n\n## Decisions\n").unwrap();
+        }
+
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("", cx));
+        let before = view.update(cx, |app, cx| {
+            open_index(app, &fixture.root);
+            app.async_read_bytes = 0;
+            let before = app.tabs.len();
+            app.follow_link("sub/meeting.md", cx);
+            app.follow_link("sub/MEETING.md#decisions", cx);
+            assert_eq!(app.tabs.len(), before);
+            assert_eq!(app.read_queue.len(), 1);
+            before
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, _| {
+            let (expected_tabs, expected_path) = if is_alias {
+                (before + 1, &original)
+            } else {
+                (before + 2, &variant)
+            };
+            assert_eq!(app.tabs.len(), expected_tabs);
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.file_path.as_deref(), Some(expected_path.as_path()));
+            let heading = tab.content.find("## Decisions").unwrap();
+            assert_eq!(tab.selection_range(), heading..heading);
         });
     }
 

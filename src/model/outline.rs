@@ -2,6 +2,7 @@
 //! parse the editor already keeps, so nothing is parsed again for it.
 
 use crate::markdown::{atx_display_content_range, parse_document, LineKind, ParsedDocument};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// One heading of the outline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,7 +607,11 @@ pub fn heading_slug(text: &str) -> String {
     text.trim()
         .chars()
         .flat_map(char::to_lowercase)
-        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .filter(|c| {
+            c.is_alphanumeric()
+                || matches!(c, ' ' | '-' | '_')
+                || c.general_category_group() == GeneralCategoryGroup::Mark
+        })
         .map(|c| if c == ' ' { '-' } else { c })
         .collect()
 }
@@ -697,6 +702,13 @@ mod anchor_tests {
         assert_eq!(find_heading_anchor(&items, "notes-2"), Some(20));
         assert_eq!(find_heading_anchor(&items, "notes-2-1"), Some(30));
         assert_eq!(find_heading_anchor(&items, "notes-3"), Some(40));
+    }
+
+    #[test]
+    fn anchors_keep_combining_marks_in_multiword_headings() {
+        let items = [item("Cafe\u{0301} notes!", 5)];
+        assert_eq!(heading_slug(&items[0].text), "cafe\u{0301}-notes");
+        assert_eq!(find_heading_anchor(&items, "cafe\u{0301}-notes"), Some(5));
     }
 
     #[test]
