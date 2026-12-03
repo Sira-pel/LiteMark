@@ -345,9 +345,5 @@ impl LiteMarkApp {
 /// A note's text for the content search, or `None` for one that is too big,
 /// binary or unreadable.
 fn read_searchable(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > MAX_SEARCH_BYTES {
-        return None;
-    }
-    read_note(path).ok()
+    crate::services::fs_service::read_note_with_limit(path, MAX_SEARCH_BYTES).ok()
 }

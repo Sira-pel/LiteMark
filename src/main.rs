@@ -119,6 +119,7 @@ include!(concat!(env!("OUT_DIR"), "/font_lengths.rs"));
 pub(crate) enum BundledFont {
     Regular = 0,
     Italic = 1,
+    #[allow(dead_code)]
     Medium = 2,
     Bold = 3,
     BoldItalic = 4,
@@ -140,11 +141,11 @@ fn decompress_bundled_font(
 ) -> Option<std::borrow::Cow<'static, [u8]>> {
     use std::io::Read;
     let mut decoder = flate2::read::DeflateDecoder::new(compressed);
-    let mut out = Vec::with_capacity(uncompressed_len);
+    let mut out = vec![0u8; uncompressed_len];
     decoder
-        .read_to_end(&mut out)
+        .read_exact(&mut out)
         .ok()
-        .map(|_| std::borrow::Cow::Owned(out))
+        .map(|()| std::borrow::Cow::Owned(out))
 }
 
 fn load_bundled_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {

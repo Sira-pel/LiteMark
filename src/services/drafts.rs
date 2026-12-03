@@ -39,15 +39,22 @@ impl DraftBase {
     }
 }
 
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
+
+#[inline]
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+    }
+    hash
+}
+
 /// 64-bit FNV-1a. Fixed by its definition, so drafts written by one build
 /// still match files read by another.
 fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+    fnv1a_update(FNV1A_OFFSET_BASIS, bytes)
 }
 
 /// One saved draft, as stored on disk.
@@ -69,12 +76,14 @@ pub struct DraftRecord {
 }
 
 impl DraftRecord {
-    /// The text as it would be written to the file.
-    pub fn file_text(&self) -> String {
+    /// True when `disk` equals this draft's on-disk bytes (including any UTF-8 BOM),
+    /// without allocating a copy of `self.text`.
+    pub fn matches_disk_bytes(&self, disk: &[u8]) -> bool {
         if self.has_bom {
-            format!("\u{feff}{}", self.text)
+            const BOM: &[u8] = "\u{feff}".as_bytes();
+            disk.strip_prefix(BOM) == Some(self.text.as_bytes())
         } else {
-            self.text.clone()
+            disk == self.text.as_bytes()
         }
     }
 }
@@ -111,7 +120,7 @@ pub fn decide(draft: &DraftRecord, disk: Option<&[u8]>) -> Recovery {
     let (Some(_), Some(disk)) = (&draft.path, disk) else {
         return Recovery::Copy;
     };
-    if draft.file_text().as_bytes() == disk {
+    if draft.matches_disk_bytes(disk) {
         return Recovery::Drop;
     }
     if draft.base == Some(DraftBase::of(disk)) {
@@ -184,9 +193,13 @@ pub fn load_drafts(dir: &Path) -> Vec<(String, DraftRecord)> {
 
 /// Write one draft, replacing any earlier version of it.
 pub fn write_draft(dir: &Path, id: &str, record: &DraftRecord) -> std::io::Result<()> {
+    use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    let json = serde_json::to_string(record).map_err(std::io::Error::other)?;
-    super::fs_service::atomic_save(&draft_path(dir, id), &json)
+    super::fs_service::atomic_save_with(&draft_path(dir, id), &mut |file| {
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer(&mut writer, record).map_err(std::io::Error::other)?;
+        writer.flush()
+    })
 }
 
 /// Remove one draft. One that is already gone is not an error.
@@ -324,6 +337,44 @@ fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, error: &Mutex<Option<St
     }
 }
 
+/// Stream `path` in 64 KiB chunks to verify it still matches `seen` and compute
+/// its [`DraftBase`] in a single pass without holding the whole file in RAM.
+fn stream_draft_base(path: &Path, seen: &DiskVersion) -> Option<DraftBase> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() != seen.len {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut content_hasher = crate::model::ContentHasher::new(seen.len);
+    let mut fnv = FNV1A_OFFSET_BASIS;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        total += n as u64;
+        if total > seen.len {
+            return None;
+        }
+        let chunk = &buf[..n];
+        content_hasher.update(chunk);
+        fnv = fnv1a_update(fnv, chunk);
+    }
+    if total == seen.len && content_hasher.finish() == seen.content_hash {
+        Some(DraftBase {
+            len: total,
+            hash: fnv,
+        })
+    } else {
+        None
+    }
+}
+
 /// The [`DraftBase`] of the file `snap` was based on: the file on disk, if
 /// it still matches what the tab last read or wrote. If another program
 /// already changed it, the base is unknown (`None`).
@@ -334,10 +385,7 @@ fn base_for(bases: &mut BaseCache, id: &str, snap: &DraftSnapshot) -> Option<Dra
         }
     }
     let base = match (&snap.path, &snap.disk_version) {
-        (Some(path), Some(seen)) => std::fs::read(path)
-            .ok()
-            .filter(|bytes| DiskVersion::from_bytes(bytes) == *seen)
-            .map(|bytes| DraftBase::of(&bytes)),
+        (Some(path), Some(seen)) => stream_draft_base(path, seen),
         _ => None,
     };
     bases.insert(

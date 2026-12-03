@@ -243,14 +243,18 @@ impl LiteMarkApp {
             {
                 recovery = Recovery::Copy;
             }
-            let loaded = LoadedNote::from_raw(record.file_text());
+            if recovery == Recovery::Drop {
+                let _ = remove_draft(&dir, &draft_id);
+                continue;
+            }
+            let copy_name = (recovery == Recovery::Copy).then(|| copy_title(&record));
+            let title = record.title;
+            let path = record.path;
+            let loaded = LoadedNote::from_parts(record.text, record.has_bom);
             let id = match recovery {
-                Recovery::Drop => {
-                    let _ = remove_draft(&dir, &draft_id);
-                    continue;
-                }
+                Recovery::Drop => unreachable!(),
                 Recovery::Restore => {
-                    let path = record.path.clone().unwrap_or_default();
+                    let path = path.unwrap_or_default();
                     let ix = match existing {
                         Some(ix) => {
                             self.tabs[ix].reload_loaded(loaded);
@@ -260,7 +264,7 @@ impl LiteMarkApp {
                             let id = self.tab_ids.alloc();
                             self.tabs.push(DocumentTab::from_loaded(
                                 id,
-                                record.title.clone(),
+                                title,
                                 loaded,
                                 Some(path),
                                 None,
@@ -277,7 +281,7 @@ impl LiteMarkApp {
                     let id = self.tab_ids.alloc();
                     let mut tab = DocumentTab::from_loaded(
                         id.clone(),
-                        copy_title(&record),
+                        copy_name.unwrap_or(title),
                         loaded,
                         None,
                         None,

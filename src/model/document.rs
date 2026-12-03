@@ -392,9 +392,14 @@ impl LoadedNote {
         if has_bom {
             raw.drain(..'\u{feff}'.len_utf8());
         }
-        let (stats, line_endings, disk_version) = analyze_text(&raw, has_bom);
+        Self::from_parts(raw, has_bom)
+    }
+
+    /// Construct a [`LoadedNote`] when the caller already separated any UTF-8 BOM.
+    pub fn from_parts(content: String, has_bom: bool) -> Self {
+        let (stats, line_endings, disk_version) = analyze_text(&content, has_bom);
         Self {
-            content: raw,
+            content,
             has_bom,
             stats,
             line_endings,
