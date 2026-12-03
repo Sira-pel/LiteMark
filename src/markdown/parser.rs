@@ -4894,9 +4894,13 @@ impl ParsedDocument {
         }
 
         if clear_inline_cache {
-            if let Ok(mut cache) = self.meta.inline_cache.lock() {
-                cache.clear();
-            }
+            // `&mut self`: no lock needed, and a poisoned cache is still
+            // cleared rather than left holding stale lines.
+            self.meta
+                .inline_cache
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             self.meta
                 .inline_cache_nonempty
                 .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -4968,7 +4972,12 @@ impl ParsedDocument {
                 }
             };
 
-            if let Ok(mut cache) = self.meta.inline_cache.lock() {
+            {
+                let cache = self
+                    .meta
+                    .inline_cache
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
                 if in_long_unbroken_chain {
                     let hard_start = dirty_old_start.saturating_sub(1);
                     cache.apply_splice(

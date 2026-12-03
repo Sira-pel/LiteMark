@@ -2049,22 +2049,43 @@ impl RawRowIndex {
 
     /// Stream every [`RawRow`] inside block `block_ix` to `f(row_ix, raw_row, at_line_start)`.
     /// Stops early if `f` returns `false`.
+    /// Byte bounds of block `block_ix` in `content`, or `None` when `content`
+    /// is not the text this index was built for. A caller can hold an index
+    /// from an earlier paint (another tab, or the text before an edit) whose
+    /// length happens to match; its block starts may then fall inside a
+    /// multi-byte char, and slicing there would panic.
+    fn block_bounds(&self, block_ix: usize, content: &str) -> Option<(usize, usize)> {
+        let is_line_start =
+            |at: usize| at == 0 || matches!(content.as_bytes().get(at - 1), Some(b'\n' | b'\r'));
+        let start = self.blocks[block_ix].byte_start as usize;
+        let end = match self.blocks.get(block_ix + 1) {
+            Some(next) => next.byte_start as usize,
+            None => content.len(),
+        };
+        (start <= end
+            && content.is_char_boundary(start)
+            && content.is_char_boundary(end)
+            && is_line_start(start)
+            && (end == content.len() || is_line_start(end)))
+        .then_some((start, end))
+    }
+
+    /// Returns `false`, without calling `f`, when `content` does not fit the
+    /// block (see [`Self::block_bounds`]).
     fn for_each_row_in_block(
         &self,
         block_ix: usize,
         content: &str,
         widths: &CharWidths,
         mut f: impl FnMut(usize, RawRow, bool) -> bool,
-    ) {
+    ) -> bool {
+        let Some((start, end)) = self.block_bounds(block_ix, content) else {
+            return false;
+        };
         let blk = self.blocks[block_ix];
         let is_last = block_ix + 1 == self.blocks.len();
-        let end = if is_last {
-            content.len()
-        } else {
-            self.blocks[block_ix + 1].byte_start as usize
-        };
         let bytes = content.as_bytes();
-        let mut pos = blk.byte_start as usize;
+        let mut pos = start;
         let mut row_ix = blk.row_start as usize;
         let mut line_index = blk.line_start;
 
@@ -2099,7 +2120,7 @@ impl RawRowIndex {
                 },
             );
             if !keep_going {
-                return;
+                return true;
             }
             line_index += 1;
             pos = if bytes[line_end] == b'\r' && line_end + 1 < end && bytes[line_end + 1] == b'\n'
@@ -2137,10 +2158,14 @@ impl RawRowIndex {
                 },
             );
         }
+        true
     }
 
     /// Look up the [`RawRow`] at `row_ix` in O(log(N/64) + 64), zero heap allocations.
-    /// Falls back to the nearest block start if `content` is omitted or mismatched.
+    /// Falls back to the nearest block start if `content` is omitted or is
+    /// not the text this index was built for; that fallback is clamped to a
+    /// char boundary of `content` when given, so callers can use it as an
+    /// offset into it.
     pub fn row_at(
         &self,
         row_ix: usize,
@@ -2154,16 +2179,23 @@ impl RawRowIndex {
             .blocks
             .partition_point(|blk| (blk.row_start as usize) <= row_ix)
             .saturating_sub(1);
-        let Some(text) = content.filter(|t| t.len() == self.content_len) else {
+        let fallback = || {
             let blk = self.blocks[b];
-            return Some(RawRow {
-                start: blk.byte_start,
-                end: blk.byte_start,
+            let start = match content {
+                Some(text) => saturating_u32(floor_char_boundary(text, blk.byte_start as usize)),
+                None => blk.byte_start,
+            };
+            RawRow {
+                start,
+                end: start,
                 line_index: blk.line_start,
-            });
+            }
+        };
+        let Some(text) = content.filter(|t| t.len() == self.content_len) else {
+            return Some(fallback());
         };
         let mut found = None;
-        self.for_each_row_in_block(b, text, widths, |ix, row, _| {
+        let fits = self.for_each_row_in_block(b, text, widths, |ix, row, _| {
             if ix == row_ix {
                 found = Some(row);
                 false
@@ -2171,6 +2203,9 @@ impl RawRowIndex {
                 ix < row_ix
             }
         });
+        if !fits {
+            return Some(fallback());
+        }
         found
     }
 
@@ -2222,15 +2257,19 @@ impl RawRowIndex {
             .partition_point(|blk| (blk.row_start as usize) <= range.start)
             .saturating_sub(1);
         while b < self.blocks.len() && (self.blocks[b].row_start as usize) < end_row {
-            self.for_each_row_in_block(b, content, widths, |row_ix, row, at_line_start| {
-                if row_ix >= end_row {
-                    return false;
-                }
-                if row_ix >= range.start {
-                    f(row_ix, row, at_line_start);
-                }
-                true
-            });
+            let fits =
+                self.for_each_row_in_block(b, content, widths, |row_ix, row, at_line_start| {
+                    if row_ix >= end_row {
+                        return false;
+                    }
+                    if row_ix >= range.start {
+                        f(row_ix, row, at_line_start);
+                    }
+                    true
+                });
+            if !fits {
+                return;
+            }
             b += 1;
         }
     }
@@ -2953,6 +2992,43 @@ mod tests {
             idx = RawRowIndex::build(&edge, 80, 4, &widths);
         }
         verify(&idx, &edge, 80, 4);
+    }
+
+    /// An index from an earlier paint can be asked about other text of the
+    /// same byte length (another tab, or a same-length edit), e.g. by a
+    /// scroll that runs before the next paint. Lookups must not panic, and
+    /// any offset they hand back must be valid in the text they were given.
+    #[test]
+    fn raw_row_index_lookups_survive_stale_same_length_text() {
+        let widths = CharWidths::uniform();
+        let built = "a\n".repeat(200);
+        let idx = RawRowIndex::build(&built, 80, 4, &widths);
+        // Same length, but the second block's start (byte 128) is now inside an 'é'.
+        let stale = format!("a{}{}", "\u{e9}".repeat(64), &built[129..]);
+        assert_eq!(stale.len(), built.len());
+        assert!(!stale.is_char_boundary(128));
+
+        for row in 0..idx.len() {
+            let r = idx
+                .row_at(row, Some(&stale), &widths)
+                .expect("row in range");
+            assert!(stale.is_char_boundary(r.byte_start()), "row {row}: {r:?}");
+            assert!(stale.is_char_boundary(r.byte_end()), "row {row}: {r:?}");
+        }
+        for offset in 0..=stale.len() {
+            let _ = idx.row_index_for_offset(offset, Some(&stale), &widths);
+        }
+        idx.for_each_row_in_range(0..idx.len(), &stale, &widths, |_, r, _| {
+            assert!(stale.is_char_boundary(r.byte_start()), "{r:?}");
+            assert!(stale.is_char_boundary(r.byte_end()), "{r:?}");
+        });
+
+        // Text of another length still falls back to a valid offset.
+        let shorter = "\u{e9}".repeat(150);
+        let r = idx
+            .row_at(100, Some(&shorter), &widths)
+            .expect("row in range");
+        assert!(shorter.is_char_boundary(r.byte_start()));
     }
 
     /// The original whole-document scan, kept to check the local version.
