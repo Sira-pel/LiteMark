@@ -1921,19 +1921,29 @@ pub fn patch_raw_rows_measured(
 /// Logical lines grouped per checkpoint in [`RawRowIndex`].
 const RAW_BLOCK_LINES: usize = 64;
 
-/// Start of one 64-line chunk in Raw mode (`12 B`, `Copy`).
+/// Most visual rows in one [`RawRowIndex`] block. A wrapped line longer than
+/// this gets checkpoints inside it, so drawing row `n` of a huge one-line
+/// file starts near `n` instead of at the line's first byte.
+const RAW_BLOCK_ROWS: usize = 256;
+
+/// Start of one chunk of rows in Raw mode (`16 B`, `Copy`): at most
+/// [`RAW_BLOCK_LINES`] lines and about [`RAW_BLOCK_ROWS`] rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RawBlock {
     byte_start: u32,
     row_start: u32,
+    /// The logical line holding `byte_start`.
     line_start: u32,
+    /// `byte_start` is a wrapped row inside line `line_start`, not its start.
+    mid_line: bool,
 }
 
-const _: () = assert!(std::mem::size_of::<RawBlock>() == 12);
+const _: () = assert!(std::mem::size_of::<RawBlock>() == 16);
 
-/// Chunked visual-row index for Raw mode (~12 B per 64 logical lines instead of
-/// 12 B per visual row — ~99% smaller on large notes and ~64x faster to shift
-/// on incremental edits). Visible rows are materialized zero-alloc on demand.
+/// Chunked visual-row index for Raw mode (~16 B per 64 logical lines or 256
+/// rows instead of 12 B per visual row — ~99% smaller on large notes and ~64x
+/// faster to shift on incremental edits). Visible rows are materialized
+/// zero-alloc on demand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawRowIndex {
     blocks: Vec<RawBlock>,
@@ -1942,6 +1952,78 @@ pub struct RawRowIndex {
     wrap_cols: usize,
     tab_width: usize,
     content_len: usize,
+}
+
+/// Places [`RawBlock`]s while a range is scanned row by row.
+struct RawBlockBuilder {
+    blocks: Vec<RawBlock>,
+    open: bool,
+    lines: usize,
+    rows: usize,
+}
+
+impl RawBlockBuilder {
+    fn new() -> Self {
+        Self {
+            blocks: Vec::new(),
+            open: false,
+            lines: 0,
+            rows: 0,
+        }
+    }
+
+    fn push(&mut self, at: usize, row: usize, line: u32, mid_line: bool) {
+        self.blocks.push(RawBlock {
+            byte_start: saturating_u32(at),
+            row_start: saturating_u32(row),
+            line_start: line,
+            mid_line,
+        });
+        self.open = true;
+        self.lines = 0;
+        self.rows = 0;
+    }
+
+    /// Add the line `pos..line_end` (`line`, first row `*row`), advancing `*row`.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        content: &str,
+        pos: usize,
+        line_end: usize,
+        row: &mut usize,
+        line: u32,
+        wrap_cols: usize,
+        tab_width: usize,
+        widths: &CharWidths,
+    ) {
+        if !self.open || self.lines >= RAW_BLOCK_LINES || self.rows >= RAW_BLOCK_ROWS {
+            self.push(pos, *row, line, false);
+        }
+        self.lines += 1;
+        let no_wrap = wrap_cols == 0 || wrap_cols == usize::MAX;
+        if no_wrap || fits_one_row(content, pos, line_end, wrap_cols, tab_width, widths) {
+            *row += 1;
+            self.rows += 1;
+            return;
+        }
+        for_each_wrapped(
+            content,
+            pos,
+            line_end,
+            wrap_cols,
+            tab_width,
+            widths,
+            |(s, _)| {
+                if s != pos && self.rows >= RAW_BLOCK_ROWS {
+                    self.push(s, *row, line, true);
+                    self.lines = 1;
+                }
+                *row += 1;
+                self.rows += 1;
+            },
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1957,37 +2039,17 @@ fn scan_raw_blocks_range(
     to_eof: bool,
 ) -> Option<(Vec<RawBlock>, usize, u32)> {
     let bytes = content.as_bytes();
-    let no_wrap = wrap_cols == 0 || wrap_cols == usize::MAX;
-    let mut blocks = Vec::new();
+    let mut builder = RawBlockBuilder::new();
     let mut pos = start;
-    let mut in_block = 0usize;
-
-    let record_if_start =
-        |blocks: &mut Vec<RawBlock>, in_block: &mut usize, p: usize, r: usize, l: u32| {
-            if *in_block == 0 {
-                blocks.push(RawBlock {
-                    byte_start: saturating_u32(p),
-                    row_start: saturating_u32(r),
-                    line_start: l,
-                });
-            }
-            *in_block += 1;
-            if *in_block >= RAW_BLOCK_LINES {
-                *in_block = 0;
-            }
-        };
 
     while pos < end {
         let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[pos..end]) else {
             break;
         };
         let line_end = pos + rel;
-        record_if_start(&mut blocks, &mut in_block, pos, row, line);
-        row += if no_wrap {
-            1
-        } else {
-            count_wrapped_line(content, pos, line_end, wrap_cols, tab_width, widths)
-        };
+        builder.line(
+            content, pos, line_end, &mut row, line, wrap_cols, tab_width, widths,
+        );
         line += 1;
         pos = if bytes[line_end] == b'\r' && line_end + 1 < end && bytes[line_end + 1] == b'\n' {
             line_end + 2
@@ -1997,18 +2059,90 @@ fn scan_raw_blocks_range(
     }
 
     if to_eof {
-        record_if_start(&mut blocks, &mut in_block, pos, row, line);
-        row += if no_wrap {
-            1
-        } else {
-            count_wrapped_line(content, pos, end, wrap_cols, tab_width, widths)
-        };
+        builder.line(
+            content, pos, end, &mut row, line, wrap_cols, tab_width, widths,
+        );
         line += 1;
     } else if pos != end {
         return None;
     }
 
-    Some((blocks, row, line))
+    Some((builder.blocks, row, line))
+}
+
+/// Bytes [`wrapped_rows_from`] reads ahead of the rows it has emitted.
+const WRAP_WINDOW: usize = 16 * 1024;
+
+/// The visual rows of the logical line holding `pos`, from `pos` (a row
+/// start) on, passed to `emit(start, end)` until it returns `false`.
+///
+/// Wrapping a row never looks past that row's break, so rows can be found in
+/// windows of [`WRAP_WINDOW`] bytes: every row of a window except its last is
+/// exact, and the last is redone in the next window. Stopping early on a
+/// megabyte-long line then costs the rows emitted, not the whole line.
+///
+/// Returns the line's end once its last row was emitted, `None` if `emit`
+/// stopped first.
+fn wrapped_rows_from(
+    content: &str,
+    mut pos: usize,
+    wrap_cols: usize,
+    tab_width: usize,
+    widths: &CharWidths,
+    emit: &mut impl FnMut(usize, usize) -> bool,
+) -> Option<usize> {
+    let bytes = content.as_bytes();
+    if wrap_cols == 0 || wrap_cols == usize::MAX {
+        let line_end =
+            memchr::memchr2(b'\n', b'\r', &bytes[pos..]).map_or(bytes.len(), |rel| pos + rel);
+        return emit(pos, line_end).then_some(line_end);
+    }
+    let mut window = WRAP_WINDOW;
+    loop {
+        let limit = pos.saturating_add(window).min(bytes.len());
+        let found = memchr::memchr2(b'\n', b'\r', &bytes[pos..limit]).map(|rel| pos + rel);
+        let line_end = found.or((limit == bytes.len()).then_some(limit));
+        let mut go = true;
+        if let Some(line_end) = line_end {
+            for_each_wrapped(
+                content,
+                pos,
+                line_end,
+                wrap_cols,
+                tab_width,
+                widths,
+                |(s, e)| {
+                    if go {
+                        go = emit(s, e);
+                    }
+                },
+            );
+            return go.then_some(line_end);
+        }
+        let win_end = floor_char_boundary(content, limit);
+        let mut pending: Option<usize> = None;
+        let mut prev: Option<(usize, usize)> = None;
+        for_each_wrapped(content, pos, win_end, wrap_cols, tab_width, widths, |row| {
+            if !go {
+                return;
+            }
+            if let Some((s, e)) = prev.replace(row) {
+                go = emit(s, e);
+            }
+            pending = Some(row.0);
+        });
+        if !go {
+            return None;
+        }
+        // The window's last row may be cut short by the window: redo it.
+        match pending {
+            Some(start) if start > pos => {
+                pos = start;
+                window = WRAP_WINDOW;
+            }
+            _ => window = window.saturating_mul(2),
+        }
+    }
 }
 
 impl RawRowIndex {
@@ -2047,31 +2181,34 @@ impl RawRowIndex {
         self.total_rows == 0
     }
 
-    /// Stream every [`RawRow`] inside block `block_ix` to `f(row_ix, raw_row, at_line_start)`.
-    /// Stops early if `f` returns `false`.
     /// Byte bounds of block `block_ix` in `content`, or `None` when `content`
-    /// is not the text this index was built for. A caller can hold an index
-    /// from an earlier paint (another tab, or the text before an edit) whose
-    /// length happens to match; its block starts may then fall inside a
-    /// multi-byte char, and slicing there would panic.
+    /// cannot be the text this index was built for. Callers match the index
+    /// to its tab and revision; this is the last guard, so a mismatch that
+    /// slips through gives approximate rows instead of slicing inside a
+    /// multi-byte char.
     fn block_bounds(&self, block_ix: usize, content: &str) -> Option<(usize, usize)> {
         let is_line_start =
             |at: usize| at == 0 || matches!(content.as_bytes().get(at - 1), Some(b'\n' | b'\r'));
-        let start = self.blocks[block_ix].byte_start as usize;
-        let end = match self.blocks.get(block_ix + 1) {
-            Some(next) => next.byte_start as usize,
-            None => content.len(),
+        let blk = self.blocks[block_ix];
+        let start = blk.byte_start as usize;
+        let (end, end_ok) = match self.blocks.get(block_ix + 1) {
+            Some(next) => {
+                let end = next.byte_start as usize;
+                (end, next.mid_line || is_line_start(end))
+            }
+            None => (content.len(), true),
         };
         (start <= end
             && content.is_char_boundary(start)
             && content.is_char_boundary(end)
-            && is_line_start(start)
-            && (end == content.len() || is_line_start(end)))
-        .then_some((start, end))
+            && (blk.mid_line || is_line_start(start))
+            && end_ok)
+            .then_some((start, end))
     }
 
-    /// Returns `false`, without calling `f`, when `content` does not fit the
-    /// block (see [`Self::block_bounds`]).
+    /// Stream every [`RawRow`] inside block `block_ix` to `f(row_ix, raw_row, at_line_start)`.
+    /// Stops early if `f` returns `false`. Returns `false`, without calling
+    /// `f`, when `content` does not fit the block (see [`Self::block_bounds`]).
     fn for_each_row_in_block(
         &self,
         block_ix: usize,
@@ -2088,80 +2225,56 @@ impl RawRowIndex {
         let mut pos = start;
         let mut row_ix = blk.row_start as usize;
         let mut line_index = blk.line_start;
+        let mut at_line_start = !blk.mid_line;
 
-        while pos < end {
-            let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[pos..end]) else {
-                break;
-            };
-            let line_end = pos + rel;
-            let mut first_in_line = true;
-            let mut keep_going = true;
-            for_each_wrapped(
+        // The last block runs to EOF, where an empty final line still has a row.
+        while pos < end || (is_last && pos == end) {
+            let mut stopped = false;
+            let mut first = at_line_start;
+            let line_end = wrapped_rows_from(
                 content,
                 pos,
-                line_end,
                 self.wrap_cols,
                 self.tab_width,
                 widths,
-                |(s, e)| {
-                    if keep_going {
-                        keep_going = f(
-                            row_ix,
-                            RawRow {
-                                start: saturating_u32(s),
-                                end: saturating_u32(e),
-                                line_index,
-                            },
-                            first_in_line,
-                        );
-                        row_ix += 1;
-                        first_in_line = false;
+                &mut |s, e| {
+                    // The next block starts inside this line: its rows are not ours.
+                    if s >= end && !is_last {
+                        return false;
                     }
+                    let keep = f(
+                        row_ix,
+                        RawRow {
+                            start: saturating_u32(s),
+                            end: saturating_u32(e),
+                            line_index,
+                        },
+                        first,
+                    );
+                    row_ix += 1;
+                    first = false;
+                    stopped = !keep;
+                    keep
                 },
             );
-            if !keep_going {
+            let Some(line_end) = line_end else {
+                return true;
+            };
+            if stopped || line_end >= bytes.len() {
                 return true;
             }
             line_index += 1;
-            pos = if bytes[line_end] == b'\r' && line_end + 1 < end && bytes[line_end + 1] == b'\n'
-            {
+            at_line_start = true;
+            pos = if bytes[line_end] == b'\r' && bytes.get(line_end + 1) == Some(&b'\n') {
                 line_end + 2
             } else {
                 line_end + 1
             };
         }
-
-        if is_last {
-            let mut first_in_line = true;
-            let mut keep_going = true;
-            for_each_wrapped(
-                content,
-                pos,
-                end,
-                self.wrap_cols,
-                self.tab_width,
-                widths,
-                |(s, e)| {
-                    if keep_going {
-                        keep_going = f(
-                            row_ix,
-                            RawRow {
-                                start: saturating_u32(s),
-                                end: saturating_u32(e),
-                                line_index,
-                            },
-                            first_in_line,
-                        );
-                        row_ix += 1;
-                        first_in_line = false;
-                    }
-                },
-            );
-        }
         true
     }
 
-    /// Look up the [`RawRow`] at `row_ix` in O(log(N/64) + 64), zero heap allocations.
+    /// Look up the [`RawRow`] at `row_ix` in O(log(blocks) + one block), zero heap allocations.
     /// Falls back to the nearest block start if `content` is omitted or is
     /// not the text this index was built for; that fallback is clamped to a
     /// char boundary of `content` when given, so callers can use it as an
@@ -2203,7 +2316,9 @@ impl RawRowIndex {
                 ix < row_ix
             }
         });
-        if !fits {
+        // A row the block should hold but doesn't means `content` is not the
+        // text the index was built for: stay near it rather than give up.
+        if !fits || found.is_none() {
             return Some(fallback());
         }
         found
@@ -2301,19 +2416,27 @@ impl RawRowIndex {
                 line => line_start_at(content, line - 1),
             },
         };
-        let first_blk = self
+        let mut first_blk = self
             .blocks
             .partition_point(|blk| (blk.byte_start as usize) <= safe_start)
             .saturating_sub(1);
+        // Rescan from a line start: a checkpoint inside a line can't be resumed.
+        while first_blk > 0 && self.blocks[first_blk].mid_line {
+            first_blk -= 1;
+        }
         let re_start = self.blocks[first_blk].byte_start as usize;
         let base_row = self.blocks[first_blk].row_start as usize;
         let base_line = self.blocks[first_blk].line_start;
 
         // Pick the first old block strictly after `old_range.end + 1` so both
         // bytes of any preceding `\r\n` line ending were untouched by the edit.
-        let end_blk = self
+        let mut end_blk = self
             .blocks
             .partition_point(|blk| (blk.byte_start as usize) <= old_range.end.saturating_add(1));
+        // Resume at a line start too; the rescan rebuilds checkpoints inside lines.
+        while end_blk < self.blocks.len() && self.blocks[end_blk].mid_line {
+            end_blk += 1;
+        }
 
         if end_blk < self.blocks.len() {
             let old_resume = self.blocks[end_blk].byte_start as usize;
@@ -2992,6 +3115,117 @@ mod tests {
             idx = RawRowIndex::build(&edge, 80, 4, &widths);
         }
         verify(&idx, &edge, 80, 4);
+    }
+
+    /// Lines that wrap to far more than one block's rows get checkpoints
+    /// inside them; rows read from any of them, before and after edits, must
+    /// match a full rebuild.
+    #[test]
+    fn raw_row_index_long_wrapped_lines_match_full_rows() {
+        let pieces = ["word ", "longerword ", "é ", "ក", "\t", "x", "  "];
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n.max(1)
+        };
+        let widths = CharWidths::uniform();
+        let long_line = |next: &mut dyn FnMut(usize) -> usize, len: usize| {
+            let mut line = String::new();
+            while line.len() < len {
+                line.push_str(pieces[next(pieces.len())]);
+            }
+            line
+        };
+        let verify = |idx: &RawRowIndex, text: &str, wrap_cols: usize, tab_width: usize| {
+            let expected = raw_rows_measured(text, wrap_cols, tab_width, &widths);
+            assert_eq!(idx.len(), expected.len());
+            let mut streamed = Vec::new();
+            idx.for_each_row_in_range(0..idx.len(), text, &widths, |ix, row, at_start| {
+                let exp_start = ix == 0 || expected[ix - 1].line_index != expected[ix].line_index;
+                assert_eq!(at_start, exp_start, "at_line_start row {ix}");
+                streamed.push(row);
+            });
+            assert_eq!(streamed, expected);
+            for (ix, row) in expected.iter().enumerate().step_by(13) {
+                assert_eq!(idx.row_at(ix, Some(text), &widths), Some(*row), "row {ix}");
+            }
+            // Ranges that start and end inside blocks.
+            for start in [1, 255, 256, 257, expected.len() / 2] {
+                let end = (start + 300).min(expected.len());
+                let mut got = Vec::new();
+                idx.for_each_row_in_range(start..end, text, &widths, |_, r, _| got.push(r));
+                assert_eq!(got, expected[start.min(end)..end], "range {start}..{end}");
+            }
+            for off in (0..=text.len()).step_by(97).chain([text.len()]) {
+                let exp = expected
+                    .partition_point(|r| r.byte_start() <= off)
+                    .saturating_sub(1);
+                assert_eq!(idx.row_index_for_offset(off, Some(text), &widths), exp);
+            }
+        };
+
+        for (round, wrap_cols) in [20usize, 40, 80].into_iter().enumerate() {
+            let tab_width = [0usize, 4][round % 2];
+            let mut text = String::new();
+            for i in 0..6 {
+                if i % 2 == 0 {
+                    text.push_str(&long_line(&mut next, 12_000));
+                } else {
+                    text.push_str("short line");
+                }
+                text.push_str(if i == 3 { "\r\n" } else { "\n" });
+            }
+            text.push_str(&long_line(&mut next, 9_000));
+            let mut idx = RawRowIndex::build(&text, wrap_cols, tab_width, &widths);
+            assert!(
+                idx.blocks.iter().any(|b| b.mid_line),
+                "long lines get checkpoints"
+            );
+            verify(&idx, &text, wrap_cols, tab_width);
+            for _ in 0..12 {
+                let start = floor_char_boundary(&text, next(text.len() + 1));
+                let end = floor_char_boundary(&text, start + next(30)).max(start);
+                let insert = ["", "a", " ", "\n", "é", "longerword ", "\r\n", "\t"][next(8)];
+                text.replace_range(start..end, insert);
+                if idx
+                    .patch(&text, start..end, insert.len(), &widths)
+                    .is_none()
+                {
+                    idx = RawRowIndex::build(&text, wrap_cols, tab_width, &widths);
+                }
+                verify(&idx, &text, wrap_cols, tab_width);
+            }
+        }
+    }
+
+    /// Drawing a few rows in the middle of a huge one-line file must not
+    /// rewrap the line from its start (or to its end) every time.
+    #[test]
+    fn raw_row_index_rows_mid_huge_line_skip_the_rest_of_it() {
+        let widths = CharWidths::uniform();
+        let text = "lorem ipsum dolor sit amet ".repeat(8 * 1024 * 1024 / 27);
+        let idx = RawRowIndex::build(&text, 80, 4, &widths);
+        let mid = idx.len() / 2;
+
+        let started = std::time::Instant::now();
+        let full_rows = count_wrapped(&text, 0, text.len(), 80, 4, &widths);
+        let full = started.elapsed();
+        assert_eq!(full_rows, idx.len());
+
+        let started = std::time::Instant::now();
+        let mut seen = 0usize;
+        for i in 0..20 {
+            idx.for_each_row_in_range(mid + i..mid + i + 60, &text, &widths, |_, _, _| seen += 1);
+            let _ = idx.row_at(mid + i * 7, Some(&text), &widths);
+        }
+        let partial = started.elapsed();
+        assert_eq!(seen, 20 * 60);
+        assert!(
+            partial * 2 < full,
+            "20 mid-line lookups took {partial:?}, one full wrap {full:?}"
+        );
     }
 
     /// An index from an earlier paint can be asked about other text of the

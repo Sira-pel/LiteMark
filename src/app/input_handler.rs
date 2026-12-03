@@ -576,7 +576,7 @@ impl EntityInputHandler for LiteMarkApp {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let parsed = self.wysiwyg_parsed();
-        let content = self.active_tab().map(|tab| tab.content.as_str());
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let utf8 = {
             let paint = self.editor_paint.borrow();
             index_for_position_in(&paint, parsed.as_deref(), content, point)?

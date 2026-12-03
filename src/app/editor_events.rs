@@ -516,7 +516,7 @@ impl LiteMarkApp {
         let follow_links = (event.modifiers.control || event.modifiers.platform)
             && self.effective_view_mode() == ViewMode::Wysiwyg;
         let parsed = self.wysiwyg_parsed();
-        let content = self.active_tab().map(|tab| tab.content.as_str());
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let (offset, clicked_link, padded_col) = {
             let paint = self.editor_paint.borrow();
             let off = index_for_position_in(&paint, parsed.as_deref(), content, event.position);
@@ -688,7 +688,7 @@ impl LiteMarkApp {
             return;
         }
         let parsed = self.wysiwyg_parsed();
-        let content = self.active_tab().map(|tab| tab.content.as_str());
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let offset = {
             let paint = self.editor_paint.borrow();
             index_for_position_in(&paint, parsed.as_deref(), content, event.position)
@@ -724,7 +724,7 @@ impl LiteMarkApp {
         }
 
         let parsed = self.wysiwyg_parsed();
-        let content = self.active_tab().map(|tab| tab.content.as_str());
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let offset = {
             let paint = self.editor_paint.borrow();
             index_for_position_in(&paint, parsed.as_deref(), content, event.position)

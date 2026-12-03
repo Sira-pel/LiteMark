@@ -479,6 +479,16 @@ fn count_window_words(prefix: Option<char>, mid: &str, suffix: Option<char>) -> 
     words
 }
 
+/// A tab's text with the `(tab id, revision)` it was read at, so layout
+/// cached for one text is never applied to another that merely has the same
+/// length (another tab, or the text after a same-length edit).
+#[derive(Debug, Clone, Copy)]
+pub struct TabText<'a> {
+    pub tab_id: &'a str,
+    pub revision: u64,
+    pub text: &'a str,
+}
+
 #[derive(Debug, Clone)]
 pub struct DocumentTab {
     pub id: String,
@@ -567,6 +577,15 @@ pub struct DocumentTab {
 }
 
 impl DocumentTab {
+    /// The text with its `(id, revision)`, for lookups in cached layout.
+    pub fn tab_text(&self) -> TabText<'_> {
+        TabText {
+            tab_id: &self.id,
+            revision: self.revision,
+            text: &self.content,
+        }
+    }
+
     pub fn new(
         id: String,
         title: String,

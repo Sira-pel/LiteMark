@@ -236,7 +236,7 @@ fn a_far_image_keeps_its_height_without_being_loaded() {
     redraw(&mut cx);
     let (y, h, last_y) = view.update(&mut cx, |app, _| {
         let parsed = app.active_tab_mut().map(|t| t.parsed());
-        let content = app.active_tab().map(|t| t.content.as_str());
+        let content = app.active_tab().map(|t| t.tab_text());
         let mut paint = app.editor_paint.borrow_mut();
         assert!(
             paint.rows.iter().all(|r| r.byte_start() != start),

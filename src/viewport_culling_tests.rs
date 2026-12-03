@@ -1022,7 +1022,7 @@ fn offscreen_thumbnail_image_rows_prepopulate_height_estimate() {
 
     let (initial_total, thumb_slot_h) = view.update(&mut cx, |app, _cx| {
         let parsed = app.active_tab_mut().expect("tab").parsed();
-        let content = app.active_tab().map(|t| t.content.as_str());
+        let content = app.active_tab().map(|t| t.tab_text());
         let mut paint = app.editor_paint.borrow_mut();
         let (_, h) = paint
             .row_y_for_offset(thumb_offset, Some(&parsed), content)
@@ -1119,7 +1119,7 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
 
     view.update(&mut cx, |app, _cx| {
         let parsed = app.active_tab_mut().expect("tab").parsed();
-        let content = app.active_tab().map(|t| t.content.as_str());
+        let content = app.active_tab().map(|t| t.tab_text());
         let paint = app.editor_paint.borrow();
         let bounds = paint.bounds.expect("editor bounds");
         let first = paint.rows.first().expect("first materialized row");
@@ -1181,7 +1181,7 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
 
     view.update(&mut cx, |app, _cx| {
         let parsed = app.active_tab_mut().expect("tab").parsed();
-        let content = app.active_tab().map(|t| t.content.as_str());
+        let content = app.active_tab().map(|t| t.tab_text());
         let paint = app.editor_paint.borrow();
         let bounds = paint.bounds.expect("editor bounds");
         let gap = paint

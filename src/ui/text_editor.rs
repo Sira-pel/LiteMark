@@ -23,7 +23,7 @@ use crate::model::text_ops::{
     count_line_endings, visual_row_count_measured, visual_rows_measured, Caret, CharWidths,
     RawRowIndex,
 };
-use crate::model::ViewMode;
+use crate::model::{TabText, ViewMode};
 use crate::theme::sz;
 
 use super::note_images::{
@@ -1032,6 +1032,21 @@ impl Default for EditorPaint {
 }
 
 impl EditorPaint {
+    /// The Raw row index from the last paint, with `content`'s text, when that
+    /// index was built for exactly this tab and revision. Hit tests and
+    /// scrolls can run before the next paint (after an edit, or right after
+    /// switching tabs); an index for other text must not be used then, even
+    /// if the lengths match.
+    fn raw_rows_for_text<'a>(
+        &'a self,
+        content: Option<TabText<'a>>,
+    ) -> Option<(&'a RawRowIndex, &'a str)> {
+        let ((tab_id, revision), _, _, rows) = self.layout_cache.raw_rows.as_ref()?;
+        let content = content?;
+        (tab_id == content.tab_id && *revision == content.revision)
+            .then_some((&**rows, content.text))
+    }
+
     /// Window-space `(origin.y, line_height)` for the row holding `offset`,
     /// falling back to `raw_rows` / `HeightEstimates` when `offset` is outside
     /// the materialized `paint.rows` band.
@@ -1039,7 +1054,7 @@ impl EditorPaint {
         &mut self,
         offset: usize,
         parsed: Option<&ParsedDocument>,
-        content: Option<&str>,
+        content: Option<TabText<'_>>,
     ) -> Option<(Pixels, Pixels)> {
         if let Some(row) = row_at_or_before(&self.rows, offset) {
             if (offset >= row.byte_start() && offset <= row.byte_end()) || self.doc_line_count == 0
@@ -1048,8 +1063,8 @@ impl EditorPaint {
             }
         }
         if self.painted_view_mode == ViewMode::Raw {
-            let (_, _, _, ref raw_rows) = self.layout_cache.raw_rows.as_ref()?;
-            let ix = raw_rows.row_index_for_offset(offset, content, &self.layout_cache.widths);
+            let (raw_rows, text) = self.raw_rows_for_text(content)?;
+            let ix = raw_rows.row_index_for_offset(offset, Some(text), &self.layout_cache.widths);
             return Some((
                 self.content_top + self.line_height * ix as f32,
                 self.line_height,
@@ -1358,7 +1373,7 @@ pub fn index_for_position(paint: &EditorPaint, position: Point<Pixels>) -> Optio
 pub fn index_for_position_in(
     paint: &EditorPaint,
     parsed: Option<&ParsedDocument>,
-    content: Option<&str>,
+    content: Option<TabText<'_>>,
     position: Point<Pixels>,
 ) -> Option<usize> {
     let bounds = paint.bounds?;
@@ -2009,7 +2024,7 @@ fn wysiwyg_offset_at_y(
 fn index_in_rows(
     paint: &EditorPaint,
     parsed: Option<&ParsedDocument>,
-    content: Option<&str>,
+    content: Option<TabText<'_>>,
     position: Point<Pixels>,
 ) -> usize {
     if paint.rows.is_empty() {
@@ -2019,7 +2034,7 @@ fn index_in_rows(
         let first = &paint.rows[0];
         if first.byte_start() > 0 && paint.doc_line_count > 0 {
             if paint.painted_view_mode == ViewMode::Raw {
-                if let Some((_, _, _, ref raw_rows)) = paint.layout_cache.raw_rows {
+                if let Some((raw_rows, text)) = paint.raw_rows_for_text(content) {
                     let row_ix = if position.y <= paint.content_top {
                         0
                     } else {
@@ -2028,7 +2043,7 @@ fn index_in_rows(
                     };
                     if let Some(r) = raw_rows.row_at(
                         row_ix.min(raw_rows.len().saturating_sub(1)),
-                        content,
+                        Some(text),
                         &paint.layout_cache.widths,
                     ) {
                         return r.byte_start();
@@ -2051,18 +2066,20 @@ fn index_in_rows(
             && last.byte_end() < paint.last_row_byte_end
         {
             if paint.painted_view_mode == ViewMode::Raw {
-                if let Some((_, _, _, ref raw_rows)) = paint.layout_cache.raw_rows {
+                if let Some((raw_rows, text)) = paint.raw_rows_for_text(content) {
                     let row_ix = ((position.y - paint.content_top) / paint.line_height.max(px(1.0)))
                         .floor() as usize;
                     if let Some(r) = raw_rows.row_at(
                         row_ix.min(raw_rows.len().saturating_sub(1)),
-                        content,
+                        Some(text),
                         &paint.layout_cache.widths,
                     ) {
                         return r.byte_end();
                     }
                 }
-                return paint.last_row_byte_end;
+                // No index for this text (it changed since the last paint):
+                // stay at the last painted row instead of jumping to the end.
+                return last.byte_end();
             }
             if let Some(off) = wysiwyg_offset_at_y(paint, parsed, position.y, true) {
                 return off;
@@ -2081,13 +2098,13 @@ fn index_in_rows(
         if let Some(next) = paint.rows.get(chosen + 1) {
             if next.line_index > row.line_index + 1 {
                 if paint.painted_view_mode == ViewMode::Raw {
-                    if let Some((_, _, _, ref raw_rows)) = paint.layout_cache.raw_rows {
+                    if let Some((raw_rows, text)) = paint.raw_rows_for_text(content) {
                         let row_ix = ((position.y - paint.content_top)
                             / paint.line_height.max(px(1.0)))
                         .floor() as usize;
                         if let Some(r) = raw_rows.row_at(
                             row_ix.min(raw_rows.len().saturating_sub(1)),
-                            content,
+                            Some(text),
                             &paint.layout_cache.widths,
                         ) {
                             return r.byte_start();
@@ -6224,6 +6241,47 @@ fn paint_ranges_mapped(
 
 #[cfg(test)]
 mod tests {
+
+    /// The Raw row index from the last paint answers only for the exact tab
+    /// and revision it was built from, not for other text of the same length.
+    #[test]
+    fn raw_rows_from_last_paint_only_answer_for_their_own_revision() {
+        use crate::model::text_ops::{CharWidths, RawRowIndex};
+        use crate::model::{TabText, ViewMode};
+        use gpui::px;
+
+        let built = "a\n".repeat(200);
+        let widths = CharWidths::uniform();
+        let mut paint = super::EditorPaint {
+            painted_view_mode: ViewMode::Raw,
+            line_height: px(10.0),
+            ..Default::default()
+        };
+        paint.layout_cache.raw_rows = Some((
+            ("tab-1".to_string(), 7),
+            80,
+            4,
+            std::rc::Rc::new(RawRowIndex::build(&built, 80, 4, &widths)),
+        ));
+        let text = |tab_id, revision, text| {
+            Some(TabText {
+                tab_id,
+                revision,
+                text,
+            })
+        };
+
+        let (y, _) = paint
+            .row_y_for_offset(150, None, text("tab-1", 7, &built))
+            .expect("index matches");
+        assert_eq!(y, px(750.0), "row 75 at 10px per row");
+
+        let stale = format!("a{}{}", "\u{e9}".repeat(64), &built[129..]);
+        assert_eq!(stale.len(), built.len());
+        for other in [text("tab-1", 8, &stale), text("tab-2", 7, &stale)] {
+            assert!(paint.row_y_for_offset(150, None, other).is_none());
+        }
+    }
 
     #[test]
     fn height_estimates_reset_gives_back_memory_for_a_much_smaller_document() {
