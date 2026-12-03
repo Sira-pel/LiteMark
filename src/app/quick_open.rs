@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::model::quick_open::*;
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 /// Wait this long after the last keystroke before searching note contents.
@@ -174,6 +176,7 @@ impl LiteMarkApp {
             return;
         }
         if let Some(open) = self.quick_open.as_mut() {
+            open.contents.clear();
             open.searching = true;
         }
         cx.spawn(async move |this, cx| {
@@ -185,19 +188,9 @@ impl LiteMarkApp {
             }
             // Snapshot the file list only for the query that survived the
             // debounce, not on every keystroke.
-            let Ok((files, root, unsaved)) = this.update(cx, |this, _| {
-                let files: Vec<PathBuf> = this
-                    .workspace
-                    .files
-                    .iter()
-                    .filter(|file| file.file_type != FileType::Pdf)
-                    .map(|file| file.path.clone())
-                    .collect();
-                (
-                    files,
-                    this.workspace.folder_path.clone(),
-                    this.unsaved_note_texts(),
-                )
+            let Ok((files, unsaved, root)) = this.update(cx, |this, _| {
+                let (files, unsaved) = this.content_search_snapshot();
+                (files, unsaved, this.workspace.folder_path.clone())
             }) else {
                 return;
             };
@@ -211,8 +204,8 @@ impl LiteMarkApp {
                         &root,
                         &search_query,
                         |path: &Path| match unsaved.get(path) {
-                            Some(text) => searchable_text(text),
-                            None => read_searchable(path),
+                            Some(text) => Some(Cow::Borrowed(text.as_str())),
+                            None => read_searchable(path).map(Cow::Owned),
                         },
                         || stale.load(Ordering::SeqCst) != ticket,
                         MAX_HITS_PER_NOTE,
@@ -274,13 +267,12 @@ impl LiteMarkApp {
         query: String,
         cx: &mut Context<Self>,
     ) {
-        self.open_recent(hit.path.clone(), cx);
-        let opened = self
-            .active_tab()
-            .is_some_and(|tab| tab.file_path.as_deref() == Some(hit.path.as_path()));
-        if !opened {
-            return;
-        }
+        self.open_recent_then(hit.path.clone(), cx, move |this, cx| {
+            this.select_content_hit(hit, query, cx);
+        });
+    }
+
+    fn select_content_hit(&mut self, hit: ContentHit, query: String, cx: &mut Context<Self>) {
         self.find_term = query.clone();
         // The content search ignores case, so the find bar must too, or the
         // hit it found may not be among the find bar's matches.
@@ -320,27 +312,34 @@ impl LiteMarkApp {
             self.scroll_selection_into_view();
         }
     }
-}
 
-impl LiteMarkApp {
-    /// The text of open notes whose file doesn't hold it yet (unsaved edits,
-    /// or a save still being written), by path. The content search reads
-    /// these instead of the file, so it finds what the user sees. Only
-    /// these notes are copied; an unedited tab matches its file.
-    pub(crate) fn unsaved_note_texts(&self) -> std::collections::HashMap<PathBuf, String> {
-        self.tabs
+    /// Keep workspace order and snapshot a dirty tab only if it will be searched.
+    fn content_search_snapshot(&self) -> (Vec<PathBuf>, HashMap<PathBuf, String>) {
+        let dirty: HashMap<&Path, &str> = self
+            .tabs
             .iter()
             .filter(|tab| !tab.deferred_load && tab.file_type != FileType::Pdf)
             .filter(|tab| tab.is_modified || self.saves_in_flight.contains(&tab.id))
-            .filter_map(|tab| Some((tab.file_path.clone()?, tab.content.clone())))
-            .collect()
+            .filter_map(|tab| Some((tab.file_path.as_deref()?, tab.content.as_str())))
+            .collect();
+        let mut unsaved = HashMap::new();
+        let files = self
+            .workspace
+            .files
+            .iter()
+            .filter(|file| file.file_type != FileType::Pdf)
+            .filter_map(|file| {
+                if let Some(&text) = dirty.get(file.path.as_path()) {
+                    if text.len() as u64 > MAX_SEARCH_BYTES {
+                        return None;
+                    }
+                    unsaved.insert(file.path.clone(), text.to_owned());
+                }
+                Some(file.path.clone())
+            })
+            .collect();
+        (files, unsaved)
     }
-}
-
-/// An open note's text for the content search, under the same size limit
-/// as a file read from disk.
-fn searchable_text(text: &str) -> Option<String> {
-    (text.len() as u64 <= MAX_SEARCH_BYTES).then(|| text.to_string())
 }
 
 /// A note's text for the content search, or `None` for one that is too big,

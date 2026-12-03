@@ -160,12 +160,20 @@ fn a_stale_search_is_dropped_when_the_query_changes() {
 
 #[std_test]
 fn enter_on_a_contents_hit_selects_the_match_and_fills_the_find_bar() {
-    let fixture = Fixture::new("hit");
+    check_contents_hit(false);
+    check_contents_hit(true);
+}
+
+fn check_contents_hit(background_read: bool) {
+    let fixture = Fixture::new(if background_read { "hit-async" } else { "hit" });
     let mut cx = TestAppContext::single();
     let (view, cx) = app_in(&fixture, &mut cx);
+    let path = fixture.root.join("projects").join("beta plan.md");
     view.update(cx, |app, cx| {
+        if background_read {
+            app.async_read_bytes = 0;
+        }
         app.open_quick_open(QuickMode::Contents, cx);
-        let path = fixture.root.join("projects").join("beta plan.md");
         let hits = search_contents(
             std::slice::from_ref(&path),
             &fixture.root,
@@ -181,8 +189,13 @@ fn enter_on_a_contents_hit_selects_the_match_and_fills_the_find_bar() {
         open.contents = hits;
 
         app.quick_open_activate(None, cx);
-
         assert!(app.quick_open.is_none());
+        if background_read {
+            assert_eq!(app.note_loading.as_ref(), Some(&path));
+        }
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, _cx| {
         assert_eq!(app.find_term, "needle");
         assert!(app.show_find_replace);
         let tab = app.active_tab().unwrap();
@@ -246,11 +259,38 @@ fn contents_search_sees_unsaved_edits_in_open_notes() {
         assert_eq!(open.contents[0].name, "alpha.md");
         // Text that is only in the old file is no longer found there.
         app.quick_open_query_changed("nothing here".into(), cx);
+        // Enter during the debounce must not open the previous query's hit.
+        app.quick_open_activate(None, cx);
+        assert!(app.quick_open.as_ref().unwrap().searching);
     });
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(400));
     cx.run_until_parked();
     view.read_with(cx, |app, _| {
         assert!(app.quick_open.as_ref().unwrap().contents.is_empty());
+    });
+}
+
+#[std_test]
+fn an_oversized_dirty_note_does_not_fall_back_to_its_smaller_file() {
+    let fixture = Fixture::new("oversized");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    view.update(cx, |app, cx| {
+        let path = fixture.root.join("alpha.md");
+        app.open_loaded_tab("alpha.md".into(), String::new(), Some(path), None);
+        let tab = app.active_tab_mut().unwrap();
+        tab.content = "z".repeat(crate::model::quick_open::MAX_SEARCH_BYTES as usize + 1);
+        tab.is_modified = true;
+        app.open_quick_open(QuickMode::Contents, cx);
+        app.quick_open_query_changed("nothing here".into(), cx);
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    view.read_with(cx, |app, _| {
+        let open = app.quick_open.as_ref().unwrap();
+        assert!(!open.searching);
+        assert!(open.contents.is_empty());
     });
 }

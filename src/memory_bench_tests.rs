@@ -1,6 +1,6 @@
 //! Manual benchmark: heap bytes a large note costs, split by what holds them.
 //! Run with
-//! `cargo test --release bench_note_heap -- --ignored --nocapture --test-threads=1`.
+//! `cargo test --release --features heap-count bench_note_heap -- --ignored --nocapture --test-threads=1`.
 
 use super::*;
 use crate::heap_counter::live_bytes;
@@ -77,10 +77,10 @@ fn bench_note_heap() {
         .flat_map(|s| [ViewMode::Raw, ViewMode::Wysiwyg].map(|m| (s, m)))
     {
         eprintln!("== {name} / {mode:?}");
-        let doc = gen(20_000);
-        let doc_len = doc.len() as isize;
         let mut tcx = TestAppContext::single();
         let base = live_bytes();
+        let doc = gen(20_000);
+        let doc_len = doc.len() as isize;
         let (view, cx) = tcx.add_window_view(|_window, cx| {
             let mut app = LiteMarkApp::test_new(&doc, cx);
             app.settings.view_mode = mode;
@@ -132,7 +132,6 @@ fn bench_note_heap() {
                 std::mem::size_of_val(&doc.meta.checkpoints[0]),
             );
             let mut hist = std::collections::BTreeMap::<String, usize>::new();
-            let (mut len_sum, mut cap_sum) = (0usize, 0usize);
             for l in &doc.lines {
                 let h_count = usize::from(l.prefix_hidden) + l.hidden_ranges.len();
                 let key = format!(
@@ -146,13 +145,10 @@ fn bench_note_heap() {
                     (l.display_owned_len_for_bench() > 0) as u8
                 );
                 *hist.entry(key).or_default() += 1;
-                len_sum += h_count + l.inline_pairs().len() + l.styled_segments().len();
-                cap_sum += l.hidden_ranges.len() + l.inline_pairs().len() + l.styled_segments().len();
             }
             for (k, v) in hist {
                 eprintln!("    {v:>7} x {k}");
             }
-            eprintln!("  vec len {len_sum} vs capacity {cap_sum}");
             drop(doc);
             tab.release_parse_cache();
             let parsed = before - live_bytes();
@@ -216,7 +212,6 @@ fn bench_two_large_tabs() {
     std::fs::create_dir_all(&dir).unwrap();
     let second = dir.join("second.md");
     std::fs::write(&second, sample_note(20_000)).unwrap();
-    let first = sample_note(80_000);
     let report = |step: &str, base: (isize, isize)| {
         eprintln!(
             "{step:<28} live {} in {:>9} allocations",
@@ -226,6 +221,7 @@ fn bench_two_large_tabs() {
     };
     let mut tcx = TestAppContext::single();
     let base = (live_bytes(), live_allocs());
+    let first = sample_note(80_000);
     let (view, cx) = tcx.add_window_view(|_window, cx| {
         let mut app = LiteMarkApp::test_new(&first, cx);
         app.settings.view_mode = ViewMode::Raw;

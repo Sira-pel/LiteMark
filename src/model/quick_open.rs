@@ -3,6 +3,7 @@
 //! the app.
 
 use super::recent_notes::{recent_note_label, recent_note_label_parts};
+use super::text_ops::Matcher;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -394,20 +395,14 @@ pub struct ContentHit {
 }
 
 /// One line cut down for display, with the matches moved to fit it.
-fn snippet(line: &str, hits: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
+fn snippet(line: &str, first: Range<usize>, matcher: &Matcher) -> (String, Vec<Range<usize>>) {
     let line = line.trim_end_matches(['\r', '\n']);
-    let first = hits.first().map_or(0, |h| h.start);
     // Drop leading blanks, then (for a long line) text before the match.
-    let mut start = line.len() - line.trim_start().len();
-    start = start.min(first);
-    let lead: Vec<usize> = line[start..first]
-        .char_indices()
-        .map(|(i, _)| start + i)
-        .collect();
-    let mut cut_front = false;
-    if lead.len() > SNIPPET_LEAD_CHARS {
-        start = lead[lead.len() - SNIPPET_LEAD_CHARS];
-        cut_front = true;
+    let prefix = &line[..first.start.min(line.len())];
+    let mut start = prefix.len() - prefix.trim_start().len();
+    let cut = prefix[start..].char_indices().rev().nth(SNIPPET_LEAD_CHARS);
+    if let Some((i, ch)) = cut {
+        start += i + ch.len_utf8();
     }
     let mut end = line.len();
     let mut cut_back = false;
@@ -416,7 +411,7 @@ fn snippet(line: &str, hits: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
         cut_back = true;
     }
     let mut text = String::new();
-    if cut_front {
+    if cut.is_some() {
         text.push('…');
     }
     let shift = text.len();
@@ -424,11 +419,16 @@ fn snippet(line: &str, hits: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
     if cut_back {
         text.push('…');
     }
-    let ranges = hits
-        .iter()
-        .filter(|h| h.start >= start && h.end <= end)
-        .map(|h| h.start - start + shift..h.end - start + shift)
-        .collect();
+    // Continue from the first match, stopping at the visible excerpt.
+    let mut ranges = Vec::new();
+    let mut next = Some(first);
+    while let Some(hit) = next {
+        if hit.end > end {
+            break;
+        }
+        ranges.push(hit.start - start + shift..hit.end - start + shift);
+        next = matcher.next(&line[..end], hit.end);
+    }
     (text, ranges)
 }
 
@@ -436,14 +436,13 @@ fn snippet(line: &str, hits: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
 /// Line number (1-based), first match in the line, shown text and its highlights.
 type LineMatch = (usize, Range<usize>, String, Vec<Range<usize>>);
 
-fn lines_matching(text: &str, needle: &str, max: usize) -> Vec<LineMatch> {
+fn lines_matching(text: &str, matcher: &Matcher, max: usize) -> Vec<LineMatch> {
     let mut out = Vec::new();
     for (index, line) in text.split('\n').enumerate() {
-        let hits = super::text_ops::find_matches_lowered(line, needle);
-        let Some(first) = hits.first().cloned() else {
+        let Some(first) = matcher.next(line, 0) else {
             continue;
         };
-        let (shown, ranges) = snippet(line, &hits);
+        let (shown, ranges) = snippet(line, first.clone(), matcher);
         out.push((index + 1, first, shown, ranges));
         if out.len() >= max {
             break;
@@ -459,21 +458,24 @@ fn lines_matching(text: &str, needle: &str, max: usize) -> Vec<LineMatch> {
 /// most `per_note` lines come from one note and `max_total` in all, after
 /// which the search stops. `stop` is polled between notes so a superseded
 /// search ends early.
-pub fn search_contents(
+pub fn search_contents<T: AsRef<str>>(
     files: &[PathBuf],
     workspace: &Path,
     query: &str,
-    read: impl Fn(&Path) -> Option<String> + Sync,
+    read: impl Fn(&Path) -> Option<T> + Sync,
     stop: impl Fn() -> bool + Sync,
     per_note: usize,
     max_total: usize,
 ) -> Vec<ContentHit> {
     let mut out = Vec::new();
-    if query.is_empty() {
+    if per_note == 0 || max_total == 0 || files.is_empty() || stop() {
         return out;
     }
-    let needle = query.to_lowercase();
-    let search = |path: &PathBuf| read(path).map(|text| lines_matching(&text, &needle, per_note));
+    let Some(matcher) = Matcher::new(query, false) else {
+        return out;
+    };
+    let search =
+        |path: &PathBuf| read(path).map(|text| lines_matching(text.as_ref(), &matcher, per_note));
     // A few workers pull note indices off a counter and fill one slot per
     // note; this thread takes the slots in the order given and applies the
     // caps, so the result is the same as a sequential search, with the
@@ -686,6 +688,7 @@ mod tests {
                 _ => Some(format!("line {i}\nno match here")),
             }
         };
+        let matcher = Matcher::new("hit", false).unwrap();
         for (per_note, max_total) in [(3, 200), (2, 7), (1, 1), (4, 5), (3, 0)] {
             let got = search_contents(
                 &list,
@@ -704,7 +707,7 @@ mod tests {
                 }
                 let Some(text) = text_of(path) else { continue };
                 let room = per_note.min(max_total - want.len());
-                for (line, ..) in lines_matching(&text, "hit", room) {
+                for (line, ..) in lines_matching(&text, &matcher, room) {
                     want.push((path.clone(), line));
                 }
             }
@@ -735,11 +738,12 @@ mod tests {
             })
             .collect();
         let read = |p: &Path| std::fs::read_to_string(p).ok();
+        let matcher = Matcher::new("needle", false).unwrap();
         let t = std::time::Instant::now();
         let mut sequential = 0;
         for p in &list {
             if let Some(text) = read(p) {
-                sequential += lines_matching(&text, "needle", 3).len();
+                sequential += lines_matching(&text, &matcher, 3).len();
             }
         }
         let sequential_time = t.elapsed();
@@ -829,10 +833,23 @@ mod tests {
     #[test]
     fn long_lines_are_cut_around_the_match() {
         let line = format!("{}needle{}", "x".repeat(300), "y".repeat(300));
-        let (shown, ranges) = snippet(&line, std::slice::from_ref(&(300..306)));
+        let (shown, ranges) = snippet(&line, 300..306, &Matcher::new("needle", false).unwrap());
         assert!(shown.starts_with('…') && shown.ends_with('…'));
         assert_eq!(&shown[ranges[0].clone()], "needle");
         assert!(shown.chars().count() < 200);
+    }
+
+    #[test]
+    fn workspace_search_highlights_only_the_visible_part_of_a_dense_line() {
+        let text = "x".repeat(MAX_SEARCH_BYTES as usize);
+        let hits = lines_matching(&text, &Matcher::new("x", false).unwrap(), 3);
+        assert_eq!(hits.len(), 1);
+        let (line, first, shown, highlights) = &hits[0];
+        assert_eq!(*line, 1);
+        assert_eq!(*first, 0..1);
+        assert_eq!(shown, &format!("{}…", "x".repeat(SNIPPET_CHARS)));
+        assert_eq!(highlights.len(), SNIPPET_CHARS);
+        assert!(highlights.iter().enumerate().all(|(i, h)| *h == (i..i + 1)));
     }
 
     #[test]

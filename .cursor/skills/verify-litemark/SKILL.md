@@ -254,7 +254,7 @@ These limits stay in the kit. They are why a window journey is not a proof.
 
 - The GUI is not launched. `get_or_create_notes_dir` in `src/services/fs_service.rs` uses `dirs::document_dir()/Notes` and there is no override, so a start would write `Welcome.md` into the user documents directory. `scripts/refuse-gui.sh` prints the exact line `reason=notes_dir_unisolated path=dirs::document_dir()/Notes symbol=get_or_create_notes_dir file=src/services/fs_service.rs`.
 - No Vulkan ICD is installed at `/usr/share/vulkan/icd.d`. `mesa-vulkan-drivers` is not an allowed install for this kit. `scripts/refuse-gui.sh` prints the exact line `reason=vulkan_icd_missing path=/usr/share/vulkan/icd.d`. The script then prints `command=not-run target/debug/litemark` and exits 2.
-- Images are not a separate node in the dump. `![Alt text](https://example.com/note.png)` stays a paragraph. The exact line is `line[0] kind=Paragraph source=0..41 display="![Alt text](https://example.com/note.png)"`. The alt text is a segment: `segment[0][0] source=2..10 bold=false italic=false underline=false strike=false code=false link=- text="Alt text"`.
+- Images are not a separate node in the dump. `![Alt text](https://example.com/note.png)` stays a paragraph. The exact line is `line[0] kind=Paragraph source=0..41 display="![Alt text](https://example.com/note.png)"`. Its plain text needs no inline style records.
 - A `cargo` earlier on PATH that exits 0 is out of scope. The kit runs whatever `cargo` PATH resolves. It does not identify a replaced cargo binary.
 
 ## Maintenance

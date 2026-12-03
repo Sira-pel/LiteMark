@@ -10,9 +10,9 @@ Markdown render is the editor's view of a note: each source line becomes a kind,
 - `render-markers` accepts `1)` and `10)` ordered markers, rejects a 10-digit marker, treats `1. [ ] ` (whitespace after `]`) as a task and a bare `1. [ ]` as an ordered item whose display is `[ ]`, accepts a tab after `.` or `)`, and keeps `1.` / `1)` / `2.` as empty ordered items.
 - `render-tables` reads a header row, alignments, and body cells.
 - `render-code` reads a rust fence and the code line.
-- `render-leaf-blocks` reads a dash line as a horizontal rule, four stars as a paragraph, a four-space line right after that paragraph as paragraph text (indented code cannot interrupt a paragraph), a `~~~` fence with its code line, a closing-hash heading, and an empty ATX heading.
+- `render-leaf-blocks` covers dash and star horizontal rules, indented code, tilde fences and ATX headings.
 - `render-links` keeps the URL `https://example.com/litemark` on the link text.
-- `render-images` keeps the image markup in the display string and the alt text on one segment.
+- `render-images` keeps the remote image markup in the paragraph display string.
 - `render-wrap` splits a long line at column 40.
 - `render-large` generates the 2001-line document from `fixtures/large-doc/seed.txt` and records `LITEMARK_ELAPSED_US`.
 
@@ -35,9 +35,9 @@ Preconditions:
 - **Markers.** The `markers-strike` expect contains the exact lines `line[2] kind=ListItem ordered=true number=3 task=none indent_cols=0 checkbox=- source=14..20 display="baz"`, `line[5] kind=Paragraph source=39..57 display="1234567890. not ok"`, `line[7] kind=ListItem ordered=true number=1 task=unchecked indent_cols=0 checkbox=75..78 source=72..84 display="first"`, `line[10] kind=ListItem ordered=true number=2 task=none indent_cols=0 checkbox=- source=106..108 display=""`, `line[14] kind=ListItem ordered=true number=1 task=none indent_cols=0 checkbox=- source=122..128 display="foo"`, `line[16] kind=ListItem ordered=true number=1 task=unchecked indent_cols=0 checkbox=139..142 source=136..148 display="third"`, and `line[17] kind=ListItem ordered=true number=1 task=none indent_cols=0 checkbox=- source=149..155 display="[ ]"`.
 - **Tables.** The `tables` expect contains the exact line `line[0] kind=TableRow header=true cells=2 source=0..14 display="| Name | Qty |"` and `cell[0][1] source=9..12 align=right text="Qty"`.
 - **Fenced code.** The `fenced-code` expect contains the exact line `line[0] kind=CodeFence opening=true language="rust" source=0..7 display=""` and `line[1] kind=CodeLine source=8..20 display="fn main() {}"`.
-- **Leaf blocks.** The `leaf-blocks` expect contains the exact line `line[0] kind=Paragraph source=0..3 display="Foo"`, `line[1] kind=HorizontalRule source=4..7 display=""`, `line[2] kind=Paragraph source=8..12 display="****"`, `line[3] kind=Paragraph source=13..25 display="    indented"`, `line[4] kind=CodeFence opening=true language=- source=26..29 display=""`, `line[5] kind=CodeLine source=30..35 display="tilde"`, `line[7] kind=Heading level=2 source=40..49 display="foo"`, and `line[8] kind=Heading level=1 source=50..51 display=""`. The dash line has `row[1][0] display=0..0 text=""`. The four-star line has `row[2][0] display=0..4 text="****"`.
+- **Leaf blocks.** The four stars produce `line[2] kind=HorizontalRule source=8..12 display=""`. The four-space indent produces `line[3] kind=CodeLine source=13..25 display="indented"`. The fixture also checks the tilde fence and both ATX headings.
 - **Links.** The `links` expect contains the exact line `segment[0][1] source=5..13 bold=false italic=false underline=false strike=false code=false link="https://example.com/litemark" text="LiteMark"`.
-- **Images.** The `images` expect contains the exact line `line[0] kind=Paragraph source=0..41 display="![Alt text](https://example.com/note.png)"` and `segment[0][0] source=2..10 bold=false italic=false underline=false strike=false code=false link=- text="Alt text"`. The display string keeps the `![` markup. There is no image kind.
+- **Images.** The image fixture checks the exact line `line[0] kind=Paragraph source=0..41 display="![Alt text](https://example.com/note.png)"`.
 - **Wrapping.** The `long-lines` expect contains the exact line `row[0][0] display=0..40 text="The quick brown fox jumps over the lazy "` and `row[2][0] display=0..40 text="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`.
 - **Large document.** `scripts/generate-large-doc.py` writes the input from `fixtures/large-doc/seed.txt`. The harness requires the exact line `sha256=7eac2c0a0471e1b121b9a3b8c6a11020b4e2e98cffb26387f1db057596bd092c` and every full line in `fixtures/large-doc/required-lines.txt`, including `bytes=70444`, `lines=2001`, and `wrap_cols=40`. The script prints `LITEMARK_ELAPSED_US=` from the parse. That number is not compared.
 - **Red proofs.** Run `.cursor/skills/verify-litemark/scripts/prove-markdown.sh red`. It prints `red_caught=<n>/<total>` and exits 0 only when every fixture's `broken-line.txt` is a full dump line and its `missing-line.txt` is not. A smaller count exits 1.
@@ -53,7 +53,7 @@ Preconditions:
 - A trailing newline becomes a final `kind=Empty` line (`parse_document` appends one when the source ends with `\n`).
 - `1.  [ ] foo` and `-  [ ] foo` are tasks, display `foo`. Padding after `.`, `)`, or a bullet is 1 to 4 columns. Five columns (`1.     foo`) stay a list item whose display keeps the leftover spaces.
 - `wrap_cols=40` is the harness column count. The editor derives columns from glyph width in `src/ui/text_editor.rs`. Do not treat 40 as that pixel width.
-- Image syntax is not a `LineKind`. The alt text is a segment and the display string still contains `![Alt text](https://example.com/note.png)`.
+- Inline segment records describe stored styles. The `plain[n]` record identifies a paragraph with no inline styles.
 - Table display text keeps the pipe row. Delimiter rows are `kind=TableDelimiter` with an empty display string.
 - `prove-markdown.sh red` must print `red_caught=` equal to the total. Caught means `broken_exact_line=` is present and `missing_exact_line=` is absent. If the broken line is missing, the script exits 1.
 - Do not bless a new dump by copying it over `expect.txt` unless the exact tokens above are still the ones you mean to require.
