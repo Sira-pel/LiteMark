@@ -5,6 +5,7 @@ use crate::markdown::{atx_display_content_range, parse_document, LineKind, Parse
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// One heading of the outline.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineItem {
     /// 1 for `#` up to 6 for `######`.
@@ -17,25 +18,199 @@ pub struct OutlineItem {
     pub line_index: u32,
 }
 
+/// Compact heading index entry (`12 B`, `Copy`, zero per-heading heap allocations).
+/// The display title is extracted from the document's source line on demand
+/// (only for visible rows in the expanded outline card or `#anchor` jumps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutlineEntry {
+    /// Byte offset of the start of the heading line.
+    pub offset: u32,
+    /// 0-based line index of the heading.
+    pub line_index: u32,
+    /// Character count of the display title (clamped to `u16::MAX`), used to
+    /// size the expanded outline card without allocating strings.
+    pub char_len: u16,
+    /// 1 for `#` up to 6 for `######`.
+    pub level: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<OutlineEntry>() == 12);
+
+impl OutlineEntry {
+    #[inline]
+    pub fn offset(self) -> usize {
+        self.offset as usize
+    }
+}
+
+/// Outcome of an incremental Raw-mode outline patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlinePatch {
+    /// Only offsets/line indices shifted; heading list & titles are unchanged.
+    ShiftedOnly,
+    /// One or more headings were added, removed, or edited.
+    HeadingsChanged,
+    /// Fence structure may have changed; caller must rebuild from scratch.
+    Rebuild,
+}
+
+/// Extract a single ATX heading line's stripped display title from `content`
+/// starting at `offset`, borrowing zero-copy when the heading has no inline
+/// markup.
+#[cfg(test)]
+pub fn heading_display_text(content: &str, offset: usize) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = content.get(offset..) else {
+        return std::borrow::Cow::Borrowed("");
+    };
+    let line_end = memchr::memchr2(b'\n', b'\r', rest.as_bytes()).unwrap_or(rest.len());
+    let line = &rest[..line_end];
+    let Some((_, content_range)) = atx_display_content_range(line) else {
+        return std::borrow::Cow::Borrowed(line.trim());
+    };
+    let raw = &line[content_range];
+    if !raw_heading_needs_inline_parse(raw) {
+        std::borrow::Cow::Borrowed(raw.trim())
+    } else {
+        let parsed = parse_document(line);
+        std::borrow::Cow::Owned(if parsed.lines.is_empty() {
+            String::new()
+        } else {
+            parsed
+                .resolve_line(0, line)
+                .display_text(line)
+                .trim()
+                .to_string()
+        })
+    }
+}
+
+/// Extract an [`OutlineEntry`]'s display title, borrowing zero-copy for plain
+/// headings and consulting `parsed` (when present) for inline markup so
+/// reference-style links inside WYSIWYG headings resolve identically to the
+/// document body.
+pub fn heading_display_text_in<'a>(
+    content: &'a str,
+    parsed: Option<&ParsedDocument>,
+    entry: OutlineEntry,
+) -> std::borrow::Cow<'a, str> {
+    let offset = entry.offset();
+    let Some(rest) = content.get(offset..) else {
+        return std::borrow::Cow::Borrowed("");
+    };
+    let line_end = memchr::memchr2(b'\n', b'\r', rest.as_bytes()).unwrap_or(rest.len());
+    let line = &rest[..line_end];
+    let Some((_, content_range)) = atx_display_content_range(line) else {
+        return std::borrow::Cow::Borrowed(line.trim());
+    };
+    let raw = &line[content_range];
+    if !raw_heading_needs_inline_parse(raw) {
+        return std::borrow::Cow::Borrowed(raw.trim());
+    }
+    if let Some(doc) = parsed {
+        let idx = entry.line_index as usize;
+        if let Some(parsed_line) = doc.lines.get(idx) {
+            if parsed_line.source_start() == offset {
+                let resolved = doc.resolve_line(idx, content);
+                return std::borrow::Cow::Owned(resolved.display_text(content).trim().to_string());
+            }
+        }
+    }
+    let single = parse_document(line);
+    std::borrow::Cow::Owned(if single.lines.is_empty() {
+        String::new()
+    } else {
+        single
+            .resolve_line(0, line)
+            .display_text(line)
+            .trim()
+            .to_string()
+    })
+}
+
+#[inline]
+fn raw_heading_needs_inline_parse(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut prev_eq = false;
+    let mut saw_amp = false;
+    for &b in bytes {
+        if matches!(b, b'*' | b'_' | b'~' | b'`' | b'[' | b'<' | b'\\') {
+            return true;
+        }
+        if b == b'&' {
+            saw_amp = true;
+            prev_eq = false;
+            continue;
+        }
+        if b == b';' && saw_amp {
+            return true;
+        }
+        if b == b'=' {
+            if prev_eq {
+                return true;
+            }
+            prev_eq = true;
+        } else {
+            prev_eq = false;
+        }
+    }
+    false
+}
+
 /// Every heading of `parsed`, in document order.
+#[cfg(test)]
 pub fn outline_items(parsed: &ParsedDocument, content: &str) -> Vec<OutlineItem> {
     parsed
         .lines
         .iter()
-        .filter_map(|line| match line.kind {
-            LineKind::Heading { level } if line.quote_depth == 0 => Some(OutlineItem {
-                level,
-                text: line.display_text(content).trim().to_string(),
-                offset: line.source.start,
-                line_index: line.line_index,
-            }),
+        .enumerate()
+        .filter_map(|(idx, line)| match line.kind() {
+            LineKind::Heading { level } if line.quote_depth == 0 => {
+                let resolved = parsed.resolve_line(idx, content);
+                Some(OutlineItem {
+                    level,
+                    text: resolved.display_text(content).trim().to_string(),
+                    offset: line.source_start(),
+                    line_index: idx as u32,
+                })
+            }
             _ => None,
         })
         .collect()
 }
 
+/// Compact heading entries of `parsed`, in document order (zero per-heading
+/// `String` allocations).
+pub fn outline_entries(parsed: &ParsedDocument, content: &str) -> Vec<OutlineEntry> {
+    let mut out: Vec<OutlineEntry> = parsed
+        .lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| match line.kind() {
+            LineKind::Heading { level } if line.quote_depth == 0 => {
+                let resolved = parsed.resolve_line(idx, content);
+                let char_len = resolved
+                    .display_text(content)
+                    .trim()
+                    .chars()
+                    .count()
+                    .min(u16::MAX as usize) as u16;
+                Some(OutlineEntry {
+                    offset: line.source_start,
+                    line_index: idx as u32,
+                    char_len,
+                    level,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    out.shrink_to_fit();
+    out
+}
+
 /// True when an incremental parse splice changed neither any heading in the
 /// spliced range nor any subsequent heading's line index or byte offset.
+#[cfg(test)]
 pub fn can_skip_outline_patch(
     items: &[OutlineItem],
     parsed: &ParsedDocument,
@@ -51,14 +226,89 @@ pub fn can_skip_outline_patch(
     }
     let has_new_heading = parsed.lines[restart..restart + inserted]
         .iter()
-        .any(|line| matches!(line.kind, LineKind::Heading { .. }) && line.quote_depth == 0);
+        .any(|line| matches!(line.kind(), LineKind::Heading { .. }) && line.quote_depth == 0);
     if has_new_heading {
         return false;
     }
     end_ix == items.len() || (byte_delta == 0 && inserted == removed)
 }
 
+/// True when an incremental parse splice changed neither any heading in the
+/// spliced range nor any subsequent heading's line index or byte offset.
+pub fn can_skip_outline_entry_patch(
+    items: &[OutlineEntry],
+    parsed: &ParsedDocument,
+    restart: usize,
+    removed: usize,
+    inserted: usize,
+    byte_delta: isize,
+) -> bool {
+    let first_ix = items.partition_point(|it| (it.line_index as usize) < restart);
+    let end_ix = items.partition_point(|it| (it.line_index as usize) < restart + removed);
+    if first_ix != end_ix {
+        return false;
+    }
+    let has_new_heading = parsed.lines[restart..restart + inserted]
+        .iter()
+        .any(|line| matches!(line.kind(), LineKind::Heading { .. }) && line.quote_depth == 0);
+    if has_new_heading {
+        return false;
+    }
+    end_ix == items.len() || (byte_delta == 0 && inserted == removed)
+}
+
+/// Incrementally update compact `items` from a [`ParsedDocument::apply_edit`] splice.
+/// Returns `true` if any heading was added, removed, or changed.
+pub fn patch_outline_entries(
+    items: &mut Vec<OutlineEntry>,
+    parsed: &ParsedDocument,
+    content: &str,
+    restart: usize,
+    removed: usize,
+    inserted: usize,
+    byte_delta: isize,
+) -> bool {
+    let first_ix = items.partition_point(|it| (it.line_index as usize) < restart);
+    let end_ix = items.partition_point(|it| (it.line_index as usize) < restart + removed);
+    let new_headings: Vec<OutlineEntry> = parsed.lines[restart..restart + inserted]
+        .iter()
+        .enumerate()
+        .filter_map(|(off, line)| match line.kind() {
+            LineKind::Heading { level } if line.quote_depth == 0 => {
+                let idx = restart + off;
+                let resolved = parsed.resolve_line(idx, content);
+                let char_len = resolved
+                    .display_text(content)
+                    .trim()
+                    .chars()
+                    .count()
+                    .min(u16::MAX as usize) as u16;
+                Some(OutlineEntry {
+                    offset: line.source_start,
+                    line_index: idx as u32,
+                    char_len,
+                    level,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let line_delta = inserted as isize - removed as isize;
+    if byte_delta != 0 || line_delta != 0 {
+        for item in &mut items[end_ix..] {
+            item.line_index = (item.line_index as isize + line_delta) as u32;
+            item.offset = (item.offset as isize + byte_delta) as u32;
+        }
+    }
+    let changed = first_ix != end_ix || !new_headings.is_empty();
+    if changed {
+        items.splice(first_ix..end_ix, new_headings);
+    }
+    changed
+}
+
 /// Incrementally update `items` from a [`ParsedDocument::apply_edit`] splice.
+#[cfg(test)]
 pub fn patch_outline_items(
     items: &mut Vec<OutlineItem>,
     parsed: &ParsedDocument,
@@ -72,13 +322,18 @@ pub fn patch_outline_items(
     let end_ix = items.partition_point(|it| (it.line_index as usize) < restart + removed);
     let new_headings: Vec<OutlineItem> = parsed.lines[restart..restart + inserted]
         .iter()
-        .filter_map(|line| match line.kind {
-            LineKind::Heading { level } if line.quote_depth == 0 => Some(OutlineItem {
-                level,
-                text: line.display_text(content).trim().to_string(),
-                offset: line.source.start,
-                line_index: line.line_index,
-            }),
+        .enumerate()
+        .filter_map(|(off, line)| match line.kind() {
+            LineKind::Heading { level } if line.quote_depth == 0 => {
+                let idx = restart + off;
+                let resolved = parsed.resolve_line(idx, content);
+                Some(OutlineItem {
+                    level,
+                    text: resolved.display_text(content).trim().to_string(),
+                    offset: line.source_start(),
+                    line_index: idx as u32,
+                })
+            }
             _ => None,
         })
         .collect();
@@ -131,14 +386,22 @@ fn leading_fence_info(line: &str) -> Option<(u8, usize, &str)> {
     }
 }
 
-/// Fenced code block byte span in Raw mode, tracking opening and closing
-/// line bounds so incremental edits can tell whether a fence boundary was touched.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Fenced code block byte span in Raw mode (`16 B`, `Copy`), tracking opening
+/// and closing line bounds so incremental edits can tell whether a fence
+/// boundary was touched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawFence {
-    pub open_start: usize,
-    pub open_end: usize,
-    pub close_start: usize,
-    pub close_end: usize,
+    pub open_start: u32,
+    pub open_end: u32,
+    pub close_start: u32,
+    pub close_end: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<RawFence>() == 16);
+
+#[inline]
+fn sat_u32(v: usize) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
 }
 
 /// Lightweight ATX heading scan for Raw mode that skips building a full AST.
@@ -147,12 +410,12 @@ pub fn outline_items_raw(content: &str) -> Vec<OutlineItem> {
     outline_items_and_fences_raw(content).0
 }
 
-fn scan_raw_range(
+fn scan_raw_entries_range(
     content: &str,
     start: usize,
     end: usize,
     mut line_index: u32,
-) -> (Vec<OutlineItem>, Vec<RawFence>) {
+) -> (Vec<OutlineEntry>, Vec<RawFence>) {
     let mut items = Vec::new();
     let mut fences = Vec::new();
     let bytes = content.as_bytes();
@@ -184,10 +447,10 @@ fn scan_raw_range(
                 if ch == marker && len >= open_len && rest.bytes().all(|b| b == b' ' || b == b'\t')
                 {
                     fences.push(RawFence {
-                        open_start,
-                        open_end,
-                        close_start: line_start,
-                        close_end: line_next,
+                        open_start: sat_u32(open_start),
+                        open_end: sat_u32(open_end),
+                        close_start: sat_u32(line_start),
+                        close_end: sat_u32(line_next),
                     });
                     open_fence = None;
                 }
@@ -202,25 +465,26 @@ fn scan_raw_range(
                     }
                 } else if let Some((level, content_range)) = atx_display_content_range(line) {
                     let raw = &line[content_range];
-                    let text = if !raw
-                        .as_bytes()
-                        .iter()
-                        .any(|&b| matches!(b, b'*' | b'_' | b'~' | b'`' | b'[' | b'<' | b'\\'))
-                    {
-                        raw.trim().to_string()
+                    let char_len = if !raw_heading_needs_inline_parse(raw) {
+                        raw.trim().chars().count()
                     } else {
                         let parsed = parse_document(line);
-                        parsed
-                            .lines
-                            .first()
-                            .map(|l| l.display_text(line).trim().to_string())
-                            .unwrap_or_default()
+                        if parsed.lines.is_empty() {
+                            0
+                        } else {
+                            parsed
+                                .resolve_line(0, line)
+                                .display_text(line)
+                                .trim()
+                                .chars()
+                                .count()
+                        }
                     };
-                    items.push(OutlineItem {
-                        level,
-                        text,
-                        offset: line_start,
+                    items.push(OutlineEntry {
+                        offset: sat_u32(line_start),
                         line_index,
+                        char_len: char_len.min(u16::MAX as usize) as u16,
+                        level,
                     });
                 }
             }
@@ -235,24 +499,191 @@ fn scan_raw_range(
 
     if let Some((_, _, open_start, open_end)) = open_fence {
         fences.push(RawFence {
-            open_start,
-            open_end,
-            close_start: end,
-            close_end: end,
+            open_start: sat_u32(open_start),
+            open_end: sat_u32(open_end),
+            close_start: sat_u32(end),
+            close_end: sat_u32(end),
         });
     }
 
     (items, fences)
 }
 
+/// Lightweight compact ATX heading + fence scan for Raw mode (zero per-heading
+/// `String` allocations).
+pub fn outline_entries_and_fences_raw(content: &str) -> (Vec<OutlineEntry>, Vec<RawFence>) {
+    let (mut items, mut fences) = scan_raw_entries_range(content, 0, content.len(), 0);
+    items.shrink_to_fit();
+    fences.shrink_to_fit();
+    (items, fences)
+}
+
 /// Lightweight ATX heading + fence scan for Raw mode.
+#[cfg(test)]
 pub fn outline_items_and_fences_raw(content: &str) -> (Vec<OutlineItem>, Vec<RawFence>) {
-    scan_raw_range(content, 0, content.len(), 0)
+    let (entries, fences) = outline_entries_and_fences_raw(content);
+    let items = entries
+        .into_iter()
+        .map(|e| OutlineItem {
+            level: e.level,
+            text: heading_display_text(content, e.offset()).into_owned(),
+            offset: e.offset(),
+            line_index: e.line_index,
+        })
+        .collect();
+    (items, fences)
+}
+
+/// Binary-search fence check for an edited window `[win_start..old_win_end)`.
+/// Returns `Err(())` if the window touches a fence open/close line (needs rebuild),
+/// `Ok(Some(idx))` if strictly inside fence `idx`, or `Ok(None)` if outside all fences.
+fn check_fence_overlap(
+    fences: &[RawFence],
+    win_start: usize,
+    old_win_end: usize,
+) -> Result<Option<usize>, ()> {
+    if fences.is_empty() {
+        return Ok(None);
+    }
+    // Fences are disjoint and sorted by `open_start`. The only fences that can
+    // overlap `[win_start..old_win_end)` are the last fence starting <= `win_start`
+    // and any fence starting in `(win_start..old_win_end)`.
+    let first_after_start = fences.partition_point(|f| (f.open_start as usize) <= win_start);
+    let check_from = first_after_start.saturating_sub(1);
+    for (idx, f) in fences.iter().enumerate().skip(check_from) {
+        let open_start = f.open_start as usize;
+        if open_start >= old_win_end {
+            break;
+        }
+        let open_end = f.open_end as usize;
+        let close_start = f.close_start as usize;
+        let close_end = f.close_end as usize;
+        let touches_open = win_start < open_end && old_win_end > open_start;
+        let touches_close =
+            close_start < close_end && win_start < close_end && old_win_end > close_start;
+        if touches_open || touches_close {
+            return Err(());
+        }
+        if win_start >= open_end && old_win_end <= close_start {
+            return Ok(Some(idx));
+        }
+    }
+    Ok(None)
+}
+
+/// Incrementally patch compact Raw-mode `items` and `fences` after an edit
+/// `old_range` replaced by `new_len` bytes in `content`.
+pub fn patch_outline_entries_raw(
+    items: &mut Vec<OutlineEntry>,
+    fences: &mut [RawFence],
+    content: &str,
+    old_range: std::ops::Range<usize>,
+    new_len: usize,
+    line_delta: isize,
+    line_index_at: impl FnOnce(&[OutlineEntry], usize) -> u32,
+) -> OutlinePatch {
+    let bytes = content.as_bytes();
+    let new_end = old_range.start + new_len;
+    if new_end > bytes.len() || old_range.start > old_range.end {
+        return OutlinePatch::Rebuild;
+    }
+    let byte_delta = new_len as isize - (old_range.end - old_range.start) as isize;
+
+    // Expand to full line boundaries in `content`. Back up 1 byte if `start` sits
+    // right after `\r` so a split `\r\n` expands to the start of that line.
+    let mut probe = old_range.start;
+    if probe > 0 && bytes[probe - 1] == b'\r' {
+        probe -= 1;
+    }
+    let win_start = crate::model::text_ops::line_start_at(content, probe);
+
+    let mut new_win_end = new_end;
+    if new_win_end < bytes.len() {
+        if let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[new_win_end..]) {
+            let e = new_win_end + rel;
+            new_win_end = if bytes[e] == b'\r' && bytes.get(e + 1) == Some(&b'\n') {
+                e + 2
+            } else {
+                e + 1
+            };
+        } else {
+            new_win_end = bytes.len();
+        }
+    }
+    let Some(old_win_end_signed) = (new_win_end as isize).checked_sub(byte_delta) else {
+        return OutlinePatch::Rebuild;
+    };
+    if old_win_end_signed < win_start as isize {
+        return OutlinePatch::Rebuild;
+    }
+    let old_win_end = old_win_end_signed as usize;
+
+    // Bail out if the new edited window has any fence marker candidate.
+    let new_slice = &content[win_start..new_win_end];
+    if new_slice.contains("```") || new_slice.contains("~~~") {
+        return OutlinePatch::Rebuild;
+    }
+
+    let Ok(inside_fence_idx) = check_fence_overlap(fences, win_start, old_win_end) else {
+        return OutlinePatch::Rebuild;
+    };
+
+    if let Some(f_idx) = inside_fence_idx {
+        if byte_delta != 0 {
+            fences[f_idx].close_start = (fences[f_idx].close_start as isize + byte_delta) as u32;
+            fences[f_idx].close_end = (fences[f_idx].close_end as isize + byte_delta) as u32;
+            for f in &mut fences[f_idx + 1..] {
+                f.open_start = (f.open_start as isize + byte_delta) as u32;
+                f.open_end = (f.open_end as isize + byte_delta) as u32;
+                f.close_start = (f.close_start as isize + byte_delta) as u32;
+                f.close_end = (f.close_end as isize + byte_delta) as u32;
+            }
+        }
+        if byte_delta != 0 || line_delta != 0 {
+            let first_after = items.partition_point(|it| it.offset() < old_win_end);
+            for it in &mut items[first_after..] {
+                it.offset = (it.offset as isize + byte_delta) as u32;
+                it.line_index = (it.line_index as isize + line_delta) as u32;
+            }
+        }
+        return OutlinePatch::ShiftedOnly;
+    }
+
+    let first_ix = items.partition_point(|it| it.offset() < win_start);
+    let end_ix = items.partition_point(|it| it.offset() < old_win_end);
+    let base_line = line_index_at(&items[..first_ix], win_start);
+    let (new_items, _) = scan_raw_entries_range(content, win_start, new_win_end, base_line);
+
+    if byte_delta != 0 || line_delta != 0 {
+        for it in &mut items[end_ix..] {
+            it.offset = (it.offset as isize + byte_delta) as u32;
+            it.line_index = (it.line_index as isize + line_delta) as u32;
+        }
+    }
+    let headings_changed = first_ix != end_ix || !new_items.is_empty();
+    if headings_changed {
+        items.splice(first_ix..end_ix, new_items);
+    }
+    if byte_delta != 0 {
+        let fence_after = fences.partition_point(|f| (f.open_start as usize) < old_win_end);
+        for f in &mut fences[fence_after..] {
+            f.open_start = (f.open_start as isize + byte_delta) as u32;
+            f.open_end = (f.open_end as isize + byte_delta) as u32;
+            f.close_start = (f.close_start as isize + byte_delta) as u32;
+            f.close_end = (f.close_end as isize + byte_delta) as u32;
+        }
+    }
+    if headings_changed {
+        OutlinePatch::HeadingsChanged
+    } else {
+        OutlinePatch::ShiftedOnly
+    }
 }
 
 /// Incrementally patch Raw-mode `items` and `fences` after an edit `old_range`
 /// replaced by `new_len` bytes in `content`. Returns `false` if fence state may
 /// have changed and a full scan is required.
+#[cfg(test)]
 pub fn patch_outline_items_raw(
     items: &mut Vec<OutlineItem>,
     fences: &mut [RawFence],
@@ -269,8 +700,6 @@ pub fn patch_outline_items_raw(
     }
     let byte_delta = new_len as isize - (old_range.end - old_range.start) as isize;
 
-    // Expand to full line boundaries in `content`. Back up 1 byte if `start` sits
-    // right after `\r` so a split `\r\n` expands to the start of that line.
     let mut probe = old_range.start;
     if probe > 0 && bytes[probe - 1] == b'\r' {
         probe -= 1;
@@ -298,42 +727,32 @@ pub fn patch_outline_items_raw(
     }
     let old_win_end = old_win_end_signed as usize;
 
-    // Bail out if the new edited window has any fence marker candidate.
     let new_slice = &content[win_start..new_win_end];
     if new_slice.contains("```") || new_slice.contains("~~~") {
         return false;
     }
 
-    // Check if the old window touched any fence opening or closing line, or sits strictly inside one.
-    let mut inside_fence_idx = None;
-    for (idx, f) in fences.iter().enumerate() {
-        let touches_open = win_start < f.open_end && old_win_end > f.open_start;
-        let touches_close =
-            f.close_start < f.close_end && win_start < f.close_end && old_win_end > f.close_start;
-        if touches_open || touches_close {
-            return false;
-        }
-        // An edit wholly inside a fence's body (closed or running to EOF)
-        // can't change any heading: only shift what follows.
-        if win_start >= f.open_end && old_win_end <= f.close_start {
-            inside_fence_idx = Some(idx);
-            break;
-        }
-    }
+    let Ok(inside_fence_idx) = check_fence_overlap(fences, win_start, old_win_end) else {
+        return false;
+    };
 
     if let Some(f_idx) = inside_fence_idx {
-        fences[f_idx].close_start = (fences[f_idx].close_start as isize + byte_delta) as usize;
-        fences[f_idx].close_end = (fences[f_idx].close_end as isize + byte_delta) as usize;
-        for f in &mut fences[f_idx + 1..] {
-            f.open_start = (f.open_start as isize + byte_delta) as usize;
-            f.open_end = (f.open_end as isize + byte_delta) as usize;
-            f.close_start = (f.close_start as isize + byte_delta) as usize;
-            f.close_end = (f.close_end as isize + byte_delta) as usize;
+        if byte_delta != 0 {
+            fences[f_idx].close_start = (fences[f_idx].close_start as isize + byte_delta) as u32;
+            fences[f_idx].close_end = (fences[f_idx].close_end as isize + byte_delta) as u32;
+            for f in &mut fences[f_idx + 1..] {
+                f.open_start = (f.open_start as isize + byte_delta) as u32;
+                f.open_end = (f.open_end as isize + byte_delta) as u32;
+                f.close_start = (f.close_start as isize + byte_delta) as u32;
+                f.close_end = (f.close_end as isize + byte_delta) as u32;
+            }
         }
-        let first_after = items.partition_point(|it| it.offset < old_win_end);
-        for it in &mut items[first_after..] {
-            it.offset = (it.offset as isize + byte_delta) as usize;
-            it.line_index = (it.line_index as isize + line_delta) as u32;
+        if byte_delta != 0 || line_delta != 0 {
+            let first_after = items.partition_point(|it| it.offset < old_win_end);
+            for it in &mut items[first_after..] {
+                it.offset = (it.offset as isize + byte_delta) as usize;
+                it.line_index = (it.line_index as isize + line_delta) as u32;
+            }
         }
         return true;
     }
@@ -341,30 +760,51 @@ pub fn patch_outline_items_raw(
     let first_ix = items.partition_point(|it| it.offset < win_start);
     let end_ix = items.partition_point(|it| it.offset < old_win_end);
     let base_line = line_index_at(&items[..first_ix], win_start);
-    let (new_items, _) = scan_raw_range(content, win_start, new_win_end, base_line);
+    let (new_entries, _) = scan_raw_entries_range(content, win_start, new_win_end, base_line);
+    let new_items: Vec<OutlineItem> = new_entries
+        .into_iter()
+        .map(|e| OutlineItem {
+            level: e.level,
+            text: heading_display_text(content, e.offset()).into_owned(),
+            offset: e.offset(),
+            line_index: e.line_index,
+        })
+        .collect();
 
-    for it in &mut items[end_ix..] {
-        it.offset = (it.offset as isize + byte_delta) as usize;
-        it.line_index = (it.line_index as isize + line_delta) as u32;
+    if byte_delta != 0 || line_delta != 0 {
+        for it in &mut items[end_ix..] {
+            it.offset = (it.offset as isize + byte_delta) as usize;
+            it.line_index = (it.line_index as isize + line_delta) as u32;
+        }
     }
     if first_ix != end_ix || !new_items.is_empty() {
         items.splice(first_ix..end_ix, new_items);
     }
-    let fence_after = fences.partition_point(|f| f.open_start < old_win_end);
-    for f in &mut fences[fence_after..] {
-        f.open_start = (f.open_start as isize + byte_delta) as usize;
-        f.open_end = (f.open_end as isize + byte_delta) as usize;
-        f.close_start = (f.close_start as isize + byte_delta) as usize;
-        f.close_end = (f.close_end as isize + byte_delta) as usize;
+    if byte_delta != 0 {
+        let fence_after = fences.partition_point(|f| (f.open_start as usize) < old_win_end);
+        for f in &mut fences[fence_after..] {
+            f.open_start = (f.open_start as isize + byte_delta) as u32;
+            f.open_end = (f.open_end as isize + byte_delta) as u32;
+            f.close_start = (f.close_start as isize + byte_delta) as u32;
+            f.close_end = (f.close_end as isize + byte_delta) as u32;
+        }
     }
     true
 }
 
 /// Index of the heading whose section holds `caret`: the last heading that
 /// starts at or before it. `None` before the first heading.
+#[cfg(test)]
 pub fn current_heading(items: &[OutlineItem], caret: usize) -> Option<usize> {
     items
         .partition_point(|item| item.offset <= caret)
+        .checked_sub(1)
+}
+
+/// Compact [`OutlineEntry`] counterpart of [`current_heading`].
+pub fn current_heading_entry(items: &[OutlineEntry], caret: usize) -> Option<usize> {
+    items
+        .partition_point(|item| item.offset() <= caret)
         .checked_sub(1)
 }
 
@@ -620,6 +1060,7 @@ pub fn heading_slug(text: &str) -> String {
 /// are told apart as `name`, `name-1`, `name-2`, as on GitHub. Failing
 /// that, a fragment that is a heading's own text (any case) also matches,
 /// for links written by hand as `#Next steps`.
+#[cfg(test)]
 pub fn find_heading_anchor(items: &[OutlineItem], fragment: &str) -> Option<usize> {
     let wanted = fragment.trim().to_lowercase();
     if wanted.is_empty() {
@@ -648,6 +1089,47 @@ pub fn find_heading_anchor(items: &[OutlineItem], fragment: &str) -> Option<usiz
         .iter()
         .find(|item| item.text.trim().to_lowercase() == wanted)
         .map(|item| item.offset)
+}
+
+/// Compact [`OutlineEntry`] counterpart of [`find_heading_anchor`], extracting
+/// heading display text from `content` (and `parsed` when present) on demand.
+pub fn find_heading_anchor_in(
+    entries: &[OutlineEntry],
+    content: &str,
+    parsed: Option<&ParsedDocument>,
+    fragment: &str,
+) -> Option<usize> {
+    let wanted = fragment.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut assigned = std::collections::HashMap::<String, usize>::new();
+    for &entry in entries {
+        let title = heading_display_text_in(content, parsed, entry);
+        let slug = heading_slug(&title);
+        let mut anchor = slug.clone();
+        let mut suffix = assigned.get(&slug).copied().unwrap_or(0);
+        while assigned.contains_key(&anchor) {
+            suffix += 1;
+            anchor = format!("{slug}-{suffix}");
+        }
+        if anchor == wanted {
+            return Some(entry.offset());
+        }
+        if suffix > 0 {
+            assigned.insert(slug, suffix);
+        }
+        assigned.insert(anchor, 0);
+    }
+    entries
+        .iter()
+        .find(|&&entry| {
+            heading_display_text_in(content, parsed, entry)
+                .trim()
+                .to_lowercase()
+                == wanted
+        })
+        .map(|entry| entry.offset())
 }
 
 #[cfg(test)]
@@ -716,5 +1198,108 @@ mod anchor_tests {
         let items = [item("Next steps", 5)];
         assert_eq!(find_heading_anchor(&items, "Next steps"), Some(5));
         assert_eq!(find_heading_anchor(&items, "next-steps"), Some(5));
+    }
+
+    #[test]
+    fn compact_outline_entries_match_full_items_and_anchors() {
+        let doc_text = "# **Bold** Intro\n\n## See [Docs][d]\n\n## Notes\n\n## Notes\n\n[d]: https://example.com\n";
+        let parsed = parse_document(doc_text);
+        let entries = outline_entries(&parsed, doc_text);
+        let items = outline_items(&parsed, doc_text);
+        assert_eq!(entries.len(), items.len());
+        for (e, it) in entries.iter().zip(items.iter()) {
+            assert_eq!(e.offset(), it.offset);
+            assert_eq!(e.line_index, it.line_index);
+            assert_eq!(e.level, it.level);
+            let title = heading_display_text_in(doc_text, Some(&parsed), *e);
+            assert_eq!(title, it.text);
+            assert_eq!(e.char_len as usize, it.text.chars().count());
+        }
+        assert_eq!(
+            find_heading_anchor_in(&entries, doc_text, Some(&parsed), "see-docs"),
+            Some(items[1].offset)
+        );
+        assert_eq!(
+            find_heading_anchor_in(&entries, doc_text, Some(&parsed), "notes-1"),
+            Some(items[3].offset)
+        );
+        assert_eq!(
+            find_heading_anchor_in(&entries, doc_text, Some(&parsed), "Bold Intro"),
+            Some(items[0].offset)
+        );
+    }
+
+    #[test]
+    fn compact_raw_outline_patch_matches_full_scan_across_random_edits() {
+        let mut text = "# Top\n\npara one\n\n## Mid\r\n\r\n```\n# fenced\n```\n\n~~~\n# tilde\n~~~\n\n### End\n".to_string();
+        let (mut cached, mut fences) = outline_entries_and_fences_raw(&text);
+        let snippets = [
+            "abc",
+            "\n# Added\n",
+            "\r\n## CRLF Heading\r\n",
+            "\n```\n",
+            "\n~~~\n",
+            "## ",
+            "### Sub\nline\n",
+            " ",
+            "\n",
+            "\r",
+            "\r\n",
+            "é😀",
+        ];
+        let mut seed = 0x517c_c1b7_2722_0a95u64;
+        let mut shifted_only = 0usize;
+        let mut headings_changed = 0usize;
+        for step in 0..250 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let a = (seed as usize) % (text.len() + 1);
+            let b = ((seed >> 16) as usize) % (text.len() + 1);
+            let mut start = a.min(b);
+            let mut end = a.max(b).min((start + 24).min(text.len()));
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            let ins = if (seed >> 32).is_multiple_of(3) {
+                ""
+            } else {
+                snippets[((seed >> 40) as usize) % snippets.len()]
+            };
+            let old_lines = crate::model::text_ops::count_line_endings(text.as_bytes());
+            text.replace_range(start..end, ins);
+            let new_lines = crate::model::text_ops::count_line_endings(text.as_bytes());
+            let line_delta = new_lines as isize - old_lines as isize;
+            let outcome = patch_outline_entries_raw(
+                &mut cached,
+                &mut fences,
+                &text,
+                start..end,
+                ins.len(),
+                line_delta,
+                |_, off| crate::model::text_ops::count_line_endings(&text.as_bytes()[..off]) as u32,
+            );
+            match outcome {
+                OutlinePatch::ShiftedOnly => shifted_only += 1,
+                OutlinePatch::HeadingsChanged => headings_changed += 1,
+                OutlinePatch::Rebuild => {
+                    (cached, fences) = outline_entries_and_fences_raw(&text);
+                }
+            }
+            let (expected, expected_fences) = outline_entries_and_fences_raw(&text);
+            assert_eq!(cached, expected, "entries mismatch at step {step}");
+            assert_eq!(fences, expected_fences, "fences mismatch at step {step}");
+        }
+        assert!(
+            shifted_only > 20,
+            "expected shifted_only patches, got {shifted_only}"
+        );
+        assert!(
+            headings_changed > 20,
+            "expected headings_changed patches, got {headings_changed}"
+        );
     }
 }

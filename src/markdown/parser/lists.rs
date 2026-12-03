@@ -192,22 +192,20 @@ pub(super) fn line_is_blank(line: &str) -> bool {
 
 /// Open list items, so a marker can be refused when it would interrupt a
 /// paragraph or when it starts at column 4 or later outside a parent item.
-#[derive(Clone, Debug, PartialEq)]
+/// Outside any open list (`nested == None`), costs 16 bytes and zero heap
+/// allocations so checkpoints stay allocation-free.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ListWalk {
-    pub(super) open: Vec<usize>,
-    /// Paragraph-open flag per container. Index 0 is the document. Index
-    /// `i + 1` is the content of `open[i]`.
-    pub(super) para: Vec<bool>,
+    /// Paragraph-open flag for the document/container root (index 0).
+    root_para: bool,
+    /// Stack of open list items as `(content_col, para_open)`. Always `None`
+    /// when empty so `PartialEq` stays canonical across checkpoints, and boxed
+    /// so `ListWalk` stays 16 bytes instead of 32.
+    #[allow(clippy::box_collection)]
+    nested: Option<Box<Vec<(u32, bool)>>>,
 }
 
-impl Default for ListWalk {
-    fn default() -> Self {
-        Self {
-            open: Vec::new(),
-            para: vec![false],
-        }
-    }
-}
+const _: () = assert!(std::mem::size_of::<ListWalk>() == 16);
 
 pub(super) fn marker_is_empty(line: &str, item: &ListMarker) -> bool {
     item.task.is_none() && rest_is_blank(&line.as_bytes()[item.marker_end..])
@@ -245,13 +243,20 @@ pub(super) fn is_structural_line(line: &str, parent_col: usize) -> bool {
 }
 
 impl ListWalk {
+    #[inline]
     pub(super) fn in_paragraph(&self) -> bool {
-        self.para.last().copied().unwrap_or(false)
+        self.nested
+            .as_deref()
+            .and_then(|v| v.last().map(|&(_, para)| para))
+            .unwrap_or(self.root_para)
     }
 
+    #[inline]
     pub(super) fn set_paragraph(&mut self, open: bool) {
-        if let Some(flag) = self.para.last_mut() {
-            *flag = open;
+        if let Some(last) = self.nested.as_deref_mut().and_then(|v| v.last_mut()) {
+            last.1 = open;
+        } else {
+            self.root_para = open;
         }
     }
 
@@ -269,32 +274,44 @@ impl ListWalk {
             return true;
         };
         let marker_col = leading_column(line);
-        let parent_depth = self.open.len().saturating_sub(1);
+        let depth = self.nested.as_deref().map_or(0, Vec::len);
+        let parent_depth = depth.saturating_sub(1);
         let nested = parent_depth > 0;
         if marker_col > 3 && !nested && !single_tab_marker(line) {
             return true;
         }
-        let parent_para = self.para.get(parent_depth).copied().unwrap_or(false);
+        let parent_para = if parent_depth == 0 {
+            self.root_para
+        } else {
+            self.nested
+                .as_deref()
+                .and_then(|v| v.get(parent_depth - 1))
+                .is_some_and(|&(_, para)| para)
+        };
         let empty = marker_is_empty(line, &item);
         parent_para && (empty || (item.ordered && item.number != 1))
     }
 
     pub(super) fn prepare(&mut self, line: &str) {
-        if line_is_blank(line) {
+        if self.nested.is_none() || line_is_blank(line) {
             return;
         }
         let column = leading_column(line);
         while self
-            .open
-            .last()
-            .copied()
-            .is_some_and(|content| column < content)
+            .nested
+            .as_deref()
+            .and_then(|v| v.last())
+            .is_some_and(|&(content, _)| column < content as usize)
         {
             if self.continues_lazily(line) {
                 return;
             }
-            self.open.pop();
-            self.para.pop();
+            if let Some(stack) = self.nested.as_deref_mut() {
+                stack.pop();
+                if stack.is_empty() {
+                    self.nested = None;
+                }
+            }
         }
     }
 
@@ -313,7 +330,7 @@ impl ListWalk {
         self.prepare(line);
         let item = scan_list_marker(line)?;
         let marker_col = leading_column(line);
-        let nested = !self.open.is_empty();
+        let nested = self.nested.is_some();
         if marker_col > 3 && !nested && !single_tab_marker(line) {
             return None;
         }
@@ -322,10 +339,11 @@ impl ListWalk {
             return None;
         }
         let has_text = !rest_is_blank(&line.as_bytes()[item.prefix_end()..]);
-        self.open.push(column_at(line, item.marker_end));
-        self.para.push(has_text);
-        let parent = self.para.len() - 2;
-        self.para[parent] = false;
+        self.set_paragraph(false);
+        let col = column_at(line, item.marker_end).min(u32::MAX as usize) as u32;
+        self.nested
+            .get_or_insert_with(|| Box::new(Vec::with_capacity(2)))
+            .push((col, has_text));
         Some(item)
     }
 
@@ -345,12 +363,14 @@ impl ListWalk {
     /// Content column of the deepest open item this line is indented into.
     /// Document level is 0, so four leading spaces stay indented text.
     pub(super) fn thematic_parent_col(&self, line: &str) -> usize {
+        let Some(stack) = self.nested.as_deref() else {
+            return 0;
+        };
         let column = leading_column(line);
-        self.open
+        stack
             .iter()
             .rev()
-            .copied()
-            .find(|content| column >= *content)
+            .find_map(|&(content, _)| (column >= content as usize).then_some(content as usize))
             .unwrap_or(0)
     }
 }
@@ -368,15 +388,15 @@ pub fn accepted_list_marker_in(
     // top made Select All + list/quote/heading toggles O(n²).
     let ix = doc
         .lines
-        .partition_point(|line| line.source.start < line_start);
+        .partition_point(|line| line.source_start() < line_start);
     let line = doc
         .lines
         .get(ix)
-        .filter(|line| line.source.start == line_start)?;
-    if !matches!(line.kind, LineKind::ListItem { .. }) {
+        .filter(|line| line.source_start() == line_start)?;
+    if !matches!(line.kind(), LineKind::ListItem { .. }) {
         return None;
     }
-    scan_list_marker(&markdown[line.source.start..line.source.end])
+    scan_list_marker(&markdown[line.source()])
 }
 
 /// Wysiwyg checkbox click. An unchecked box (space, tab, VT, or FF) becomes

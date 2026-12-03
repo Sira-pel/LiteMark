@@ -57,49 +57,41 @@ impl DocumentTab {
                 return;
             }
         }
-        if let Some(pline) = parsed.line_at_offset(pos) {
-            if extend && pos > visible_line_end(pline, self.view_mode) && pos <= pline.source.end {
+        if let Some(line_idx) = parsed.line_index_at(pos) {
+            let pline = parsed.resolve_line(line_idx, &self.content);
+            if extend && pos > visible_line_end(&pline, self.view_mode) && pos <= pline.source_end()
+            {
                 return self.move_left(true);
             }
-            if let LineKind::TableRow { ref body, .. } = pline.kind {
-                let TableRowBody {
-                    cells,
-                    raw_cells,
-                    table_source,
-                    ..
-                } = &**body;
-                if let Some(c_idx) = raw_cells
-                    .iter()
+            if let Some(row) = parsed.table_row_ref(&pline) {
+                if let Some(c_idx) = row
+                    .raw_cells()
                     .position(|rc| pos >= rc.start && pos <= rc.end)
                 {
-                    if pos <= cells[c_idx].start {
+                    if pos <= row.cell(c_idx).start {
                         if c_idx > 0 {
-                            let target = skip_hidden_left(&parsed, cells[c_idx - 1].end);
+                            let target =
+                                skip_hidden_left(&parsed, &self.content, row.cell(c_idx - 1).end);
                             self.place(target, extend);
                         } else {
-                            let prev_row_cell_end = parsed.lines[..pline.line_index as usize]
-                                .iter()
-                                .rev()
-                                .find_map(|l| {
-                                    if let LineKind::TableRow { ref body, .. } = l.kind {
-                                        let TableRowBody {
-                                            cells: pcells,
-                                            table_source: pts,
-                                            ..
-                                        } = &**body;
-                                        if pts == table_source {
-                                            return pcells.last().map(|c| c.end);
-                                        }
+                            let prev_row_cell_end =
+                                parsed.lines[..line_idx].iter().rev().find_map(|l| {
+                                    let prow = parsed.table_row_ref(l)?;
+                                    if prow.table_source == row.table_source {
+                                        return prow
+                                            .col_count()
+                                            .checked_sub(1)
+                                            .map(|last| prow.cell(last).end);
                                     }
                                     None
                                 });
                             if let Some(prev_end) = prev_row_cell_end {
-                                let target = skip_hidden_left(&parsed, prev_end);
+                                let target = skip_hidden_left(&parsed, &self.content, prev_end);
                                 self.place(target, extend);
-                            } else if table_source.start > 0 {
-                                let prev = table_source.start
-                                    - line_ending_len_before(&self.content, table_source.start);
-                                let target = skip_hidden_left(&parsed, prev);
+                            } else if row.table_source.start > 0 {
+                                let prev = row.table_source.start
+                                    - line_ending_len_before(&self.content, row.table_source.start);
+                                let target = skip_hidden_left(&parsed, &self.content, prev);
                                 self.place(target, extend);
                             } else {
                                 self.place(0, extend);
@@ -109,11 +101,11 @@ impl DocumentTab {
                     }
                 }
             }
-            if pos <= pline.prefix_end() && pos >= pline.source.start {
-                if pline.source.start > 0 {
-                    let prev = pline.source.start
-                        - line_ending_len_before(&self.content, pline.source.start);
-                    let snapped = skip_hidden_left(&parsed, prev);
+            if pos <= pline.prefix_end() && pos >= pline.source_start() {
+                if pline.source_start() > 0 {
+                    let prev = pline.source_start()
+                        - line_ending_len_before(&self.content, pline.source_start());
+                    let snapped = skip_hidden_left(&parsed, &self.content, prev);
                     self.place(if extend { prev } else { snapped }, extend);
                 } else {
                     self.place(0, extend);
@@ -121,9 +113,9 @@ impl DocumentTab {
                 return;
             }
         }
-        pos = skip_hidden_left(&parsed, pos);
+        pos = skip_hidden_left(&parsed, &self.content, pos);
         if let Some(sub) = parsed
-            .line_at_offset(pos)
+            .resolve_line_at_offset(pos, &self.content)
             .and_then(|l| l.substitution_ending_or_containing(pos))
         {
             pos = sub.start;
@@ -135,7 +127,7 @@ impl DocumentTab {
                 previous_grapheme(&self.content, pos)
             };
         }
-        pos = skip_hidden_interior_left(&parsed, pos);
+        pos = skip_hidden_interior_left(&parsed, &self.content, pos);
         if let Some(pline) = parsed.line_at_offset(pos) {
             if pos < pline.prefix_end() {
                 pos = pline.prefix_end();
@@ -166,53 +158,49 @@ impl DocumentTab {
                 return;
             }
         }
-        if let Some(pline) = parsed.line_at_offset(pos) {
-            if let LineKind::TableRow { ref body, .. } = pline.kind {
-                let TableRowBody {
-                    cells,
-                    raw_cells,
-                    table_source,
-                    ..
-                } = &**body;
-                if let Some(c_idx) = raw_cells
-                    .iter()
+        if let Some(line_idx) = parsed.line_index_at(pos) {
+            let pline = parsed.resolve_line(line_idx, &self.content);
+            if let Some(row) = parsed.table_row_ref(&pline) {
+                if let Some(c_idx) = row
+                    .raw_cells()
                     .position(|rc| pos >= rc.start && pos <= rc.end)
                 {
-                    if pos >= cells[c_idx].end {
-                        if let Some(next_cell) = cells[c_idx + 1..]
-                            .iter()
+                    if pos >= row.cell(c_idx).end {
+                        if let Some(next_cell) = row
+                            .cells()
+                            .skip(c_idx + 1)
                             .find(|c| c.end > pos || c.start > pos)
                         {
-                            let target = skip_hidden_right(&parsed, next_cell.start);
+                            let target = skip_hidden_right(&parsed, &self.content, next_cell.start);
                             self.place(target, extend);
                         } else {
-                            let next_row_cell_start = parsed
-                                .lines
-                                .get(pline.line_index as usize + 1..)
-                                .and_then(|rest| {
+                            let next_row_cell_start =
+                                parsed.lines.get(line_idx + 1..).and_then(|rest| {
                                     rest.iter().find_map(|l| {
-                                        if let LineKind::TableRow { ref body, .. } = l.kind {
-                                            let TableRowBody {
-                                                cells: ncells,
-                                                table_source: nts,
-                                                ..
-                                            } = &**body;
-                                            if nts == table_source {
-                                                return ncells.first().map(|c| c.start);
-                                            }
+                                        let nrow = parsed.table_row_ref(l)?;
+                                        if nrow.table_source == row.table_source
+                                            && nrow.col_count() > 0
+                                        {
+                                            return Some(nrow.cell(0).start);
                                         }
                                         None
                                     })
                                 });
                             if let Some(next_start) = next_row_cell_start {
-                                let target = skip_hidden_right(&parsed, next_start);
+                                let target = skip_hidden_right(&parsed, &self.content, next_start);
                                 self.place(target, extend);
                             } else {
-                                let break_len = line_ending_len(&self.content, table_source.end);
-                                let after = (table_source.end + break_len).min(self.content.len());
+                                let break_len =
+                                    line_ending_len(&self.content, row.table_source.end);
+                                let after =
+                                    (row.table_source.end + break_len).min(self.content.len());
                                 let target = if break_len > 0 {
                                     parsed.line_at_offset(after).map_or(after, |nline| {
-                                        skip_hidden_right(&parsed, nline.prefix_end())
+                                        skip_hidden_right(
+                                            &parsed,
+                                            &self.content,
+                                            nline.prefix_end(),
+                                        )
                                     })
                                 } else {
                                     after
@@ -227,8 +215,8 @@ impl DocumentTab {
             if pos < pline.prefix_end() {
                 pos = pline.prefix_end();
             }
-            let vend = visible_line_end(pline, self.view_mode);
-            let source_end = pline.source.end;
+            let vend = visible_line_end(&pline, self.view_mode);
+            let source_end = pline.source_end();
             if extend && pos >= vend && pos < source_end {
                 return self.move_right(true);
             }
@@ -240,7 +228,7 @@ impl DocumentTab {
                         .line_at_offset(next_line_start)
                         .map(|nline| nline.prefix_end());
                     if let Some(prefix_end) = prefix_end {
-                        let target = skip_hidden_right(&parsed, prefix_end);
+                        let target = skip_hidden_right(&parsed, &self.content, prefix_end);
                         self.place(target, extend);
                         return;
                     }
@@ -249,7 +237,7 @@ impl DocumentTab {
                 return;
             }
         }
-        pos = skip_hidden_right(&parsed, pos);
+        pos = skip_hidden_right(&parsed, &self.content, pos);
         if pos >= self.content.len() {
             self.place(self.content.len(), extend);
             return;
@@ -258,20 +246,20 @@ impl DocumentTab {
         if break_len > 0 {
             let next_line_start = pos + break_len;
             if let Some(nline) = parsed.line_at_offset(next_line_start) {
-                let target = skip_hidden_right(&parsed, nline.prefix_end());
+                let target = skip_hidden_right(&parsed, &self.content, nline.prefix_end());
                 self.place(target, extend);
                 return;
             }
         }
         if let Some(sub) = parsed
-            .line_at_offset(pos)
+            .resolve_line_at_offset(pos, &self.content)
             .and_then(|l| l.substitution_starting_or_containing(pos))
         {
             pos = sub.end;
         } else {
             pos = next_grapheme(&self.content, pos);
         }
-        pos = skip_hidden_right(&parsed, pos);
+        pos = skip_hidden_right(&parsed, &self.content, pos);
         self.place(pos, extend);
     }
 
@@ -327,11 +315,11 @@ impl DocumentTab {
             }
         }
         let parsed = self.parsed();
-        let Some(line) = parsed.line_at_offset(offset) else {
+        let Some(line) = parsed.resolve_line_at_offset(offset, &self.content) else {
             return;
         };
-        let vend = visible_line_end(line, self.view_mode);
-        if offset > vend && offset <= line.source.end {
+        let vend = visible_line_end(&line, self.view_mode);
+        if offset > vend && offset <= line.source_end() {
             let prefer = self.caret.preferred_col;
             self.caret.range = vend..vend;
             self.caret.reversed = false;
@@ -369,21 +357,20 @@ impl DocumentTab {
         let cursor = snap_off_ending_interior(&self.content, self.cursor_offset());
         let parsed = self.parsed();
         if let Some(pline) = parsed.line_at_offset(cursor) {
-            if let LineKind::TableRow { ref body, .. } = pline.kind {
-                let TableRowBody {
-                    cells, raw_cells, ..
-                } = &**body;
-                if let Some((_, cell)) = raw_cells
-                    .iter()
-                    .zip(cells.iter())
+            if let Some(row) = parsed.table_row_ref(pline) {
+                if let Some((_, cell)) = row
+                    .raw_cells()
+                    .zip(row.cells())
                     .find(|(rc, _)| cursor >= rc.start && cursor <= rc.end)
                 {
-                    let vis_start = skip_hidden_right(&parsed, cell.start).min(cell.end);
+                    let vis_start =
+                        skip_hidden_right(&parsed, &self.content, cell.start).min(cell.end);
                     self.place(vis_start, extend);
                     return;
                 }
             }
-            let vis_start = skip_hidden_right(&parsed, pline.prefix_end()).min(pline.source.end);
+            let vis_start = skip_hidden_right(&parsed, &self.content, pline.prefix_end())
+                .min(pline.source_end());
             self.place(vis_start, extend);
         } else {
             self.move_home(extend);
@@ -400,9 +387,10 @@ impl DocumentTab {
         {
             nl
         } else {
-            self.parsed()
-                .line_at_offset(cursor)
-                .map_or(nl, |l| visible_line_end(l, self.view_mode))
+            let parsed = self.parsed();
+            parsed
+                .resolve_line_at_offset(cursor, &self.content)
+                .map_or(nl, |l| visible_line_end(&l, self.view_mode))
         };
         self.place(target, extend);
     }
@@ -416,13 +404,10 @@ impl DocumentTab {
         let cursor = self.cursor_offset();
         let parsed = self.parsed();
         if let Some(pline) = parsed.line_at_offset(cursor) {
-            if let LineKind::TableRow { ref body, .. } = pline.kind {
-                let TableRowBody {
-                    cells, raw_cells, ..
-                } = &**body;
-                if let Some((_, cell)) = raw_cells
-                    .iter()
-                    .zip(cells.iter())
+            if let Some(row) = parsed.table_row_ref(pline) {
+                if let Some((_, cell)) = row
+                    .raw_cells()
+                    .zip(row.cells())
                     .find(|(rc, _)| cursor >= rc.start && cursor <= rc.end)
                 {
                     self.place(cell.end, extend);
@@ -465,7 +450,7 @@ impl DocumentTab {
         let parsed = self.parsed();
         let source_end = parsed
             .line_at_offset(cursor)
-            .map(|line| line.source.end)
+            .map(|line| line.source_end())
             .unwrap_or_else(|| crate::model::text_ops::line_end(&self.content, cursor));
         let target = if cursor < source_end {
             source_end + line_ending_len(&self.content, source_end).saturating_sub(1)
@@ -473,7 +458,7 @@ impl DocumentTab {
             let next = source_end + line_ending_len(&self.content, source_end);
             let next_end = parsed
                 .line_at_offset(next)
-                .map(|line| line.source.end)
+                .map(|line| line.source_end())
                 .unwrap_or_else(|| crate::model::text_ops::line_end(&self.content, next));
             next_end + line_ending_len(&self.content, next_end).saturating_sub(1)
         } else {
@@ -553,10 +538,13 @@ impl DocumentTab {
             Some(super::word_nav::WordStep::Edge) => {
                 // At the visible end of a closing-hash heading the step
                 // takes the hidden closer with it, and stops there.
-                let hidden_end = self.parsed().line_at_offset(origin).and_then(|line| {
-                    let vend = visible_line_end(line, self.view_mode);
-                    (vend < line.source.end && origin <= vend).then_some(line.source.end)
-                });
+                let parsed = self.parsed();
+                let hidden_end = parsed
+                    .resolve_line_at_offset(origin, &self.content)
+                    .and_then(|line| {
+                        let vend = visible_line_end(&line, self.view_mode);
+                        (vend < line.source_end() && origin <= vend).then_some(line.source_end())
+                    });
                 match hidden_end {
                     Some(end) => self.place(end, extend),
                     None => self.move_right_in_mode(extend, ViewMode::Wysiwyg),
@@ -575,14 +563,17 @@ impl DocumentTab {
                         block.end
                     };
                 }
-            } else if let Some(line) = self.parsed().line_at_offset(origin) {
-                let vend = visible_line_end(line, self.view_mode);
-                if vend < line.source.end
-                    && origin <= vend
-                    && target > vend
-                    && target <= line.source.end
-                {
-                    target = line.source.end;
+            } else {
+                let parsed = self.parsed();
+                if let Some(line) = parsed.resolve_line_at_offset(origin, &self.content) {
+                    let vend = visible_line_end(&line, self.view_mode);
+                    if vend < line.source_end()
+                        && origin <= vend
+                        && target > vend
+                        && target <= line.source_end()
+                    {
+                        target = line.source_end();
+                    }
                 }
             }
         }
@@ -625,18 +616,19 @@ impl DocumentTab {
         if !extend {
             offset = snap_off_ending_interior(&self.content, offset);
             if self.view_mode == ViewMode::Wysiwyg && self.file_type.supports_markdown_features() {
-                if let Some(line) = self.parsed().line_at_offset(offset) {
-                    let vend = visible_line_end(line, self.view_mode);
-                    if offset > vend && offset <= line.source.end {
+                let parsed = self.parsed();
+                if let Some(line) = parsed.resolve_line_at_offset(offset, &self.content) {
+                    let vend = visible_line_end(&line, self.view_mode);
+                    if offset > vend && offset <= line.source_end() {
                         offset = vend;
                     }
                 }
             }
         }
         if self.view_mode == ViewMode::Wysiwyg && self.file_type.supports_markdown_features() {
-            if let Some(sub) = self
-                .parsed()
-                .line_at_offset(offset)
+            let parsed = self.parsed();
+            if let Some(sub) = parsed
+                .resolve_line_at_offset(offset, &self.content)
                 .and_then(|l| l.substitution_ending_or_containing(offset))
                 .filter(|sub| offset > sub.start && offset < sub.end)
             {
@@ -689,15 +681,19 @@ impl DocumentTab {
     }
 }
 
-pub(super) fn skip_hidden_left(parsed: &ParsedDocument, mut pos: usize) -> usize {
-    while let Some(h) = hidden_range_at(parsed, pos, |r| pos > r.start && pos <= r.end) {
+pub(super) fn skip_hidden_left(parsed: &ParsedDocument, content: &str, mut pos: usize) -> usize {
+    while let Some(h) = hidden_range_at(parsed, content, pos, |r| pos > r.start && pos <= r.end) {
         pos = h.start;
     }
     pos
 }
 
-pub(super) fn skip_hidden_interior_left(parsed: &ParsedDocument, mut pos: usize) -> usize {
-    while let Some(h) = hidden_range_at(parsed, pos, |r| pos > r.start && pos < r.end) {
+pub(super) fn skip_hidden_interior_left(
+    parsed: &ParsedDocument,
+    content: &str,
+    mut pos: usize,
+) -> usize {
+    while let Some(h) = hidden_range_at(parsed, content, pos, |r| pos > r.start && pos < r.end) {
         pos = h.start;
     }
     pos
@@ -706,30 +702,30 @@ pub(super) fn skip_hidden_interior_left(parsed: &ParsedDocument, mut pos: usize)
 /// End of the text the caret can stand on. A rendered closing-hash heading
 /// hides the closer, so this is the click, End, and Right target. Raw paints
 /// the source, and every other line keeps the source end.
-pub(crate) fn visible_line_end(line: &ParsedLine, mode: ViewMode) -> usize {
+pub(crate) fn visible_line_end(line: &ResolvedLine, mode: ViewMode) -> usize {
     if mode != ViewMode::Raw
         && matches!(
-            line.kind,
+            line.kind(),
             LineKind::Heading { .. }
                 | LineKind::Paragraph
                 | LineKind::Blockquote
                 | LineKind::ListItem { .. }
         )
     {
-        line.source.start + line.content_end as usize
+        line.source_start() + line.content_end() as usize
     } else {
-        line.source.end
+        line.source_end()
     }
 }
 
-pub(super) fn skip_hidden_right(parsed: &ParsedDocument, mut pos: usize) -> usize {
-    if let Some(line) = parsed.line_at_offset(pos) {
-        let vend = visible_line_end(line, ViewMode::Wysiwyg);
-        if pos == vend && vend < line.source.end {
+pub(super) fn skip_hidden_right(parsed: &ParsedDocument, content: &str, mut pos: usize) -> usize {
+    if let Some(line) = parsed.resolve_line_at_offset(pos, content) {
+        let vend = visible_line_end(&line, ViewMode::Wysiwyg);
+        if pos == vend && vend < line.source_end() {
             return pos;
         }
     }
-    while let Some(h) = hidden_range_at(parsed, pos, |r| pos >= r.start && pos < r.end) {
+    while let Some(h) = hidden_range_at(parsed, content, pos, |r| pos >= r.start && pos < r.end) {
         pos = h.end;
     }
     pos

@@ -148,7 +148,7 @@ pub(crate) struct OutlineCache {
     pub tab_id: String,
     pub revision: u64,
     pub parse_gen: Option<u64>,
-    pub items: Arc<Vec<crate::model::outline::OutlineItem>>,
+    pub items: Arc<Vec<crate::model::outline::OutlineEntry>>,
     pub raw_fences: Vec<crate::model::outline::RawFence>,
     pub max_chars: usize,
 }

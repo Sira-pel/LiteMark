@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use super::{DocumentTab, ViewMode};
-use crate::markdown::{parse_document, LineKind, TableColumnAlign, TableRowBody};
+use crate::markdown::{parse_document, LineKind, TableColumnAlign};
 use crate::model::table_ops::TableOp;
 
 const CASES: &str = include_str!(concat!(
@@ -66,26 +66,26 @@ fn editor_sig(markdown: &str) -> String {
     let mut align = String::new();
     let mut open = false;
     for line in &doc.lines {
-        match &line.kind {
+        match line.kind() {
             LineKind::TableDelimiter => open = true,
-            LineKind::TableRow { ref body, .. } => {
-                let TableRowBody {
-                    cells, alignments, ..
-                } = &**body;
-                open = true;
-                align = alignments
-                    .iter()
-                    .copied()
-                    .map(align_label)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let mut row = String::new();
-                for cell in cells {
-                    row.push('[');
-                    row.push_str(markdown.get(cell.clone()).unwrap_or(""));
-                    row.push(']');
+            LineKind::TableRow { .. } => {
+                if let Some(trow) = doc.table_row_ref(line) {
+                    open = true;
+                    align = trow
+                        .alignments
+                        .iter()
+                        .copied()
+                        .map(align_label)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let mut row = String::new();
+                    for cell in trow.cells() {
+                        row.push('[');
+                        row.push_str(markdown.get(cell).unwrap_or(""));
+                        row.push(']');
+                    }
+                    rows.push(row);
                 }
-                rows.push(row);
             }
             _ => {
                 if open {
@@ -178,12 +178,13 @@ fn cell_start(markdown: &str, row: usize, col: usize) -> Result<usize, String> {
     let doc = parse_document(markdown);
     let mut seen = 0usize;
     for line in &doc.lines {
-        if let LineKind::TableRow { ref body, .. } = &line.kind {
-            let TableRowBody { cells, .. } = &**body;
+        if let Some(trow) = doc.table_row_ref(line) {
             if seen == row {
-                let range = cells
+                let range = trow
+                    .cells_rel
                     .get(col)
-                    .ok_or_else(|| format!("no cell {row}:{col} cells={}", cells.len()))?;
+                    .map(|r| r.to_abs(trow.line_start))
+                    .ok_or_else(|| format!("no cell {row}:{col} cells={}", trow.col_count()))?;
                 return Ok(range.start);
             }
             seen += 1;

@@ -1022,9 +1022,10 @@ fn offscreen_thumbnail_image_rows_prepopulate_height_estimate() {
 
     let (initial_total, thumb_slot_h) = view.update(&mut cx, |app, _cx| {
         let parsed = app.active_tab_mut().expect("tab").parsed();
+        let content = app.active_tab().map(|t| t.content.as_str());
         let mut paint = app.editor_paint.borrow_mut();
         let (_, h) = paint
-            .row_y_for_offset(thumb_offset, Some(&parsed))
+            .row_y_for_offset(thumb_offset, Some(&parsed), content)
             .expect("thumbnail row estimate");
         (f32::from(paint.total_height), f32::from(h))
     });
@@ -1118,6 +1119,7 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
 
     view.update(&mut cx, |app, _cx| {
         let parsed = app.active_tab_mut().expect("tab").parsed();
+        let content = app.active_tab().map(|t| t.content.as_str());
         let paint = app.editor_paint.borrow();
         let bounds = paint.bounds.expect("editor bounds");
         let first = paint.rows.first().expect("first materialized row");
@@ -1131,8 +1133,9 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
         let mid_x = bounds.center().x;
         // Pick a Y strictly between content_top (line 0) and first materialized row.
         let above_y = paint.content_top + (first.origin.y - paint.content_top) * 0.5;
-        let off_above = index_for_position_in(&paint, Some(&parsed), point(mid_x, above_y))
-            .expect("offset above band");
+        let off_above =
+            index_for_position_in(&paint, Some(&parsed), content, point(mid_x, above_y))
+                .expect("offset above band");
         assert!(
             off_above > 0 && off_above < first.byte_start(),
             "above-band hit test should map proportionally instead of snapping to 0 (got {off_above}, first={})",
@@ -1146,8 +1149,9 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
         // Pick a Y strictly between last materialized row and bounds.bottom().
         let last_bottom = last.origin.y + last.line_height;
         let below_y = last_bottom + (bounds.bottom() - last_bottom) * 0.5;
-        let off_below = index_for_position_in(&paint, Some(&parsed), point(mid_x, below_y))
-            .expect("offset below band");
+        let off_below =
+            index_for_position_in(&paint, Some(&parsed), content, point(mid_x, below_y))
+                .expect("offset below band");
         assert!(
             off_below > last.byte_end() && off_below < paint.last_row_byte_end,
             "below-band hit test should map proportionally instead of snapping to EOF (got {off_below}, last={}, eof={})",
@@ -1177,6 +1181,7 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
 
     view.update(&mut cx, |app, _cx| {
         let parsed = app.active_tab_mut().expect("tab").parsed();
+        let content = app.active_tab().map(|t| t.content.as_str());
         let paint = app.editor_paint.borrow();
         let bounds = paint.bounds.expect("editor bounds");
         let gap = paint
@@ -1186,9 +1191,13 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
             .expect("should have a gap between caret anchor and viewport band");
         let gap_top = gap[0].origin.y + gap[0].line_height;
         let gap_mid_y = gap_top + (gap[1].origin.y - gap_top) * 0.5;
-        let off_gap =
-            index_for_position_in(&paint, Some(&parsed), point(bounds.center().x, gap_mid_y))
-                .expect("offset in gap");
+        let off_gap = index_for_position_in(
+            &paint,
+            Some(&parsed),
+            content,
+            point(bounds.center().x, gap_mid_y),
+        )
+        .expect("offset in gap");
         assert!(
             off_gap > gap[0].byte_end() && off_gap < gap[1].byte_start(),
             "gap hit test should map proportionally inside the gap (got {off_gap}, gap={}..{})",

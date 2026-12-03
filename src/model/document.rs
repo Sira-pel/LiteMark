@@ -9,7 +9,7 @@ use crate::markdown::StyledSegment;
 use crate::markdown::{
     accepted_list_marker_in, empty_parsed_document, parse_document, unescaped_pipe_offsets,
     AbsStyledSegment, InlinePair, InlineTagKind, LineKind, LineRange, ParsedDocument, ParsedLine,
-    TableColumnAlign, TableRowBody, MAX_LIST_NUMBER,
+    ResolvedLine, TableColumnAlign, MAX_LIST_NUMBER,
 };
 
 use super::table_ops::{self, TableOp};
@@ -867,6 +867,14 @@ impl DocumentTab {
         doc
     }
 
+    /// Returns the cached parse if it matches the current revision, without
+    /// triggering a parse.
+    pub fn cached_parse(&self) -> Option<&ParsedDocument> {
+        self.cached_parse
+            .as_ref()
+            .and_then(|(rev, doc)| (*rev == self.revision).then_some(doc.as_ref()))
+    }
+
     /// Drop the cached parse of a tab that isn't on screen; `parsed()`
     /// rebuilds it when the tab is shown again.
     pub fn release_parse_cache(&mut self) {
@@ -1447,16 +1455,22 @@ impl DocumentTab {
             } else {
                 (ls, le)
             };
-            let local = parse_document(&self.content[slice_start..slice_end]);
-            self.active_formats =
-                compute_active_formats(&local, cursor - slice_start, &self.pending_formats);
+            let local_slice = &self.content[slice_start..slice_end];
+            let local = parse_document(local_slice);
+            self.active_formats = compute_active_formats(
+                &local,
+                local_slice,
+                cursor - slice_start,
+                &self.pending_formats,
+            );
             return;
         }
         let parsed = self.parsed();
         let (line, col) = parsed_line_col(&self.content, &parsed, cursor);
         self.cursor_line = line;
         self.cursor_col = col;
-        self.active_formats = compute_active_formats(&parsed, cursor, &self.pending_formats);
+        self.active_formats =
+            compute_active_formats(&parsed, &self.content, cursor, &self.pending_formats);
     }
 
     pub fn undo(&mut self) -> bool {

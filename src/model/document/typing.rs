@@ -21,10 +21,10 @@ impl DocumentTab {
                         parsed
                             .line_at_offset(range.start)
                             .filter(|l| {
-                                matches!(l.kind, LineKind::TableRow { .. })
-                                    && range.start == l.source.end
+                                matches!(l.kind(), LineKind::TableRow { .. })
+                                    && range.start == l.source_end()
                             })
-                            .map(|l| l.source.start)
+                            .map(|l| l.source_start())
                     };
                     if let Some(line_start) = row_start {
                         let pf = self.pending_formats;
@@ -94,7 +94,7 @@ impl DocumentTab {
                     // typed at the end of a `*`/`**`/`~~` span goes after the whole
                     // closing run; the span's formats stay armed for what is typed
                     // next. Extra whitespace keeps stacking outside the closer.
-                    let line_pairs = line_pair_refs(&parsed, range.start);
+                    let line_pairs = line_pair_refs(&parsed, &self.content, range.start);
                     let pair = line_pairs
                         .iter()
                         .rev()
@@ -120,7 +120,7 @@ impl DocumentTab {
                         let pending = if self.has_pending_inline_formats() {
                             self.pending_formats
                         } else {
-                            pending_formats_at(&parsed, range.start)
+                            pending_formats_at(&parsed, &self.content, range.start)
                         };
                         let at = span_close_end(&parsed, &pair);
                         (at, pending)
@@ -285,11 +285,13 @@ impl DocumentTab {
         {
             let in_code = {
                 let parsed = self.parsed();
-                line_pair_refs(&parsed, range.start).iter().any(|p| {
-                    p.kind == InlineTagKind::Code
-                        && range.start > p.inner.start
-                        && range.start < p.inner.end
-                })
+                line_pair_refs(&parsed, &self.content, range.start)
+                    .iter()
+                    .any(|p| {
+                        p.kind == InlineTagKind::Code
+                            && range.start > p.inner.start
+                            && range.start < p.inner.end
+                    })
             };
             if !in_code {
                 let next_char = self.content[range.start..].chars().next();
@@ -424,13 +426,10 @@ impl DocumentTab {
 
             // Guard table pipe delimiters in WYSIWYG mode
             if let Some(pline) = parsed.line_at_offset(cursor) {
-                if let LineKind::TableRow { ref body, .. } = pline.kind {
-                    let TableRowBody {
-                        cells, raw_cells, ..
-                    } = &**body;
-                    let at_cell_start_or_pipe = raw_cells
-                        .iter()
-                        .zip(cells.iter())
+                if let Some(row) = parsed.table_row_ref(pline) {
+                    let at_cell_start_or_pipe = row
+                        .raw_cells()
+                        .zip(row.cells())
                         .find(|(rc, _)| cursor >= rc.start && cursor <= rc.end)
                         .map(|(_, c)| cursor <= c.start)
                         .unwrap_or(true);
@@ -452,7 +451,7 @@ impl DocumentTab {
                 };
                 if prev_vis > pair.inner.start && prev_vis <= pair.inner.end {
                     let prev_g = parsed
-                        .line_at_offset(prev_vis)
+                        .resolve_line_at_offset(prev_vis, &self.content)
                         .and_then(|l| l.substitution_ending_or_containing(prev_vis))
                         .map_or_else(
                             || previous_grapheme(&self.content, prev_vis),
@@ -480,9 +479,9 @@ impl DocumentTab {
                 }
             }
             if matches!(found, BackspaceAction::Fallthrough) {
-                let prev_vis = skip_hidden_left(&parsed, cursor);
+                let prev_vis = skip_hidden_left(&parsed, &self.content, cursor);
                 if let Some(sub) = parsed
-                    .line_at_offset(prev_vis)
+                    .resolve_line_at_offset(prev_vis, &self.content)
                     .and_then(|l| l.substitution_ending_or_containing(prev_vis))
                 {
                     found = BackspaceAction::DeleteSpan {
@@ -559,14 +558,12 @@ impl DocumentTab {
             }
             let action = {
                 let parsed = self.parsed();
-                if let Some(pline) = parsed.line_at_offset(cursor) {
-                    if let LineKind::TableRow { ref body, .. } = pline.kind {
-                        let TableRowBody {
-                            cells, raw_cells, ..
-                        } = &**body;
-                        let at_cell_end_or_pipe = raw_cells
-                            .iter()
-                            .zip(cells.iter())
+                if let Some(line_idx) = parsed.line_index_at(cursor) {
+                    let pline = parsed.resolve_line(line_idx, &self.content);
+                    if let Some(row) = parsed.table_row_ref(&pline) {
+                        let at_cell_end_or_pipe = row
+                            .raw_cells()
+                            .zip(row.cells())
                             .find(|(rc, _)| cursor >= rc.start && cursor <= rc.end)
                             .map(|(_, c)| cursor >= c.end)
                             .unwrap_or(true);
@@ -574,16 +571,16 @@ impl DocumentTab {
                             return;
                         }
                     }
-                    let vend = visible_line_end(pline, self.view_mode);
+                    let vend = visible_line_end(&pline, self.view_mode);
                     if cursor == vend
-                        && (vend < pline.source.end
-                            || line_ending_len(&self.content, pline.source.end) > 0)
+                        && (vend < pline.source_end()
+                            || line_ending_len(&self.content, pline.source_end()) > 0)
                     {
-                        let after = pline.source.end;
+                        let after = pline.source_end();
                         let break_len = line_ending_len(&self.content, after);
                         if break_len > 0 {
                             // The joined line's hidden marker would show as text.
-                            let text_line = |k: &LineKind| {
+                            let text_line = |k: LineKind| {
                                 matches!(
                                     k,
                                     LineKind::Paragraph
@@ -592,24 +589,21 @@ impl DocumentTab {
                                         | LineKind::ListItem { .. }
                                 )
                             };
-                            let next_is_block = parsed
-                                .lines
-                                .get(pline.line_index as usize + 1)
-                                .is_some_and(|n| {
-                                    matches!(
-                                        n.kind,
-                                        LineKind::Heading { .. }
-                                            | LineKind::Blockquote
-                                            | LineKind::ListItem { .. }
-                                    )
-                                });
-                            let own_text = pline.source.start
+                            let next_is_block = parsed.lines.get(line_idx + 1).is_some_and(|n| {
+                                matches!(
+                                    n.kind(),
+                                    LineKind::Heading { .. }
+                                        | LineKind::Blockquote
+                                        | LineKind::ListItem { .. }
+                                )
+                            });
+                            let own_text = pline.source_start()
                                 + block_prefix_in_parsed(
                                     &parsed,
                                     &self.content,
-                                    pline.source.start,
+                                    pline.source_start(),
                                 );
-                            let strip = if text_line(&pline.kind)
+                            let strip = if text_line(pline.kind())
                                 && next_is_block
                                 && own_text < cursor
                             {
@@ -617,8 +611,8 @@ impl DocumentTab {
                             } else {
                                 0
                             };
-                            let join_start = if !matches!(pline.kind, LineKind::Heading { .. })
-                                && vend < pline.source.end
+                            let join_start = if !matches!(pline.kind(), LineKind::Heading { .. })
+                                && vend < pline.source_end()
                             {
                                 vend
                             } else {
@@ -634,19 +628,22 @@ impl DocumentTab {
                         // Delete skips hidden delimiters like Backspace does, and
                         // drops a span whose last visible grapheme it removes
                         // instead of leaving lone markers behind.
-                        let next_vis = next_visible_pos(&parsed, cursor);
+                        let next_vis = next_visible_pos(&parsed, &self.content, cursor);
                         if next_vis >= self.content.len() {
                             return;
                         }
                         let (next_vis, next_end) = parsed
-                            .line_at_offset(next_vis)
+                            .resolve_line_at_offset(next_vis, &self.content)
                             .and_then(|l| l.substitution_starting_or_containing(next_vis))
                             .map_or_else(
                                 || (next_vis, next_grapheme(&self.content, next_vis)),
                                 |sub| (sub.start, sub.end),
                             );
                         let mut found = None;
-                        for pair in line_pair_refs(&parsed, next_vis).iter().rev() {
+                        for pair in line_pair_refs(&parsed, &self.content, next_vis)
+                            .iter()
+                            .rev()
+                        {
                             if next_vis < pair.inner.start || next_vis >= pair.inner.end {
                                 continue;
                             }
@@ -758,10 +755,13 @@ impl DocumentTab {
                 }
                 Some(super::word_nav::WordStep::Edge) => {
                     // A heading's hidden closer is never deleted by a word step.
-                    let before_closer = self.parsed().line_at_offset(cursor).is_some_and(|line| {
-                        let vend = visible_line_end(line, self.view_mode);
-                        vend < line.source.end && cursor <= vend
-                    });
+                    let parsed = self.parsed();
+                    let before_closer = parsed
+                        .resolve_line_at_offset(cursor, &self.content)
+                        .is_some_and(|line| {
+                            let vend = visible_line_end(&line, self.view_mode);
+                            vend < line.source_end() && cursor <= vend
+                        });
                     if !before_closer {
                         // At a line end: join the next line (guards apply),
                         // then take its first visible word, as in a raw view.
@@ -785,9 +785,10 @@ impl DocumentTab {
             }
             let mut target = crate::model::text_ops::word_right(&self.content, cursor);
             if self.view_mode == ViewMode::Wysiwyg && self.file_type.supports_markdown_features() {
-                if let Some(line) = self.parsed().line_at_offset(cursor) {
-                    let vend = visible_line_end(line, self.view_mode);
-                    if vend < line.source.end && cursor <= vend && target > vend {
+                let parsed = self.parsed();
+                if let Some(line) = parsed.resolve_line_at_offset(cursor, &self.content) {
+                    let vend = visible_line_end(&line, self.view_mode);
+                    if vend < line.source_end() && cursor <= vend && target > vend {
                         target = vend;
                     }
                 }
@@ -812,11 +813,11 @@ impl DocumentTab {
                 && self.file_type.supports_markdown_features()
             {
                 let parsed = self.parsed();
-                match parsed.line_at_offset(cursor) {
+                match parsed.resolve_line_at_offset(cursor, &self.content) {
                     Some(line) => {
-                        let vend = visible_line_end(line, self.view_mode);
-                        if cursor == vend && vend < line.source.end {
-                            line.source.end
+                        let vend = visible_line_end(&line, self.view_mode);
+                        if cursor == vend && vend < line.source_end() {
+                            line.source_end()
                         } else {
                             cursor
                         }
@@ -845,15 +846,18 @@ impl DocumentTab {
             let target = if self.view_mode == ViewMode::Wysiwyg
                 && self.file_type.supports_markdown_features()
             {
-                self.parsed().line_at_offset(cursor).map_or(raw, |line| {
-                    let vend = visible_line_end(line, self.view_mode);
-                    if cursor < vend {
-                        let end = line.source.end;
-                        end + line_ending_len(&self.content, end).saturating_sub(1)
-                    } else {
-                        vend
-                    }
-                })
+                let parsed = self.parsed();
+                parsed
+                    .resolve_line_at_offset(cursor, &self.content)
+                    .map_or(raw, |line| {
+                        let vend = visible_line_end(&line, self.view_mode);
+                        if cursor < vend {
+                            let end = line.source_end();
+                            end + line_ending_len(&self.content, end).saturating_sub(1)
+                        } else {
+                            vend
+                        }
+                    })
             } else {
                 raw
             };

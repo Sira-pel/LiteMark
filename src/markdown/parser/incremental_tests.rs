@@ -172,18 +172,17 @@ fn random_edit(rng: &mut Lcg, text: &str) -> (std::ops::Range<usize>, String) {
 fn all_states(text: &str) -> Vec<ParseState> {
     let mut raw = LineSource::all(text);
     let mut lines = Vec::new();
+    let mut tables = Vec::new();
+    let mut table_rows = Vec::new();
     let mut state = ParseState::default();
     let mut states = Vec::new();
-    let mut scratch = InlineScratch::default();
-    let empty_refs = RefIndex::default();
     parse_lines(
         &mut raw,
         0,
         &mut state,
         &mut lines,
-        &empty_refs,
-        &mut scratch,
-        None,
+        &mut tables,
+        &mut table_rows,
         |_, _, now| {
             states.push(now.clone());
             Step::Parse
@@ -204,6 +203,13 @@ fn incremental_parse_matches_a_full_parse() {
         let mut text = random_doc(&mut rng);
         let mut doc = parse_document(&text);
         for step in 0..12 {
+            // Warm up the lazy inline cache on a few lines before editing so
+            // incremental invalidation / shifting is exercised on every step.
+            if !doc.lines.is_empty() {
+                for probe in [0, doc.lines.len() / 2, doc.lines.len() - 1] {
+                    let _ = doc.resolve_line(probe, &text);
+                }
+            }
             let (range, insert) = random_edit(&mut rng, &text);
             let mut next = text.clone();
             next.replace_range(range.clone(), &insert);
@@ -221,13 +227,34 @@ fn incremental_parse_matches_a_full_parse() {
                         doc.meta.last_splice
                     ),
                     None => format!(
-                        "line counts {} vs {}, code blocks equal: {}",
+                        "line counts {} vs {}, code blocks equal: {}, tables equal: {}, table_rows equal: {}",
                         doc.lines.len(),
                         full.lines.len(),
-                        doc.code_blocks == full.code_blocks
+                        doc.code_blocks == full.code_blocks,
+                        doc.tables == full.tables,
+                        doc.table_rows == full.table_rows,
                     ),
                 };
                 panic!("case {case} step {step}: edit {range:?} -> {insert:?}\n{detail}");
+            }
+            assert_eq!(
+                doc.meta.table_ranges, full.meta.table_ranges,
+                "case {case} step {step}: table_ranges mismatch"
+            );
+            assert_eq!(
+                doc.meta.image_lines, full.meta.image_lines,
+                "case {case} step {step}: image_lines mismatch"
+            );
+            assert_eq!(
+                doc.meta.ref_index, full.meta.ref_index,
+                "case {case} step {step}: ref_index mismatch"
+            );
+            for i in 0..doc.lines.len() {
+                assert_eq!(
+                    doc.resolve_line(i, &next),
+                    full.resolve_line(i, &next),
+                    "case {case} step {step}: resolved line {i} mismatch after edit {range:?} -> {insert:?}"
+                );
             }
             if let Some((_, start, removed, inserted)) = doc.meta.last_splice {
                 if start > 0 && removed + inserted < doc.lines.len() {
@@ -335,6 +362,11 @@ fn incremental_parse_matches_full_parse_in_long_paragraphs() {
         let mut text = long_paragraph_doc(&mut rng);
         let mut doc = parse_document(&text);
         for step in 0..12 {
+            if !doc.lines.is_empty() {
+                for probe in [0, doc.lines.len() / 2, doc.lines.len() - 1] {
+                    let _ = doc.resolve_line(probe, &text);
+                }
+            }
             let (range, insert) = long_paragraph_edit(&mut rng, &text);
             let mut next = text.clone();
             next.replace_range(range.clone(), &insert);
@@ -364,6 +396,13 @@ splice: {:?}",
                 panic!(
                     "case {case} step {step}: edit {range:?} -> {insert:?}
 {detail}"
+                );
+            }
+            for i in 0..doc.lines.len() {
+                assert_eq!(
+                    doc.resolve_line(i, &next),
+                    full.resolve_line(i, &next),
+                    "case {case} step {step}: resolved line {i} mismatch after edit {range:?} -> {insert:?}"
                 );
             }
             text = next;
@@ -416,7 +455,8 @@ fn slice_bounds_match_slice_display() {
     for _ in 0..40 {
         let text = random_doc(&mut rng);
         let doc = parse_document(&text);
-        for line in &doc.lines {
+        for i in 0..doc.lines.len() {
+            let line = doc.resolve_line(i, &text);
             let len = line.display_len();
             for _ in 0..4 {
                 let a = rng.next(len + 1);
@@ -486,6 +526,98 @@ fn best_of_20(text: &mut String, doc: &mut ParsedDocument, at: usize) -> std::ti
         best = best.min(start.elapsed());
     }
     best
+}
+
+#[test]
+fn inline_cache_soft_run_boundary_transitions() {
+    // 1. Blank line 0 followed by a 64-line (MAX_SOFT_RUN_LINES) soft-break run
+    //    with a cross-line **bold** span from line 1 to line 64.
+    let mut text = String::from("\n**open\n");
+    for _ in 0..62 {
+        text.push_str("middle plain line\n");
+    }
+    text.push_str("close**\n");
+    let mut doc = parse_document(&text);
+    // Warm up every line in InlineCache.
+    for i in 0..doc.lines.len() {
+        let _ = doc.resolve_line(i, &text);
+    }
+    // Turn line 0 into text -> 65-line chain (> MAX_SOFT_RUN_LINES): cross-line bold must disappear.
+    text.replace_range(0..0, "merged");
+    doc.apply_edit(&text, 0..0, "merged".len());
+    let full = parse_document(&text);
+    assert_eq!(doc, full);
+    for i in 0..doc.lines.len() {
+        assert_eq!(
+            doc.resolve_line(i, &text),
+            full.resolve_line(i, &text),
+            "64->65 transition mismatch on line {i}"
+        );
+    }
+
+    // Turn line 0 back into blank -> 64-line chain (<= MAX_SOFT_RUN_LINES): cross-line bold must return.
+    text.replace_range(0.."merged".len(), "");
+    doc.apply_edit(&text, 0.."merged".len(), 0);
+    let full = parse_document(&text);
+    assert_eq!(doc, full);
+    for i in 0..doc.lines.len() {
+        assert_eq!(
+            doc.resolve_line(i, &text),
+            full.resolve_line(i, &text),
+            "65->64 transition mismatch on line {i}"
+        );
+    }
+
+    // 2. 100-line continuous bold paragraph (> MAX_SOFT_RUN_LINES): editing line 0
+    //    must preserve cached standalone entries on untouched lines 1..100 and
+    //    invalidate line 0 cleanly.
+    let mut text = "a **bold** line\n".repeat(100);
+    let mut doc = parse_document(&text);
+    for i in 0..100 {
+        let _ = doc.resolve_line(i, &text);
+    }
+    text.replace_range(0..1, "b");
+    doc.apply_edit(&text, 0..1, 1);
+    {
+        let cache = doc.meta.inline_cache.lock().unwrap();
+        assert!(
+            !cache.entries.contains_key(&0),
+            "edited line 0 must be evicted"
+        );
+        assert!(
+            cache.entries.contains_key(&1) && cache.entries.contains_key(&50),
+            "untouched standalone entries in long chain should remain cached"
+        );
+    }
+    let full = parse_document(&text);
+    assert_eq!(doc, full);
+    for i in 0..doc.lines.len() {
+        assert_eq!(
+            doc.resolve_line(i, &text),
+            full.resolve_line(i, &text),
+            "long-chain edit mismatch on line {i}"
+        );
+    }
+
+    // 3. Hard-break trailing backslash on line 50 invalidated when line 51 becomes blank.
+    let line50_end = doc.lines[50].source_end();
+    text.insert(line50_end, '\\');
+    doc.apply_edit(&text, line50_end..line50_end, 1);
+    for i in 48..53 {
+        let _ = doc.resolve_line(i, &text);
+    }
+    let line51_range = doc.lines[51].source();
+    text.replace_range(line51_range.clone(), "");
+    doc.apply_edit(&text, line51_range, 0);
+    let full = parse_document(&text);
+    assert_eq!(doc, full);
+    for i in 0..doc.lines.len() {
+        assert_eq!(
+            doc.resolve_line(i, &text),
+            full.resolve_line(i, &text),
+            "hard-break neighbor invalidation mismatch on line {i}"
+        );
+    }
 }
 
 /// Manual benchmark of typing in realistic large notes.

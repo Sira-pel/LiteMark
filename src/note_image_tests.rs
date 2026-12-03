@@ -236,16 +236,17 @@ fn a_far_image_keeps_its_height_without_being_loaded() {
     redraw(&mut cx);
     let (y, h, last_y) = view.update(&mut cx, |app, _| {
         let parsed = app.active_tab_mut().map(|t| t.parsed());
+        let content = app.active_tab().map(|t| t.content.as_str());
         let mut paint = app.editor_paint.borrow_mut();
         assert!(
             paint.rows.iter().all(|r| r.byte_start() != start),
             "far image should not materialize a PaintRow while off-screen"
         );
         let (y, h) = paint
-            .row_y_for_offset(start, parsed.as_deref())
+            .row_y_for_offset(start, parsed.as_deref(), content)
             .expect("image y");
         let (last_y, _) = paint
-            .row_y_for_offset(doc.find("last").unwrap(), parsed.as_deref())
+            .row_y_for_offset(doc.find("last").unwrap(), parsed.as_deref(), content)
             .expect("last y");
         (f32::from(y), f32::from(h), f32::from(last_y))
     });

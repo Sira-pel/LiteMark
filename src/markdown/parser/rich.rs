@@ -26,63 +26,6 @@ impl RefIndex {
     pub(crate) fn defs_equal(&self, other: &Self) -> bool {
         self.links == other.links && self.footnotes == other.footnotes
     }
-
-    /// When `new` defines exactly the same labels and footnotes and only some
-    /// destinations changed, the `(old, new)` URL pairs that changed. Which
-    /// references resolve depends only on the labels, so such an edit can be
-    /// applied by swapping URLs instead of re-parsing every line.
-    ///
-    /// On success, `new` keeps this index's `Arc` for every unchanged URL, so
-    /// resolved lines (which share those `Arc`s) stay pointer-equal to it.
-    pub(crate) fn url_only_changes(&self, new: &mut Self) -> Option<Vec<(Arc<str>, Arc<str>)>> {
-        if self.links.len() != new.links.len()
-            || self.footnotes != new.footnotes
-            || !self.links.keys().all(|label| new.links.contains_key(label))
-        {
-            return None;
-        }
-        let mut changes = Vec::new();
-        for (label, old_url) in &self.links {
-            let new_url = new.links.get_mut(label).expect("checked above");
-            if old_url == new_url {
-                *new_url = Arc::clone(old_url);
-            } else {
-                changes.push((Arc::clone(old_url), Arc::clone(new_url)));
-            }
-        }
-        Some(changes)
-    }
-}
-
-/// Point every resolved reference link that uses one of the `old` URLs of
-/// `changes` at its `new` URL. Reference links share the index's `Arc`, so a
-/// pointer match never touches an inline link that merely has the same text.
-pub(crate) fn patch_ref_urls(lines: &mut [ParsedLine], changes: &[(Arc<str>, Arc<str>)]) {
-    if changes.is_empty() {
-        return;
-    }
-    let replacement = |url: &Arc<str>| {
-        changes
-            .iter()
-            .find(|(old, _)| Arc::ptr_eq(old, url))
-            .map(|(_, new)| Arc::clone(new))
-    };
-    for line in lines {
-        let Some(inline) = line.inline.as_deref_mut() else {
-            continue;
-        };
-        let Some(hits) = &inline.link_hits else {
-            continue;
-        };
-        if !hits.iter().any(|(_, url)| replacement(url).is_some()) {
-            continue;
-        }
-        let patched: LineLinkHits = hits
-            .iter()
-            .map(|(range, url)| (*range, replacement(url).unwrap_or_else(|| Arc::clone(url))))
-            .collect();
-        inline.link_hits = Some(patched);
-    }
 }
 
 /// CommonMark §4.7 link reference label normalization: trim surrounding
@@ -306,23 +249,27 @@ pub(crate) fn parse_footnote_def(line: &str) -> Option<String> {
 pub(crate) fn build_ref_index(lines: &[ParsedLine], text: &str) -> RefIndex {
     let mut index = RefIndex::default();
     let mut prev_is_prose_para = false;
-    for line in lines {
-        if line.kind != LineKind::Paragraph || line.quote_depth != 0 {
+    for (idx, line) in lines.iter().enumerate() {
+        if line.kind() != LineKind::Paragraph || line.quote_depth != 0 {
             prev_is_prose_para = false;
             continue;
         }
-        let raw = &text[line.source.clone()];
+        if !line.has_inline_triggers() {
+            prev_is_prose_para = true;
+            continue;
+        }
+        let raw = &text[line.source()];
         if is_ref_def_candidate(raw) {
             if let Some(label) = parse_footnote_def(raw) {
                 index.footnotes.insert(label);
-                index.def_lines.push(line.line_index);
+                index.def_lines.push(idx as u32);
                 prev_is_prose_para = false;
                 continue;
             }
             if !prev_is_prose_para {
                 if let Some((label, url)) = parse_link_ref_def(raw) {
                     index.links.entry(label).or_insert_with(|| Arc::from(url));
-                    index.def_lines.push(line.line_index);
+                    index.def_lines.push(idx as u32);
                     prev_is_prose_para = false;
                     continue;
                 }
@@ -330,6 +277,7 @@ pub(crate) fn build_ref_index(lines: &[ParsedLine], text: &str) -> RefIndex {
         }
         prev_is_prose_para = true;
     }
+    index.def_lines.shrink_to_fit();
     index
 }
 
@@ -663,75 +611,24 @@ fn apply_style_range(
     }
 }
 
-/// Re-resolve single-line inline syntax on lines containing `[` whenever a
-/// non-empty [`RefIndex`] is present (or when definitions were edited/removed).
-pub(crate) fn resolve_ref_lines(
-    lines: &mut [ParsedLine],
-    text: &str,
-    range: std::ops::Range<usize>,
-    ref_index: &RefIndex,
-    scratch: &mut InlineScratch,
-) {
-    let start = range.start.min(lines.len());
-    let end = range.end.min(lines.len());
-    for idx in start..end {
-        let raw_line = &text[lines[idx].source.clone()];
-        let bytes = raw_line.as_bytes();
-        if !bytes.contains(&b'[') && !bytes.contains(&b']') && lines[idx].link_hits_arc().is_none()
-        {
-            continue;
-        }
-        match &lines[idx].kind {
-            LineKind::Empty
-            | LineKind::CodeFence { .. }
-            | LineKind::CodeLine
-            | LineKind::HorizontalRule
-            | LineKind::Frontmatter { .. }
-            | LineKind::TableDelimiter => continue,
-            LineKind::TableRow { .. } => {
-                let pending = PendingInline {
-                    line_idx: idx,
-                    extra_hidden: None,
-                    allow_hard_break: false,
-                };
-                resolve_pending_inline(&mut lines[idx], raw_line, &pending, ref_index, scratch);
-                continue;
-            }
-            LineKind::Heading { .. }
-            | LineKind::Paragraph
-            | LineKind::Blockquote
-            | LineKind::ListItem { .. } => {}
-        }
-        let allow_hard_break = matches!(
-            lines[idx].kind,
-            LineKind::Paragraph | LineKind::Blockquote | LineKind::ListItem { .. }
-        ) && lines.get(idx + 1).is_some_and(|next| {
-            let next_raw = &text[next.source.clone()];
-            if lines[idx].quote_depth > 0 {
-                strip_blockquote_markers(next_raw, 3)
-                    .map(|(_, q)| !next_raw[q..].trim().is_empty())
-                    .unwrap_or(false)
-            } else {
-                !next_raw.trim().is_empty()
-            }
-        });
-        let extra_hidden = if matches!(lines[idx].kind, LineKind::Heading { .. }) {
-            let content_end = lines[idx].content_end as usize;
-            (content_end < raw_line.len()).then(|| LineRange::from_rel(content_end..raw_line.len()))
+/// True when a trailing `\` on line `idx` is eligible to form a hard break
+/// (followed by a non-blank line at the same blockquote context).
+#[inline]
+pub(super) fn allow_hard_break_at(lines: &[ParsedLine], idx: usize, text: &str) -> bool {
+    let line = lines[idx];
+    matches!(
+        line.kind(),
+        LineKind::Paragraph | LineKind::Blockquote | LineKind::ListItem { .. }
+    ) && lines.get(idx + 1).is_some_and(|next| {
+        let next_raw = &text[next.source()];
+        if line.quote_depth > 0 {
+            strip_blockquote_markers(next_raw, 3)
+                .map(|(_, q)| !next_raw[q..].trim().is_empty())
+                .unwrap_or(false)
         } else {
-            None
-        };
-        // Restore full `content_end` on non-heading lines so hard-break `\` is re-checked cleanly.
-        if !matches!(lines[idx].kind, LineKind::Heading { .. }) {
-            lines[idx].content_end = raw_line.len() as u32;
+            !next_raw.trim().is_empty()
         }
-        let pending = PendingInline {
-            line_idx: idx,
-            extra_hidden,
-            allow_hard_break,
-        };
-        resolve_pending_inline(&mut lines[idx], raw_line, &pending, ref_index, scratch);
-    }
+    })
 }
 
 /// Longest soft-break chain (consecutive paragraph / quote lines with no blank
@@ -747,22 +644,22 @@ pub(crate) const MAX_SOFT_RUN_LINES: usize = 64;
 #[inline]
 pub(crate) fn could_be_para_continuation(prev: &ParsedLine, cur: &ParsedLine) -> bool {
     let prev_ok = matches!(
-        prev.kind,
+        prev.kind(),
         LineKind::Paragraph | LineKind::Blockquote | LineKind::ListItem { .. }
     );
     if !prev_ok || prev.quote_depth != cur.quote_depth {
         return false;
     }
     if prev.quote_depth == 0 {
-        matches!(cur.kind, LineKind::Paragraph)
+        matches!(cur.kind(), LineKind::Paragraph)
     } else {
-        matches!(cur.kind, LineKind::Blockquote)
+        matches!(cur.kind(), LineKind::Blockquote)
     }
 }
 
 fn is_soft_para_start(line: &ParsedLine, text: &str) -> bool {
     if !matches!(
-        line.kind,
+        line.kind(),
         LineKind::Paragraph | LineKind::Blockquote | LineKind::ListItem { .. }
     ) {
         return false;
@@ -770,12 +667,12 @@ fn is_soft_para_start(line: &ParsedLine, text: &str) -> bool {
     if is_image_candidate_line(line, text) {
         return false;
     }
-    let raw = &text[line.source.clone()];
+    let raw = &text[line.source()];
     let body_start = (line.prefix_len as usize).min(raw.len());
     if raw[body_start..].trim().is_empty() {
         return false;
     }
-    if line.kind == LineKind::Paragraph
+    if line.kind() == LineKind::Paragraph
         && line.quote_depth == 0
         && is_ref_def_candidate(raw)
         && (parse_footnote_def(raw).is_some() || parse_link_ref_def(raw).is_some())
@@ -785,11 +682,11 @@ fn is_soft_para_start(line: &ParsedLine, text: &str) -> bool {
     true
 }
 
-fn is_soft_para_continuation(prev: &ParsedLine, cur: &ParsedLine, text: &str) -> bool {
+pub(super) fn is_soft_para_continuation(prev: &ParsedLine, cur: &ParsedLine, text: &str) -> bool {
     if !could_be_para_continuation(prev, cur) || is_image_candidate_line(cur, text) {
         return false;
     }
-    let raw = &text[cur.source.clone()];
+    let raw = &text[cur.source()];
     let body_start = (cur.prefix_len as usize).min(raw.len());
     if raw[body_start..].trim().is_empty() {
         return false;
@@ -800,115 +697,51 @@ fn is_soft_para_continuation(prev: &ParsedLine, cur: &ParsedLine, text: &str) ->
     true
 }
 
-/// Fast check: true when a line has at least one visible (non-hidden, non-code)
-/// byte that could participate in a cross-line inline span (`*`, `_`, `` ` ``,
-/// `~`, `=`, `[`, `]`, `<`).
-fn line_has_unconsumed_inline_trigger(line: &ParsedLine, text: &str) -> bool {
-    let raw = &text[line.source.clone()];
-    let bytes = raw.as_bytes();
-    let body_start = (line.prefix_len as usize).min(bytes.len());
-    if body_start >= bytes.len() {
-        return false;
-    }
-    // Quick SIMD-like scan before checking hidden ranges.
-    let has_any = bytes[body_start..]
-        .iter()
-        .any(|&b| matches!(b, b'*' | b'_' | b'`' | b'~' | b'=' | b'[' | b']' | b'<'));
-    if !has_any {
-        return false;
-    }
-    let pairs = line.line_inline_pairs();
-    let is_consumed_or_code = |pos: usize| -> bool {
-        let p = pos as u32;
-        for pair in pairs {
-            if pair.kind == InlineTagKind::Code && p >= pair.inner.start && p < pair.inner.end {
-                return true;
-            }
-            if (p >= pair.open_delim.start && p < pair.open_delim.end)
-                || (p >= pair.close_delim.start && p < pair.close_delim.end)
-            {
-                return true;
-            }
-        }
-        false
-    };
-    let mut i = body_start;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if matches!(b, b'*' | b'_' | b'`' | b'~' | b'=' | b'[' | b']' | b'<')
-            && !is_escaped_at(bytes, i)
-            && !is_consumed_or_code(i)
-        {
-            return true;
-        }
-        i += 1;
-    }
-    false
+/// Fast check: true when a line has at least one inline trigger byte that could
+/// participate in a cross-line inline span.
+#[inline]
+fn line_has_multiline_trigger(line: &ParsedLine) -> bool {
+    line.has_inline_triggers()
 }
 
-/// Resolve multi-line inline spans across soft line breaks for all soft-break
-/// paragraph runs overlapping `range` (e.g., `**bold\ncontinued**`,
-/// `[link\ntext](url)`, `> *quoted\n> italic*`).
-pub(crate) fn resolve_multiline_inline_paragraphs(
-    lines: &mut [ParsedLine],
+/// Locate the soft-break paragraph run (`2..=MAX_SOFT_RUN_LINES` lines with
+/// `>= 2` lines carrying inline trigger bytes) containing `idx`, if any.
+pub(super) fn soft_run_for_line(
+    lines: &[ParsedLine],
+    idx: usize,
     text: &str,
-    range: std::ops::Range<usize>,
-    ref_index: &RefIndex,
-    scratch: &mut InlineScratch,
-) {
+) -> Option<std::ops::Range<usize>> {
     let len = lines.len();
-    if len < 2 || range.start >= range.end {
-        return;
+    if len < 2 || idx >= len {
+        return None;
     }
-    let limit = range.end.min(len);
-    // Expand backwards to the top of the enclosing soft-break chain, but never
-    // more than `MAX_SOFT_RUN_LINES` lines: a longer chain is never resolved,
-    // so the walk can stop there and cost stays local to the edit.
-    let mut i = range.start.min(len);
-    let mut long = false;
-    while i > 0 && is_soft_para_continuation(&lines[i - 1], &lines[i], text) {
-        if range.start - i >= MAX_SOFT_RUN_LINES {
-            long = true;
-            break;
+    let mut chain_start = idx;
+    while chain_start > 0
+        && is_soft_para_continuation(&lines[chain_start - 1], &lines[chain_start], text)
+    {
+        if idx - chain_start >= MAX_SOFT_RUN_LINES {
+            return None;
         }
-        i -= 1;
+        chain_start -= 1;
     }
-    while i < limit {
-        // `i` is the top of a chain (or inside a chain already known to be long).
-        let chain_start = i;
-        let mut end = i + 1;
-        while end < len && is_soft_para_continuation(&lines[end - 1], &lines[end], text) {
-            end += 1;
-            if end - chain_start > MAX_SOFT_RUN_LINES {
-                long = true;
-            }
-            if long && end >= limit {
-                break;
-            }
+    let mut chain_end = idx + 1;
+    while chain_end < len
+        && is_soft_para_continuation(&lines[chain_end - 1], &lines[chain_end], text)
+    {
+        chain_end += 1;
+        if chain_end - chain_start > MAX_SOFT_RUN_LINES {
+            return None;
         }
-        i = end;
-        if std::mem::take(&mut long) {
-            continue;
-        }
-        let Some(run_start) = (chain_start..end).find(|&k| is_soft_para_start(&lines[k], text))
-        else {
-            continue;
-        };
-        let run_end = end;
-        if run_end - run_start < 2 {
-            continue;
-        }
-        // Only run the multi-line pass if at least two lines have unconsumed
-        // delimiter/link trigger bytes (zero cost for normal prose paragraphs).
-        let trigger_lines = (run_start..run_end)
-            .filter(|&k| line_has_unconsumed_inline_trigger(&lines[k], text))
-            .take(2)
-            .count();
-        if trigger_lines < 2 {
-            continue;
-        }
-        reparse_paragraph_run(lines, text, run_start..run_end, ref_index, scratch);
     }
+    let run_start = (chain_start..chain_end).find(|&k| is_soft_para_start(&lines[k], text))?;
+    if idx < run_start || chain_end - run_start < 2 {
+        return None;
+    }
+    let trigger_lines = (run_start..chain_end)
+        .filter(|&k| line_has_multiline_trigger(&lines[k]))
+        .take(2)
+        .count();
+    (trigger_lines >= 2).then_some(run_start..chain_end)
 }
 
 fn join_paragraph_run(
@@ -919,7 +752,7 @@ fn join_paragraph_run(
     let mut joined = String::new();
     let mut spans: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(run.len());
     for k in run.clone() {
-        let raw_line = &text[lines[k].source.clone()];
+        let raw_line = &text[lines[k].source()];
         let mut body_start = (lines[k].prefix_len as usize).min(raw_line.len());
         // Avoid leading 4-space indentation on the first line triggering
         // indented-code parsing inside `pulldown-cmark`.
@@ -987,7 +820,7 @@ pub(crate) fn multiline_inline_pairs_for_lines(
             continue;
         }
         let trigger_lines = (run_start..run_end)
-            .filter(|&k| line_has_unconsumed_inline_trigger(&lines[k], text))
+            .filter(|&k| line_has_multiline_trigger(&lines[k]))
             .take(2)
             .count();
         if trigger_lines < 2 {
@@ -1000,9 +833,9 @@ pub(crate) fn multiline_inline_pairs_for_lines(
         let map_pos = |pos: usize| -> usize {
             let idx = spans.partition_point(|&(_, _, _, j_end)| j_end < pos);
             if let Some(&(k, body_start, j_start, _)) = spans.get(idx) {
-                lines[k].source.start + body_start + pos.saturating_sub(j_start)
+                lines[k].source_start() + body_start + pos.saturating_sub(j_start)
             } else if let Some(&(k, _, _, _)) = spans.last() {
-                lines[k].source.end
+                lines[k].source_end()
             } else {
                 0
             }
@@ -1029,13 +862,17 @@ pub(crate) fn multiline_inline_pairs_for_lines(
     out
 }
 
-fn reparse_paragraph_run(
-    lines: &mut [ParsedLine],
-    text: &str,
+/// On-demand multi-line soft-break inline resolver for `run`.
+/// Returns `Some(entries)` (one `(line_idx, Option<Arc<ResolvedInline>>)` per
+/// line in `run`) when at least one inline span crosses a line break; returns
+/// `None` when single-line resolution applies.
+pub(super) fn resolve_multiline_run(
+    lines: &[ParsedLine],
     run: std::ops::Range<usize>,
+    text: &str,
     ref_index: &RefIndex,
     scratch: &mut InlineScratch,
-) {
+) -> Option<Vec<(usize, Option<Arc<ResolvedInline>>)>> {
     let (joined, spans) = join_paragraph_run(lines, text, run);
 
     scratch.clear_inline();
@@ -1048,17 +885,18 @@ fn reparse_paragraph_run(
             .any(|&(_, _, _, j_end)| p.open_delim.start < j_end && p.close_delim.end > j_end)
     });
     if !crosses_line {
-        return;
+        return None;
     }
 
     let all_hidden = std::mem::take(&mut scratch.raw_hidden);
     let all_pairs = std::mem::take(&mut scratch.inline_pairs);
     let all_segments = std::mem::take(&mut scratch.styled_segments);
     let all_subs = std::mem::take(&mut scratch.substitutions);
+    let mut results = Vec::with_capacity(spans.len());
 
     for (pos, &(k, body_start, j_start, j_end)) in spans.iter().enumerate() {
-        let line = &mut lines[k];
-        let raw_line = &text[line.source.clone()];
+        let line = lines[k];
+        let raw_line = &text[line.source()];
         let prefix_len = line.prefix_len as usize;
         let is_last = pos + 1 == spans.len();
 
@@ -1080,12 +918,11 @@ fn reparse_paragraph_run(
                 scratch.raw_hidden.push(s..e);
             }
         }
-        // Hard-break trailing `\` before `\n` on non-last lines, and preserve a
-        // trailing `\` on the last line of a soft-break run when the initial
-        // pass detected a hard break before a non-blank breaking line.
-        let had_trailing_hard_break = is_last && (line.content_end as usize) < raw_line.len();
+        // Hard-break trailing `\` before `\n` on non-last lines, and on the last
+        // line of a soft-break run when followed by a non-blank breaking line.
+        let allow_last_hb = is_last && allow_hard_break_at(lines, k, text);
         let mut content_end = raw_line.len();
-        if (!is_last || had_trailing_hard_break)
+        if (!is_last || allow_last_hb)
             && raw_line.ends_with('\\')
             && !is_escaped_at(raw_line.as_bytes(), raw_line.len() - 1)
             && !all_pairs.iter().any(|p| {
@@ -1155,18 +992,19 @@ fn reparse_paragraph_run(
             &scratch.merged_hidden,
             &scratch.substitutions,
         );
-        let (prefix_hidden, hidden_ranges) =
-            pack_hidden_ranges(line.prefix_len, &scratch.merged_hidden);
-        line.content_end = content_end as u32;
-        line.prefix_hidden = prefix_hidden;
-        line.hidden_ranges = hidden_ranges;
-        line.inline = LineInline::boxed_slices(
+        let resolved = ResolvedInline::build(
+            content_end as u32,
+            line.prefix_len,
+            raw_line.len() as u32,
+            &scratch.merged_hidden,
             &scratch.inline_pairs,
             &mut scratch.styled_segments,
             display_text_owned,
             &mut scratch.substitutions,
         );
+        results.push((k, resolved));
     }
+    Some(results)
 }
 
 #[cfg(test)]
@@ -1179,39 +1017,40 @@ mod tests {
         let doc = parse_document(md);
         assert_eq!(doc.lines[0].quote_depth, 1);
         assert!(matches!(
-            &doc.lines[0].kind,
-            LineKind::CodeFence {
-                opening: true,
-                language: Some(lang)
-            } if lang.as_ref().as_ref() == "rust"
+            doc.lines[0].kind(),
+            LineKind::CodeFence { opening: true, .. }
         ));
-        assert_eq!(doc.lines[0].display_text(md), "");
+        assert_eq!(doc.lines[0].fence_language(md), Some("rust"));
+        assert_eq!(doc.resolve_line(0, md).display_text(md), "");
 
         assert_eq!(doc.lines[1].quote_depth, 1);
-        assert_eq!(doc.lines[1].kind, LineKind::CodeLine);
-        assert_eq!(doc.lines[1].display_text(md), "let x = **not_bold**;");
-        assert!(doc.lines[1].styled_segments().is_empty());
+        assert_eq!(doc.lines[1].kind(), LineKind::CodeLine);
+        assert_eq!(
+            doc.resolve_line(1, md).display_text(md),
+            "let x = **not_bold**;"
+        );
+        assert!(doc.resolve_line(1, md).styled_segments().is_empty());
 
         assert_eq!(doc.lines[2].quote_depth, 1);
         assert!(matches!(
-            doc.lines[2].kind,
+            doc.lines[2].kind(),
             LineKind::CodeFence { opening: false, .. }
         ));
-        assert_eq!(doc.lines[3].kind, LineKind::Blockquote);
-        assert_eq!(doc.lines[3].display_text(md), "after");
+        assert_eq!(doc.lines[3].kind(), LineKind::Blockquote);
+        assert_eq!(doc.resolve_line(3, md).display_text(md), "after");
 
         // Unclosed double-quoted fence closes automatically when blockquote ends.
         assert_eq!(doc.lines[5].quote_depth, 2);
         assert!(matches!(
-            doc.lines[5].kind,
+            doc.lines[5].kind(),
             LineKind::CodeFence { opening: true, .. }
         ));
         assert_eq!(doc.lines[6].quote_depth, 2);
-        assert_eq!(doc.lines[6].kind, LineKind::CodeLine);
-        assert_eq!(doc.lines[6].display_text(md), "deep");
+        assert_eq!(doc.lines[6].kind(), LineKind::CodeLine);
+        assert_eq!(doc.resolve_line(6, md).display_text(md), "deep");
         assert_eq!(doc.lines[7].quote_depth, 0);
-        assert_eq!(doc.lines[7].kind, LineKind::Paragraph);
-        assert_eq!(doc.lines[7].display_text(md), "plain");
+        assert_eq!(doc.lines[7].kind(), LineKind::Paragraph);
+        assert_eq!(doc.resolve_line(7, md).display_text(md), "plain");
     }
 
     #[test]
@@ -1221,58 +1060,58 @@ mod tests {
 
         assert_eq!(doc.lines[0].quote_depth, 1);
         assert!(matches!(
-            doc.lines[0].kind,
+            doc.lines[0].kind(),
             LineKind::ListItem { indent_cols: 0, .. }
         ));
-        assert_eq!(doc.lines[0].display_text(md), "a");
+        assert_eq!(doc.resolve_line(0, md).display_text(md), "a");
 
         assert_eq!(doc.lines[1].quote_depth, 1);
         assert!(matches!(
-            doc.lines[1].kind,
+            doc.lines[1].kind(),
             LineKind::ListItem { indent_cols: 2, .. }
         ));
-        assert_eq!(doc.lines[1].display_text(md), "b");
+        assert_eq!(doc.resolve_line(1, md).display_text(md), "b");
 
         assert_eq!(doc.lines[2].quote_depth, 1);
         assert!(matches!(
-            doc.lines[2].kind,
+            doc.lines[2].kind(),
             LineKind::ListItem { indent_cols: 4, .. }
         ));
-        assert_eq!(doc.lines[2].display_text(md), "c");
+        assert_eq!(doc.resolve_line(2, md).display_text(md), "c");
 
         assert_eq!(doc.lines[4].quote_depth, 1);
         assert!(matches!(
-            doc.lines[4].kind,
+            doc.lines[4].kind(),
             LineKind::ListItem {
                 task: Some(true),
                 indent_cols: 3,
                 ..
             }
         ));
-        assert_eq!(doc.lines[4].display_text(md), "task");
+        assert_eq!(doc.resolve_line(4, md).display_text(md), "task");
 
         // 4+ spaces with no open list in blockquote remains plain Blockquote.
         assert_eq!(doc.lines[6].quote_depth, 1);
-        assert_eq!(doc.lines[6].kind, LineKind::Blockquote);
+        assert_eq!(doc.lines[6].kind(), LineKind::Blockquote);
 
         // Blockquotes inside list items (`- > quote`, `1. > quote`).
         assert_eq!(doc.lines[8].quote_depth, 1);
         assert!(matches!(
-            doc.lines[8].kind,
+            doc.lines[8].kind(),
             LineKind::ListItem { ordered: false, .. }
         ));
-        assert_eq!(doc.lines[8].display_text(md), "quoted item");
+        assert_eq!(doc.resolve_line(8, md).display_text(md), "quoted item");
 
         assert_eq!(doc.lines[9].quote_depth, 1);
         assert!(matches!(
-            doc.lines[9].kind,
+            doc.lines[9].kind(),
             LineKind::ListItem {
                 ordered: true,
                 number: 1,
                 ..
             }
         ));
-        assert_eq!(doc.lines[9].display_text(md), "ordered quote");
+        assert_eq!(doc.resolve_line(9, md).display_text(md), "ordered quote");
     }
 
     #[test]
@@ -1281,36 +1120,53 @@ mod tests {
         let doc = parse_document(md);
 
         // Multi-line bold
-        assert_eq!(doc.lines[0].display_text(md), "bold");
-        assert!(doc.lines[0].styled_segments().iter().all(|s| s.bold()));
-        assert_eq!(doc.lines[1].display_text(md), "continued");
-        assert!(doc.lines[1].styled_segments().iter().all(|s| s.bold()));
+        assert_eq!(doc.resolve_line(0, md).display_text(md), "bold");
+        assert!(doc
+            .resolve_line(0, md)
+            .styled_segments()
+            .iter()
+            .all(|s| s.bold()));
+        assert_eq!(doc.resolve_line(1, md).display_text(md), "continued");
+        assert!(doc
+            .resolve_line(1, md)
+            .styled_segments()
+            .iter()
+            .all(|s| s.bold()));
 
         // Multi-line inline link
-        assert_eq!(doc.lines[3].display_text(md), "link");
-        assert_eq!(doc.lines[4].display_text(md), "text");
-        assert_eq!(doc.lines[3].link_hits().len(), 1);
-        assert_eq!(
-            doc.lines[3].link_hits()[0].1.as_ref(),
-            "https://example.com"
-        );
-        assert_eq!(doc.lines[4].link_hits().len(), 1);
-        assert_eq!(
-            doc.lines[4].link_hits()[0].1.as_ref(),
-            "https://example.com"
-        );
+        let l3 = doc.resolve_line(3, md);
+        let l4 = doc.resolve_line(4, md);
+        assert_eq!(l3.display_text(md), "link");
+        assert_eq!(l4.display_text(md), "text");
+        assert_eq!(l3.link_hits().len(), 1);
+        assert_eq!(l3.link_hits()[0].1.as_ref(), "https://example.com");
+        assert_eq!(l4.link_hits().len(), 1);
+        assert_eq!(l4.link_hits()[0].1.as_ref(), "https://example.com");
 
         // Quoted multi-line italic
-        assert_eq!(doc.lines[6].display_text(md), "quoted");
-        assert!(doc.lines[6].styled_segments().iter().any(|s| s.italic()));
-        assert_eq!(doc.lines[7].display_text(md), "italic");
-        assert!(doc.lines[7].styled_segments().iter().any(|s| s.italic()));
+        assert_eq!(doc.resolve_line(6, md).display_text(md), "quoted");
+        assert!(doc
+            .resolve_line(6, md)
+            .styled_segments()
+            .iter()
+            .any(|s| s.italic()));
+        assert_eq!(doc.resolve_line(7, md).display_text(md), "italic");
+        assert!(doc
+            .resolve_line(7, md)
+            .styled_segments()
+            .iter()
+            .any(|s| s.italic()));
 
         // Multi-line highlight
-        assert_eq!(doc.lines[9].display_text(md), "mark");
-        assert!(doc.lines[9].styled_segments().iter().any(|s| s.highlight()));
-        assert_eq!(doc.lines[10].display_text(md), "line");
-        assert!(doc.lines[10]
+        assert_eq!(doc.resolve_line(9, md).display_text(md), "mark");
+        assert!(doc
+            .resolve_line(9, md)
+            .styled_segments()
+            .iter()
+            .any(|s| s.highlight()));
+        assert_eq!(doc.resolve_line(10, md).display_text(md), "line");
+        assert!(doc
+            .resolve_line(10, md)
             .styled_segments()
             .iter()
             .any(|s| s.highlight()));
@@ -1334,24 +1190,20 @@ mod tests {
 
         let mut doc = parse_document(&md);
         // Line 0 has full, collapsed, shortcut, and opening of multi-line ref link.
+        let r0 = doc.resolve_line(0, &md);
+        let r1 = doc.resolve_line(1, &md);
         assert_eq!(
-            doc.lines[0].display_text(&md),
+            r0.display_text(&md),
             "See the guide, my ref, shortcut, and multi"
         );
-        assert_eq!(doc.lines[1].display_text(&md), "line.");
-        assert_eq!(doc.lines[0].link_hits().len(), 5); // "the ", "guide" (bold+link), "my ref", "shortcut", "multi"
-        assert_eq!(
-            doc.lines[0].link_hits()[0].1.as_ref(),
-            "https://example.com/docs"
-        );
-        assert_eq!(
-            doc.lines[1].link_hits()[0].1.as_ref(),
-            "https://example.com/docs"
-        );
+        assert_eq!(r1.display_text(&md), "line.");
+        assert_eq!(r0.link_hits().len(), 5); // "the ", "guide" (bold+link), "my ref", "shortcut", "multi"
+        assert_eq!(r0.link_hits()[0].1.as_ref(), "https://example.com/docs");
+        assert_eq!(r1.link_hits()[0].1.as_ref(), "https://example.com/docs");
 
         // Footnotes: `[^1]` -> `[1]`, `[^missing]` stays `[^missing]`, `[^note]` -> `[note]`.
         assert_eq!(
-            doc.lines[3].display_text(&md),
+            doc.resolve_line(3, &md).display_text(&md),
             "Claim[1] and [^missing] and [note]."
         );
         assert!(!doc.meta.ref_index.links.contains_key("ignored"));
@@ -1364,11 +1216,11 @@ mod tests {
         doc.apply_edit(&md, pos..pos + old_len, "https://updated.example/v2".len());
         assert_eq!(doc, parse_document(&md));
         assert_eq!(
-            doc.lines[0].link_hits()[0].1.as_ref(),
+            doc.resolve_line(0, &md).link_hits()[0].1.as_ref(),
             "https://updated.example/v2"
         );
         assert_eq!(
-            doc.lines[1].link_hits()[0].1.as_ref(),
+            doc.resolve_line(1, &md).link_hits()[0].1.as_ref(),
             "https://updated.example/v2"
         );
 
@@ -1379,13 +1231,13 @@ mod tests {
         doc.apply_edit(&md, fn_pos..fn_pos + fn_len, 0);
         assert_eq!(doc, parse_document(&md));
         assert_eq!(
-            doc.lines[3].display_text(&md),
+            doc.resolve_line(3, &md).display_text(&md),
             "Claim[^1] and [^missing] and [note]."
         );
     }
 
     #[test]
-    fn parallel_parse_matches_sequential_with_phase3_features() {
+    fn lazy_inline_resolution_is_deterministic_with_phase3_features() {
         let mut md = String::new();
         for i in 0..200 {
             md.push_str(&format!("> ```rust\n> let v{i} = 1;\n> ```\n"));
@@ -1395,9 +1247,16 @@ mod tests {
             ));
         }
         md.push_str("[doc-ref]: https://example.com/ref\n[^n]: Footnote.\n");
-        let par = parse_document_with_parallel(&md, true);
-        let seq = parse_document_with_parallel(&md, false);
-        assert_eq!(par, seq);
+        let a = parse_document(&md);
+        let b = parse_document(&md);
+        assert_eq!(a, b);
+        for idx in 0..a.lines.len() {
+            let ra = a.resolve_line(idx, &md);
+            let rb = b.resolve_line(idx, &md);
+            assert_eq!(ra.display_text(&md), rb.display_text(&md), "line {idx}");
+            assert_eq!(ra.styled_segments(), rb.styled_segments(), "line {idx}");
+            assert_eq!(ra.link_hits(), rb.link_hits(), "line {idx}");
+        }
     }
 
     /// Entities whose decoded text has exactly as many UTF-8 bytes as the raw
@@ -1413,7 +1272,7 @@ mod tests {
         ] {
             let md = format!("a {entity} b");
             let doc = parse_document(&md);
-            let line = &doc.lines[0];
+            let line = doc.resolve_line(0, &md);
             let display = line.display_text(&md).to_string();
             assert_eq!(display, format!("a {decoded} b"), "{entity}");
             let (start, end) = (2, 2 + entity.len());
@@ -1447,46 +1306,45 @@ mod tests {
         // 1. Reference image `![alt][ref]` must not turn `[ref]` into a shortcut link.
         let img_md = "![alt][ref]\n\n[ref]: https://example.com/img.png\n";
         let img_doc = parse_document(img_md);
+        let r0 = img_doc.resolve_line(0, img_md);
         assert!(
-            img_doc.lines[0].link_hits().is_empty(),
+            r0.link_hits().is_empty(),
             "ref image turned into link: {:?}",
-            img_doc.lines[0].link_hits()
+            r0.link_hits()
         );
-        assert_eq!(img_doc.lines[0].display_text(img_md), "![alt][ref]");
+        assert_eq!(r0.display_text(img_md), "![alt][ref]");
 
         // 2. Auto-closed quoted code fence must close its `code_blocks` entry before following lines.
         let fence_md = "> > ```\n> > deep\nplain\n\n    indented";
         let fence_doc = parse_document(fence_md);
         assert_eq!(fence_doc.code_blocks.len(), 1);
         assert_eq!(
-            fence_doc.code_blocks[0].1,
-            fence_doc.lines[2].source.start..fence_doc.lines[2].source.start
+            fence_doc.code_blocks[0].1.to_abs(0),
+            fence_doc.lines[2].source_start()..fence_doc.lines[2].source_start()
         );
         // Line after exited quoted fence must not inherit `last_content_is_code` for indented fences.
         let fence_after = "> > ```\n> > deep\n    ```\n";
         let fence_after_doc = parse_document(fence_after);
-        assert_ne!(fence_after_doc.lines[2].kind, LineKind::CodeLine);
+        assert_ne!(fence_after_doc.lines[2].kind(), LineKind::CodeLine);
 
         // 3. 3-line reference link clears middle line's link styling when ref def is deleted.
         let mut md3 =
             String::from("[multi\nmiddle\nline][myref]\n\n[myref]: https://example.com\n");
         let mut doc3 = parse_document(&md3);
-        assert!(!doc3.lines[1].link_hits().is_empty());
+        assert!(!doc3.resolve_line(1, &md3).link_hits().is_empty());
         let def_at = md3.find("[myref]:").unwrap();
         let removed_len = md3.len() - def_at;
         md3.truncate(def_at);
         doc3.apply_edit(&md3, def_at..def_at + removed_len, 0);
         assert_eq!(doc3, parse_document(&md3));
-        assert!(doc3.lines[1].link_hits().is_empty());
+        assert!(doc3.resolve_line(1, &md3).link_hits().is_empty());
 
         // 4. Last line of a soft-break run keeps trailing hard-break `\` hidden before breaking line.
         let hb_md = "**bold\ncontinued**\\\n![img](x.png)\n";
         let hb_doc = parse_document(hb_md);
-        assert_eq!(hb_doc.lines[1].display_text(hb_md), "continued");
-        assert_eq!(
-            hb_doc.lines[1].content_end as usize,
-            hb_doc.lines[1].source.len() - 1
-        );
+        let hb1 = hb_doc.resolve_line(1, hb_md);
+        assert_eq!(hb1.display_text(hb_md), "continued");
+        assert_eq!(hb1.content_end(), hb_doc.lines[1].source_len() - 1);
     }
 
     #[test]
@@ -1495,14 +1353,14 @@ mod tests {
         let doc = parse_document(md);
 
         // Line 0: named & numeric entities decode; code, escaped, unknown, and `\n` ref stay raw.
+        let line0 = doc.resolve_line(0, md);
         assert_eq!(
-            doc.lines[0].display_text(md),
+            line0.display_text(md),
             "a — b & © — &mdash; &mdash; &notanentity; &#10;"
         );
-        assert_eq!(doc.lines[0].substitutions().len(), 4);
+        assert_eq!(line0.substitutions().len(), 4);
 
-        // RowOffsetMap & ParsedLine mapping treat `&mdash;` (bytes 2..9 -> "—" display 2..5) atomically.
-        let line0 = &doc.lines[0];
+        // RowOffsetMap & ResolvedLine mapping treat `&mdash;` (bytes 2..9 -> "—" display 2..5) atomically.
         assert_eq!(line0.source_to_display(2), 2);
         assert_eq!(line0.source_to_display(5), 2); // interior snaps to start edge
         assert_eq!(line0.source_to_display(9), 5); // right edge maps after "—" (3 UTF-8 bytes)
@@ -1517,39 +1375,47 @@ mod tests {
 
         // Plain-text visible_text decodes entities cleanly.
         assert_eq!(
-            doc.visible_text(md, 0..doc.lines[0].source.end),
+            doc.visible_text(md, 0..doc.lines[0].source_end()),
             "a — b & © — &mdash; &mdash; &notanentity; &#10;"
         );
 
         // Heading & multi-line bold preserve entities.
-        assert_eq!(doc.lines[2].display_text(md), "A & B");
-        assert_eq!(doc.lines[4].display_text(md), "hi —");
-        assert!(doc.lines[4].styled_segments().iter().all(|s| s.bold()));
-        assert_eq!(doc.lines[5].display_text(md), "line ©");
-        assert!(doc.lines[5].styled_segments().iter().all(|s| s.bold()));
+        assert_eq!(doc.resolve_line(2, md).display_text(md), "A & B");
+        assert_eq!(doc.resolve_line(4, md).display_text(md), "hi —");
+        assert!(doc
+            .resolve_line(4, md)
+            .styled_segments()
+            .iter()
+            .all(|s| s.bold()));
+        assert_eq!(doc.resolve_line(5, md).display_text(md), "line ©");
+        assert!(doc
+            .resolve_line(5, md)
+            .styled_segments()
+            .iter()
+            .all(|s| s.bold()));
 
         // Table row records substitutions for cell rendering.
-        let table_line = &doc.lines[7];
+        let table_line = doc.resolve_line(7, md);
         assert_eq!(table_line.substitutions().len(), 2);
-        if let LineKind::TableRow { ref body, .. } = table_line.kind {
+        if let Some(row) = doc.table_row_ref(&table_line) {
             let mut h_scratch = [LineRange::new(0, 0); 1];
             let hidden = table_line.hidden_ranges_slice(&mut h_scratch);
-            let c0 = &body.cells[0];
+            let c0 = row.cell(0);
             let (d0, _) = RowOffsetMap::from_hidden_with_subs(
                 &md[c0.clone()],
                 c0.start,
                 c0.start,
-                table_line.source.start,
+                table_line.source_start(),
                 hidden,
                 table_line.substitutions(),
             );
             assert_eq!(d0, "A & B");
-            let c1 = &body.cells[1];
+            let c1 = row.cell(1);
             let (d1, _) = RowOffsetMap::from_hidden_with_subs(
                 &md[c1.clone()],
                 c1.start,
                 c1.start,
-                table_line.source.start,
+                table_line.source_start(),
                 hidden,
                 table_line.substitutions(),
             );

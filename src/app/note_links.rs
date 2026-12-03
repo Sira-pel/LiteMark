@@ -2,7 +2,7 @@
 //! other notes, and to headings, are followed inside LiteMark.
 
 use super::*;
-use crate::model::outline::find_heading_anchor;
+use crate::model::outline::find_heading_anchor_in;
 
 impl LiteMarkApp {
     /// Follow the link `url` written in the active note.
@@ -143,7 +143,12 @@ impl LiteMarkApp {
     /// Put the caret on the heading `#fragment` names in the active note.
     pub(super) fn jump_to_anchor(&mut self, fragment: &str, cx: &mut Context<Self>) {
         let headings = self.outline_headings();
-        match find_heading_anchor(&headings, fragment) {
+        let is_raw = self.effective_view_mode() == ViewMode::Raw;
+        let found = self.active_tab().and_then(|tab| {
+            let parsed = if is_raw { None } else { tab.cached_parse() };
+            find_heading_anchor_in(&headings, &tab.content, parsed, fragment)
+        });
+        match found {
             Some(offset) => self.jump_to_heading(offset),
             None => self.show_toast(
                 format!("No heading \u{201c}{fragment}\u{201d} in this note"),

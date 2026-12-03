@@ -88,8 +88,9 @@ fn wysiwyg_overtype_and_autowrap_do_not_corrupt_hidden_delimiters() {
         assert_eq!(tab.content, "[hello\\]](url)");
         assert_eq!(tab.cursor_offset(), 8);
         let parsed = crate::markdown::parse_document(&tab.content);
-        assert_eq!(parsed.lines[0].display_text(&tab.content), "hello]");
-        assert!(parsed.lines[0]
+        let line0 = parsed.resolve_line(0, &tab.content);
+        assert_eq!(line0.display_text(&tab.content), "hello]");
+        assert!(line0
             .inline_pairs()
             .any(|p| p.kind == crate::markdown::InlineTagKind::Link));
     });
@@ -105,8 +106,11 @@ fn wysiwyg_overtype_and_autowrap_do_not_corrupt_hidden_delimiters() {
     view2.read_with(&cx2, |app, _| {
         let tab = app.active_tab().unwrap();
         assert_ne!(tab.content, "``foo``");
+        let parsed = crate::markdown::parse_document(&tab.content);
         assert_eq!(
-            crate::markdown::parse_document(&tab.content).lines[0].display_text(&tab.content),
+            parsed
+                .resolve_line(0, &tab.content)
+                .display_text(&tab.content),
             "foo`"
         );
     });

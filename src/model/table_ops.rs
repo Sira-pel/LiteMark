@@ -67,9 +67,7 @@
 use std::ops::Range;
 
 use crate::markdown::parser::{delimiter_alignments, line_breaks_table};
-use crate::markdown::{
-    unescaped_pipe_offsets, LineKind, ParsedDocument, TableColumnAlign, TableRowBody,
-};
+use crate::markdown::{unescaped_pipe_offsets, ParsedDocument, TableColumnAlign};
 
 /// One table edit. The anchor row and column come from the caret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,17 +135,16 @@ pub fn parsed_table_source(content: &str, pos: usize) -> Option<Range<usize>> {
 /// [`parsed_table_source`] against an existing parse of the content.
 pub fn parsed_table_source_in(parsed: &ParsedDocument, pos: usize) -> Option<Range<usize>> {
     let lines = &parsed.lines;
-    let idx = lines.partition_point(|l| l.source.end < pos);
+    let idx = lines.partition_point(|l| l.source_end() < pos);
     // A table has at most one non-TableRow line (the delimiter row immediately
     // after the header), so any `pos` within `table_source` is within two lines
     // of `idx`.
     let start = idx.saturating_sub(2);
     let end = (idx + 2).min(lines.len());
     for line in &lines[start..end] {
-        if let LineKind::TableRow { ref body, .. } = &line.kind {
-            let TableRowBody { table_source, .. } = &**body;
-            if pos >= table_source.start && pos <= table_source.end {
-                return Some(table_source.clone());
+        if let Some(row) = parsed.table_row_ref(line) {
+            if pos >= row.table_source.start && pos <= row.table_source.end {
+                return Some(row.table_source);
             }
         }
     }
@@ -1185,11 +1182,11 @@ mod tests {
         let src = "| a \\| b | c |\n| --- | --- |\n| `c|d` | e |\n| bar |\n| bar | baz | boo |";
         let parsed = parse_document(src);
         for line in &parsed.lines {
-            if let LineKind::TableRow { ref body, .. } = &line.kind {
-                let TableRowBody { raw_cells, .. } = &**body;
-                let text = &src[line.source.clone()];
+            if let Some(row) = parsed.table_row_ref(line) {
+                let raw_cells: Vec<_> = row.raw_cells().collect();
+                let text = &src[line.source()];
                 let parts = split_parts(text);
-                let spans = cell_spans(line.source.start, &parts);
+                let spans = cell_spans(line.source_start(), &parts);
                 let comparable = spans.len().min(raw_cells.len());
                 for index in 0..comparable {
                     assert_eq!(spans[index].clone(), raw_cells[index].clone(), "{text:?}");
@@ -1202,10 +1199,13 @@ mod tests {
         let parsed = parse_document(content);
         let mut seen = 0usize;
         for line in &parsed.lines {
-            if let LineKind::TableRow { ref body, .. } = &line.kind {
-                let TableRowBody { cells, .. } = &**body;
+            if let Some(trow) = parsed.table_row_ref(line) {
                 if seen == row {
-                    return cells.get(col).map(|range| range.start).unwrap_or(0);
+                    return trow
+                        .cells_rel
+                        .get(col)
+                        .map(|range| range.to_abs(trow.line_start).start)
+                        .unwrap_or(0);
                 }
                 seen += 1;
             }
@@ -1315,15 +1315,15 @@ mod tests {
         parse_document(content)
             .lines
             .iter()
-            .filter(|line| matches!(line.kind, LineKind::TableRow { .. }))
+            .filter(|line| matches!(line.kind(), crate::markdown::LineKind::TableRow { .. }))
             .count()
     }
 
     fn table_col_count(content: &str) -> usize {
-        for line in &parse_document(content).lines {
-            if let LineKind::TableRow { ref body, .. } = &line.kind {
-                let TableRowBody { alignments, .. } = &**body;
-                return alignments.len();
+        let parsed = parse_document(content);
+        for line in &parsed.lines {
+            if let Some(row) = parsed.table_row_ref(line) {
+                return row.alignments.len();
             }
         }
         0
@@ -1539,10 +1539,9 @@ mod tests {
         let parsed = crate::markdown::parse_document(doc);
         let linear = |pos: usize| -> Option<Range<usize>> {
             for line in &parsed.lines {
-                if let LineKind::TableRow { ref body, .. } = &line.kind {
-                    let TableRowBody { table_source, .. } = &**body;
-                    if pos >= table_source.start && pos <= table_source.end {
-                        return Some(table_source.clone());
+                if let Some(row) = parsed.table_row_ref(line) {
+                    if pos >= row.table_source.start && pos <= row.table_source.end {
+                        return Some(row.table_source);
                     }
                 }
             }

@@ -2,22 +2,19 @@
 
 use super::*;
 use crate::model::outline::{
-    can_skip_outline_patch, current_heading, outline_items, outline_items_and_fences_raw,
-    patch_outline_items, patch_outline_items_raw, OutlineItem,
+    can_skip_outline_entry_patch, current_heading_entry, heading_display_text_in, outline_entries,
+    outline_entries_and_fences_raw, patch_outline_entries, patch_outline_entries_raw, OutlineEntry,
+    OutlinePatch,
 };
 
-fn outline_max_chars(items: &[OutlineItem]) -> usize {
-    items
-        .iter()
-        .map(|i| i.text.chars().count())
-        .max()
-        .unwrap_or(0)
+fn outline_max_chars(items: &[OutlineEntry]) -> usize {
+    items.iter().map(|i| i.char_len as usize).max().unwrap_or(0)
 }
 
 impl LiteMarkApp {
     /// Headings of the active tab, kept until the text changes. Empty for
     /// tabs that are not Markdown.
-    pub(super) fn outline_headings(&mut self) -> Arc<Vec<OutlineItem>> {
+    pub(super) fn outline_headings(&mut self) -> Arc<Vec<OutlineEntry>> {
         let view_mode = self.effective_view_mode();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) else {
             return Arc::default();
@@ -42,7 +39,7 @@ impl LiteMarkApp {
                 if cache.tab_id == tab.id && cache.parse_gen.is_none() && cache.revision == edit_rev
                 {
                     let items_mut = Arc::make_mut(&mut cache.items);
-                    let patched = patch_outline_items_raw(
+                    let outcome = patch_outline_entries_raw(
                         items_mut,
                         &mut cache.raw_fences,
                         &tab.content,
@@ -53,7 +50,7 @@ impl LiteMarkApp {
                             if let Some(prev) = prefix_items.last() {
                                 prev.line_index
                                     + crate::model::text_ops::count_line_endings(
-                                        &tab.content.as_bytes()[prev.offset..win_start],
+                                        &tab.content.as_bytes()[prev.offset()..win_start],
                                     ) as u32
                             } else {
                                 crate::model::text_ops::count_line_endings(
@@ -62,14 +59,16 @@ impl LiteMarkApp {
                             }
                         },
                     );
-                    if patched {
+                    if outcome != OutlinePatch::Rebuild {
                         cache.revision = tab.revision;
-                        cache.max_chars = outline_max_chars(&cache.items);
+                        if outcome == OutlinePatch::HeadingsChanged {
+                            cache.max_chars = outline_max_chars(&cache.items);
+                        }
                         return cache.items.clone();
                     }
                 }
             }
-            let (raw_items, raw_fences) = outline_items_and_fences_raw(&tab.content);
+            let (raw_items, raw_fences) = outline_entries_and_fences_raw(&tab.content);
             let max_chars = outline_max_chars(&raw_items);
             let items = Arc::new(raw_items);
             self.outline_cache = Some(OutlineCache {
@@ -97,7 +96,7 @@ impl LiteMarkApp {
                     (cache.parse_gen, parsed.meta.last_splice)
                 {
                     if old_gen == splice_gen {
-                        if !can_skip_outline_patch(
+                        if !can_skip_outline_entry_patch(
                             &cache.items,
                             &parsed,
                             restart,
@@ -105,7 +104,7 @@ impl LiteMarkApp {
                             inserted,
                             parsed.meta.last_byte_delta,
                         ) {
-                            patch_outline_items(
+                            let changed = patch_outline_entries(
                                 Arc::make_mut(&mut cache.items),
                                 &parsed,
                                 &tab.content,
@@ -114,7 +113,9 @@ impl LiteMarkApp {
                                 inserted,
                                 parsed.meta.last_byte_delta,
                             );
-                            cache.max_chars = outline_max_chars(&cache.items);
+                            if changed {
+                                cache.max_chars = outline_max_chars(&cache.items);
+                            }
                         }
                         cache.revision = tab.revision;
                         cache.parse_gen = Some(parse_gen);
@@ -123,7 +124,7 @@ impl LiteMarkApp {
                 }
             }
         }
-        let raw_items = outline_items(&parsed, &tab.content);
+        let raw_items = outline_entries(&parsed, &tab.content);
         let max_chars = outline_max_chars(&raw_items);
         let items = Arc::new(raw_items);
         self.outline_cache = Some(OutlineCache {
@@ -184,10 +185,31 @@ impl LiteMarkApp {
         };
         let expanded = self.outline_expanded();
         let view = cx.entity().downgrade();
+        let resolve_title = {
+            let view = view.clone();
+            Rc::new(move |entry: OutlineEntry, cx: &App| -> SharedString {
+                let Some(entity) = view.upgrade() else {
+                    return SharedString::default();
+                };
+                let app = entity.read(cx);
+                let Some(tab) = app.active_tab() else {
+                    return SharedString::default();
+                };
+                let parsed = if app.effective_view_mode() == ViewMode::Raw {
+                    None
+                } else {
+                    tab.cached_parse()
+                };
+                SharedString::from(
+                    heading_display_text_in(&tab.content, parsed, entry).into_owned(),
+                )
+            })
+        };
         let element = render_outline(
             OutlineProps {
-                current: current_heading(&items, caret),
+                current: current_heading_entry(&items, caret),
                 items: items.clone(),
+                resolve_title,
                 max_chars,
                 expanded,
                 area_height,

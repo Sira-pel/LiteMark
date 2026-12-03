@@ -22,12 +22,13 @@ struct SourceLine<'a> {
 }
 
 /// Source lines of a text from a line start to the end (plus the empty last
-/// line after a final line ending), split only as far as the parser reads.
-/// An incremental parse usually catches up with the old parse a line or two
-/// after the edit, so it shouldn't split the rest of the file first.
+/// line after a final line ending), split lazily on demand and dropped once
+/// consumed so full parses never allocate a multi-MiB temporary `Vec<SourceLine>`.
 struct LineSource<'a> {
     text: &'a str,
-    lines: Vec<SourceLine<'a>>,
+    lines: std::collections::VecDeque<SourceLine<'a>>,
+    /// Logical index corresponding to `lines[0]`.
+    base_idx: usize,
     /// Byte where the next unsplit line starts.
     next: usize,
     /// Every line, including any final empty one, has been split.
@@ -38,31 +39,34 @@ impl<'a> LineSource<'a> {
     fn from(text: &'a str, from: usize) -> Self {
         Self {
             text,
-            lines: Vec::new(),
+            lines: std::collections::VecDeque::with_capacity(8),
+            base_idx: 0,
             next: from,
             done: false,
         }
     }
 
-    /// All lines of `text`, split up front (a full parse reads them all).
+    /// Streaming view of all lines of `text` starting at byte 0.
     fn all(text: &'a str) -> Self {
-        Self {
-            text,
-            lines: all_source_lines(text),
-            next: text.len(),
-            done: true,
-        }
+        Self::from(text, 0)
     }
 
     fn get(&mut self, index: usize) -> Option<SourceLine<'a>> {
-        while self.lines.len() <= index && !self.done {
+        debug_assert!(index >= self.base_idx);
+        let rel = index - self.base_idx;
+        while self.lines.len() <= rel && !self.done {
             self.split_next();
         }
-        self.lines.get(index).copied()
+        self.lines.get(rel).copied()
     }
 
-    fn len_hint(&self) -> usize {
-        self.lines.len()
+    /// Drop buffered lines strictly before `index` once the parser has moved past them.
+    #[inline]
+    fn discard_before(&mut self, index: usize) {
+        while self.base_idx < index && !self.lines.is_empty() {
+            self.lines.pop_front();
+            self.base_idx += 1;
+        }
     }
 
     fn split_next(&mut self) {
@@ -73,7 +77,7 @@ impl<'a> LineSource<'a> {
             // Empty text is one empty line, and so is the end of a text
             // whose last line has an ending.
             if self.text.is_empty() || ends_with_break {
-                self.lines.push(SourceLine {
+                self.lines.push_back(SourceLine {
                     start: bytes.len(),
                     end: bytes.len(),
                     text: "",
@@ -90,7 +94,7 @@ impl<'a> LineSource<'a> {
                 (at, at + 1 + usize::from(crlf))
             }
         };
-        self.lines.push(SourceLine {
+        self.lines.push_back(SourceLine {
             start,
             end,
             text: &self.text[start..text_end],
@@ -100,51 +104,6 @@ impl<'a> LineSource<'a> {
             self.done = true;
         }
     }
-}
-
-fn source_lines(markdown: &str) -> Vec<SourceLine<'_>> {
-    let mut lines = Vec::new();
-    let bytes = markdown.as_bytes();
-    let mut start = 0usize;
-    let mut index = 0usize;
-    while index < bytes.len() {
-        // Jump straight to the next line ending.
-        match memchr::memchr2(b'\n', b'\r', &bytes[index..]) {
-            Some(skip) => index += skip,
-            None => break,
-        }
-        // A line ending is LF, a lone CR, or CRLF (CommonMark 0.31.2).
-        if bytes[index] == b'\n' {
-            lines.push(SourceLine {
-                start,
-                end: index + 1,
-                text: &markdown[start..index],
-            });
-            index += 1;
-            start = index;
-        } else {
-            let end = if index + 1 < bytes.len() && bytes[index + 1] == b'\n' {
-                index + 2
-            } else {
-                index + 1
-            };
-            lines.push(SourceLine {
-                start,
-                end,
-                text: &markdown[start..index],
-            });
-            index = end;
-            start = end;
-        }
-    }
-    if start < bytes.len() {
-        lines.push(SourceLine {
-            start,
-            end: bytes.len(),
-            text: &markdown[start..],
-        });
-    }
-    lines
 }
 
 // ============================================================================
@@ -365,7 +324,7 @@ fn is_footnote_definition(line: &str) -> bool {
     bytes.get(2 + label_len) == Some(&b':')
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Empty,
     Paragraph,
@@ -382,7 +341,8 @@ pub enum LineKind {
         checkbox_offset: u16,
     },
     CodeFence {
-        language: Option<Box<Box<str>>>,
+        /// Line-relative byte range of the trimmed language info string (`0..0` = none).
+        lang: LineRange,
         opening: bool,
     },
     CodeLine,
@@ -393,22 +353,82 @@ pub enum LineKind {
     TableDelimiter,
     TableRow {
         is_header: bool,
-        /// Boxed so the rare table variant does not size every `LineKind`
-        body: Box<TableRowBody>,
+        /// Index into [`ParsedDocument::table_rows`].
+        row_index: u32,
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TableRowBody {
-    /// Byte ranges of each cell's editable content in the document
-    pub cells: Vec<std::ops::Range<usize>>,
-    /// Full inner byte ranges between pipes (`pipe[k]+1..pipe[k+1]`)
-    pub raw_cells: Vec<std::ops::Range<usize>>,
-    /// Column alignments parsed from the table's delimiter row, shared by
-    /// every row of the table
+/// Shared metadata for one GFM table block in [`ParsedDocument::tables`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableMeta {
+    /// Column alignments parsed from the table's delimiter row.
     pub alignments: Arc<[TableColumnAlign]>,
-    /// Full table block byte range in the document
+    /// Full table block byte range in the document.
+    pub source: LineRange,
+}
+
+/// Compact line-relative cell ranges for one table row in [`ParsedDocument::table_rows`].
+/// `ranges[..cols]` stores editable `cells`; `ranges[cols..]` stores `raw_cells`
+/// (all relative to the row's `ParsedLine::source_start()`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRowData {
+    pub table_index: u32,
+    pub ranges: Box<[LineRange]>,
+}
+
+impl TableRowData {
+    #[inline]
+    pub fn col_count(&self) -> usize {
+        self.ranges.len() / 2
+    }
+
+    #[inline]
+    pub fn cells_rel(&self) -> &[LineRange] {
+        &self.ranges[..self.col_count()]
+    }
+
+    #[inline]
+    pub fn raw_cells_rel(&self) -> &[LineRange] {
+        &self.ranges[self.col_count()..]
+    }
+}
+
+/// Zero-allocation view of a parsed table row's metadata and line-relative cells.
+#[derive(Debug, Clone)]
+pub struct TableRowRef<'a> {
+    pub line_start: usize,
+    pub cells_rel: &'a [LineRange],
+    pub raw_cells_rel: &'a [LineRange],
+    pub alignments: &'a Arc<[TableColumnAlign]>,
     pub table_source: std::ops::Range<usize>,
+}
+
+impl<'a> TableRowRef<'a> {
+    #[inline]
+    pub fn col_count(&self) -> usize {
+        self.cells_rel.len()
+    }
+
+    #[inline]
+    pub fn cell(&self, col: usize) -> std::ops::Range<usize> {
+        self.cells_rel[col].to_abs(self.line_start)
+    }
+
+    #[inline]
+    pub fn cells(
+        &self,
+    ) -> impl ExactSizeIterator<Item = std::ops::Range<usize>> + DoubleEndedIterator + 'a {
+        let base = self.line_start;
+        self.cells_rel.iter().map(move |r| r.to_abs(base))
+    }
+
+    #[inline]
+    pub fn raw_cells(
+        &self,
+    ) -> impl ExactSizeIterator<Item = std::ops::Range<usize>> + DoubleEndedIterator + 'a {
+        let base = self.line_start;
+        self.raw_cells_rel.iter().map(move |r| r.to_abs(base))
+    }
 }
 
 /// Line-relative byte range (`u32` offsets from `ParsedLine::source.start`).
@@ -1092,44 +1112,320 @@ impl RowOffsetMap {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+const KIND_EMPTY: u8 = 0;
+const KIND_PARAGRAPH: u8 = 1;
+const KIND_HEADING: u8 = 2;
+const KIND_BLOCKQUOTE: u8 = 3;
+const KIND_LIST_ITEM: u8 = 4;
+const KIND_CODE_FENCE: u8 = 5;
+const KIND_CODE_LINE: u8 = 6;
+const KIND_HORIZONTAL_RULE: u8 = 7;
+const KIND_FRONTMATTER: u8 = 8;
+const KIND_TABLE_DELIMITER: u8 = 9;
+const KIND_TABLE_ROW: u8 = 10;
+
+const FLAG_PREFIX_HIDDEN: u8 = 1 << 0;
+const FLAG_HAS_INLINE_TRIGGERS: u8 = 1 << 1;
+/// Variant-specific boolean: `opening` (CodeFence), `is_header` (TableRow),
+/// `delimiter` (Frontmatter), `ordered` (ListItem).
+const FLAG_KIND_B0: u8 = 1 << 2;
+/// 2-bit task state for `ListItem`: `00` = None, `01` = Some(false), `10` = Some(true).
+const FLAG_TASK_SHIFT: u8 = 3;
+const FLAG_TASK_MASK: u8 = 0b11 << FLAG_TASK_SHIFT;
+
+/// Compact 24-byte `Copy` block-level line representation. Inline markup is
+/// resolved lazily on demand via [`ParsedDocument::resolve_line`] and cached
+/// in a bounded per-document cache, so large files cost only 24 B/line with
+/// zero per-line heap allocations.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ParsedLine {
-    pub line_index: u32,
-    /// Full byte range of the line (excluding `\n`)
-    pub source: std::ops::Range<usize>,
-    /// Heading content end relative to `source.start` (before any closing-hash
-    /// run or trailing hard-break `\`); `source.len()` for every other line.
-    pub content_end: u32,
-    /// Byte length of block prefix hidden in WYSIWYG (e.g. `# `, `- [ ] `, `> `)
+    /// Start byte offset of the line in the document (excluding `\n`).
+    pub source_start: u32,
+    /// End byte offset of the line in the document (excluding `\n`).
+    pub source_end: u32,
+    /// Byte length of block prefix hidden in WYSIWYG (e.g. `# `, `- [ ] `, `> `).
     pub prefix_len: u32,
+    kind_tag: u8,
     /// Blockquote nesting depth (`0` = not inside a blockquote, `1` = `> `,
-    /// `2` = `> > `, etc.). Fits in existing tail padding (`72 B` total).
+    /// `2` = `> > `, etc.).
     pub quote_depth: u8,
     /// Number of those quote markers that follow a list marker, as in `- > text`.
     pub(crate) inner_quote_depth: u8,
-    /// True when `hidden_ranges` would have held only `[0..prefix_len]`, avoiding
-    /// a separate heap allocation for every heading, list, quote, HR, and fence line.
-    pub prefix_hidden: bool,
-    pub kind: LineKind,
-    /// All byte ranges hidden in WYSIWYG on this line, relative to `source.start`
-    /// (sorted, non-overlapping). Empty when `prefix_hidden` is true.
-    pub hidden_ranges: Box<[LineRange]>,
-    /// Inline markup data; `None` for lines that carry none (blank, heading,
-    /// list, code and plain-text lines), so they cost no extra allocation.
-    inline: Option<Box<LineInline>>,
+    flags: u8,
+    /// Variant-specific payload:
+    /// - `Heading`: `[level as u32, heading_content_end]`
+    /// - `ListItem`: `[number, (indent_cols as u32) | ((checkbox_offset as u32) << 16)]`
+    /// - `CodeFence`: `[lang.start, lang.end]`
+    /// - `TableRow`: `[row_index, 0]`
+    /// - all others: `[0, 0]`
+    kind_data: [u32; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<ParsedLine>() == 24);
+
+impl std::fmt::Debug for ParsedLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedLine")
+            .field("source", &self.source())
+            .field("prefix_len", &self.prefix_len)
+            .field("quote_depth", &self.quote_depth)
+            .field("inner_quote_depth", &self.inner_quote_depth)
+            .field("prefix_hidden", &self.prefix_hidden())
+            .field("has_inline_triggers", &self.has_inline_triggers())
+            .field("kind", &self.kind())
+            .field("heading_content_end", &self.heading_content_end())
+            .finish()
+    }
+}
+
+impl ParsedLine {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        source: std::ops::Range<usize>,
+        prefix_len: u32,
+        quote_depth: u8,
+        inner_quote_depth: u8,
+        prefix_hidden: bool,
+        has_inline_triggers: bool,
+        kind: LineKind,
+        heading_content_end: u32,
+    ) -> Self {
+        let mut flags = 0u8;
+        if prefix_hidden {
+            flags |= FLAG_PREFIX_HIDDEN;
+        }
+        if has_inline_triggers {
+            flags |= FLAG_HAS_INLINE_TRIGGERS;
+        }
+        let (kind_tag, kind_data) = match kind {
+            LineKind::Empty => (KIND_EMPTY, [0, 0]),
+            LineKind::Paragraph => (KIND_PARAGRAPH, [0, 0]),
+            LineKind::Heading { level } => (KIND_HEADING, [level as u32, heading_content_end]),
+            LineKind::Blockquote => (KIND_BLOCKQUOTE, [0, 0]),
+            LineKind::ListItem {
+                ordered,
+                number,
+                task,
+                indent_cols,
+                checkbox_offset,
+            } => {
+                if ordered {
+                    flags |= FLAG_KIND_B0;
+                }
+                let task_bits: u8 = match task {
+                    None => 0,
+                    Some(false) => 1,
+                    Some(true) => 2,
+                };
+                flags |= task_bits << FLAG_TASK_SHIFT;
+                let packed = (indent_cols as u32) | ((checkbox_offset as u32) << 16);
+                (KIND_LIST_ITEM, [number, packed])
+            }
+            LineKind::CodeFence { lang, opening } => {
+                if opening {
+                    flags |= FLAG_KIND_B0;
+                }
+                (KIND_CODE_FENCE, [lang.start, lang.end])
+            }
+            LineKind::CodeLine => (KIND_CODE_LINE, [0, 0]),
+            LineKind::HorizontalRule => (KIND_HORIZONTAL_RULE, [0, 0]),
+            LineKind::Frontmatter { delimiter } => {
+                if delimiter {
+                    flags |= FLAG_KIND_B0;
+                }
+                (KIND_FRONTMATTER, [0, 0])
+            }
+            LineKind::TableDelimiter => (KIND_TABLE_DELIMITER, [0, 0]),
+            LineKind::TableRow {
+                is_header,
+                row_index,
+            } => {
+                if is_header {
+                    flags |= FLAG_KIND_B0;
+                }
+                (KIND_TABLE_ROW, [row_index, 0])
+            }
+        };
+        Self {
+            source_start: u32::try_from(source.start).unwrap_or(u32::MAX),
+            source_end: u32::try_from(source.end).unwrap_or(u32::MAX),
+            prefix_len,
+            kind_tag,
+            quote_depth,
+            inner_quote_depth,
+            flags,
+            kind_data,
+        }
+    }
+
+    #[inline]
+    pub const fn source_start(&self) -> usize {
+        self.source_start as usize
+    }
+
+    #[inline]
+    pub const fn source_end(&self) -> usize {
+        self.source_end as usize
+    }
+
+    #[inline]
+    pub const fn source(&self) -> std::ops::Range<usize> {
+        (self.source_start as usize)..(self.source_end as usize)
+    }
+
+    #[inline]
+    pub const fn source_len(&self) -> u32 {
+        self.source_end.saturating_sub(self.source_start)
+    }
+
+    /// Byte offset where the hidden block prefix ends.
+    #[inline]
+    pub const fn prefix_end(&self) -> usize {
+        self.source_start as usize + self.prefix_len as usize
+    }
+
+    #[inline]
+    pub const fn prefix_hidden(&self) -> bool {
+        (self.flags & FLAG_PREFIX_HIDDEN) != 0
+    }
+
+    #[inline]
+    pub const fn has_inline_triggers(&self) -> bool {
+        (self.flags & FLAG_HAS_INLINE_TRIGGERS) != 0
+    }
+
+    #[inline]
+    pub const fn kind(&self) -> LineKind {
+        match self.kind_tag {
+            KIND_EMPTY => LineKind::Empty,
+            KIND_PARAGRAPH => LineKind::Paragraph,
+            KIND_HEADING => LineKind::Heading {
+                level: self.kind_data[0] as u8,
+            },
+            KIND_BLOCKQUOTE => LineKind::Blockquote,
+            KIND_LIST_ITEM => {
+                let ordered = (self.flags & FLAG_KIND_B0) != 0;
+                let task = match (self.flags & FLAG_TASK_MASK) >> FLAG_TASK_SHIFT {
+                    1 => Some(false),
+                    2 => Some(true),
+                    _ => None,
+                };
+                let number = self.kind_data[0];
+                let indent_cols = (self.kind_data[1] & 0xFFFF) as u16;
+                let checkbox_offset = (self.kind_data[1] >> 16) as u16;
+                LineKind::ListItem {
+                    ordered,
+                    number,
+                    task,
+                    indent_cols,
+                    checkbox_offset,
+                }
+            }
+            KIND_CODE_FENCE => LineKind::CodeFence {
+                lang: LineRange::new(self.kind_data[0], self.kind_data[1]),
+                opening: (self.flags & FLAG_KIND_B0) != 0,
+            },
+            KIND_CODE_LINE => LineKind::CodeLine,
+            KIND_HORIZONTAL_RULE => LineKind::HorizontalRule,
+            KIND_FRONTMATTER => LineKind::Frontmatter {
+                delimiter: (self.flags & FLAG_KIND_B0) != 0,
+            },
+            KIND_TABLE_DELIMITER => LineKind::TableDelimiter,
+            KIND_TABLE_ROW => LineKind::TableRow {
+                is_header: (self.flags & FLAG_KIND_B0) != 0,
+                row_index: self.kind_data[0],
+            },
+            _ => LineKind::Empty,
+        }
+    }
+
+    /// Heading content end relative to `source_start` (before any closing `#`
+    /// hash run); equals `source_len()` for non-heading lines.
+    #[inline]
+    pub const fn heading_content_end(&self) -> u32 {
+        if self.kind_tag == KIND_HEADING {
+            self.kind_data[1]
+        } else {
+            self.source_len()
+        }
+    }
+
+    /// Trimmed language info string on an opening code fence, borrowed zero-copy
+    /// from `content`.
+    #[inline]
+    pub fn fence_language<'a>(&self, content: &'a str) -> Option<&'a str> {
+        if self.kind_tag == KIND_CODE_FENCE {
+            let start = self.kind_data[0];
+            let end = self.kind_data[1];
+            if end > start {
+                let base = self.source_start as usize;
+                return content.get(base + start as usize..base + end as usize);
+            }
+        }
+        None
+    }
+
+    /// Number of blockquotes that contain the line's list marker or content.
+    #[inline]
+    pub(crate) const fn outer_quote_depth(&self) -> u8 {
+        self.quote_depth - self.inner_quote_depth
+    }
+
+    /// Byte range of `"[ ]"` or `"[x]"` on a task-list item, if present.
+    #[inline]
+    pub const fn checkbox_source(&self) -> Option<std::ops::Range<usize>> {
+        match self.kind() {
+            LineKind::ListItem {
+                checkbox_offset, ..
+            } if checkbox_offset != u16::MAX => {
+                let start = self.source_start as usize + checkbox_offset as usize;
+                Some(start..start + 3)
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_table_row_index(&mut self, row_index: u32) {
+        debug_assert_eq!(self.kind_tag, KIND_TABLE_ROW);
+        self.kind_data[0] = row_index;
+    }
+
+    /// True when this line might produce inline data on its own (outside of any
+    /// multi-line soft-break span).
+    #[inline]
+    pub(crate) const fn needs_inline_resolve_standalone(&self) -> bool {
+        match self.kind_tag {
+            KIND_PARAGRAPH | KIND_BLOCKQUOTE | KIND_LIST_ITEM | KIND_TABLE_ROW => {
+                self.has_inline_triggers()
+            }
+            KIND_HEADING => {
+                self.has_inline_triggers() || self.heading_content_end() < self.source_len()
+            }
+            _ => false,
+        }
+    }
 }
 
 pub type LineLinkHits = Arc<[(LineRange, Arc<str>)]>;
 
-/// The inline data of a line that has any: styled text, links, substitutions,
-/// or hidden inline markup.
+/// Lazily resolved inline markup for a single line, cached inside
+/// `ParseMeta::inline_cache` on demand.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LineInline {
-    /// Paired inline delimiter ranges (line-relative) for atomic backspace & smart toggle-off
+pub struct ResolvedInline {
+    /// Content end relative to `line.source_start()` (before closing `#` hashes
+    /// on headings or a trailing hard-break `\` on paragraphs/lists/quotes).
+    pub content_end: u32,
+    /// True when `hidden_ranges` would hold only `[0..line.prefix_len]`.
+    pub prefix_hidden: bool,
+    /// All byte ranges hidden in WYSIWYG on this line, relative to
+    /// `source_start` (sorted, non-overlapping). Empty when `prefix_hidden` is true.
+    pub hidden_ranges: Box<[LineRange]>,
+    /// Paired inline delimiter ranges (line-relative) for atomic backspace & smart toggle-off.
     pub inline_pairs: Box<[LineInlinePair]>,
-    /// Visible text in WYSIWYG mode when it differs from `&content[prefix_end()..source.end]`
+    /// Visible text in WYSIWYG mode when it differs from `&content[prefix_end()..source_end()]`
     /// (e.g. inline hidden markup or HTML entity substitutions). `None` borrows zero-copy.
-    display_text_owned: Option<Box<str>>,
+    pub(crate) display_text_owned: Option<Box<str>>,
     pub styled_segments: Box<[StyledSegment]>,
     /// Line-relative link spans `(range, url)`, filled once when sealed so
     /// painting can share them instead of rebuilding them every frame.
@@ -1138,16 +1434,25 @@ pub struct LineInline {
     pub substitutions: Box<[LineSubstitution]>,
 }
 
-impl LineInline {
-    /// Seal line-relative inline data into a [`LineInline`] box, or `None` when
-    /// it is all empty (so equal parses always agree on whether a line has a box).
-    pub(super) fn boxed_slices(
+impl ResolvedInline {
+    /// Seal line-relative inline data into an `Arc<ResolvedInline>`, or `None`
+    /// when the line has no inline markup beyond its block prefix.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build(
+        content_end: u32,
+        prefix_len: u32,
+        line_len: u32,
+        merged_hidden: &[LineRange],
         inline_pairs: &[InlinePair],
         raw_segments: &mut Vec<RawStyledSegment>,
         display_text_owned: Option<Box<str>>,
         substitutions: &mut Vec<LineSubstitution>,
-    ) -> Option<Box<Self>> {
-        if inline_pairs.is_empty()
+    ) -> Option<Arc<Self>> {
+        let (prefix_hidden, hidden_ranges) = pack_hidden_ranges(prefix_len, merged_hidden);
+        if content_end == line_len
+            && prefix_hidden == (prefix_len > 0)
+            && hidden_ranges.is_empty()
+            && inline_pairs.is_empty()
             && raw_segments.is_empty()
             && display_text_owned.is_none()
             && substitutions.is_empty()
@@ -1208,7 +1513,10 @@ impl LineInline {
             substitutions.sort_by_key(|s| s.range.start);
             std::mem::take(substitutions).into_boxed_slice()
         };
-        Some(Box::new(Self {
+        Some(Arc::new(Self {
+            content_end,
+            prefix_hidden,
+            hidden_ranges,
             inline_pairs,
             display_text_owned,
             styled_segments: styled_segments.into(),
@@ -1218,25 +1526,39 @@ impl LineInline {
     }
 }
 
-impl ParsedLine {
-    /// Number of blockquotes that contain the line's list marker or content.
-    pub(crate) fn outer_quote_depth(&self) -> u8 {
-        self.quote_depth - self.inner_quote_depth
+/// A [`ParsedLine`] paired with its lazily resolved inline markup (if any).
+/// Implements `Deref<Target = ParsedLine>` so block-level fields and helpers
+/// remain directly accessible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedLine {
+    pub line: ParsedLine,
+    pub inline: Option<Arc<ResolvedInline>>,
+}
+
+impl std::ops::Deref for ResolvedLine {
+    type Target = ParsedLine;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.line
+    }
+}
+
+impl ResolvedLine {
+    #[inline]
+    pub fn content_end(&self) -> u32 {
+        match &self.inline {
+            Some(inl) => inl.content_end,
+            None => self.line.heading_content_end(),
+        }
     }
 
-    #[cfg(all(test, feature = "heap-count"))]
-    pub fn offset_map_for_bench(&self) -> Option<&RowOffsetMap> {
-        None
-    }
-
-    #[cfg(all(test, feature = "heap-count"))]
-    pub fn display_owned_len_for_bench(&self) -> usize {
-        self.display_text_owned().map_or(0, |s| s.len())
-    }
-
-    #[cfg(all(test, feature = "heap-count"))]
-    pub fn has_inline_for_bench(&self) -> bool {
-        self.inline.is_some()
+    #[inline]
+    pub fn prefix_hidden(&self) -> bool {
+        match &self.inline {
+            Some(inl) => inl.prefix_hidden,
+            None => self.line.prefix_hidden(),
+        }
     }
 
     /// Line-relative hidden ranges for this line, using `scratch` when `prefix_hidden` is set.
@@ -1245,11 +1567,23 @@ impl ParsedLine {
         &'a self,
         scratch: &'a mut [LineRange; 1],
     ) -> &'a [LineRange] {
-        if self.prefix_hidden {
-            scratch[0] = LineRange::new(0, self.prefix_len);
-            scratch
-        } else {
-            &self.hidden_ranges
+        match &self.inline {
+            Some(inl) => {
+                if inl.prefix_hidden {
+                    scratch[0] = LineRange::new(0, self.line.prefix_len);
+                    scratch
+                } else {
+                    &inl.hidden_ranges
+                }
+            }
+            None => {
+                if self.line.prefix_hidden() {
+                    scratch[0] = LineRange::new(0, self.line.prefix_len);
+                    scratch
+                } else {
+                    &[]
+                }
+            }
         }
     }
 
@@ -1258,17 +1592,15 @@ impl ParsedLine {
     pub fn hidden_ranges_abs(
         &self,
     ) -> impl ExactSizeIterator<Item = std::ops::Range<usize>> + DoubleEndedIterator + '_ {
-        let base = self.source.start;
-        let len = if self.prefix_hidden {
-            1
-        } else {
-            self.hidden_ranges.len()
-        };
+        let base = self.line.source_start();
+        let prefix_hidden = self.prefix_hidden();
+        let slice: &[LineRange] = self.inline.as_deref().map_or(&[], |i| &i.hidden_ranges);
+        let len = if prefix_hidden { 1 } else { slice.len() };
         (0..len).map(move |i| {
-            if self.prefix_hidden {
-                LineRange::new(0, self.prefix_len)
+            if prefix_hidden {
+                LineRange::new(0, self.line.prefix_len)
             } else {
-                self.hidden_ranges[i]
+                slice[i]
             }
             .to_abs(base)
         })
@@ -1285,7 +1617,7 @@ impl ParsedLine {
     pub fn inline_pairs(
         &self,
     ) -> impl ExactSizeIterator<Item = InlinePair> + DoubleEndedIterator + '_ {
-        let base = self.source.start;
+        let base = self.line.source_start();
         self.line_inline_pairs().iter().map(move |p| p.to_abs(base))
     }
 
@@ -1299,7 +1631,7 @@ impl ParsedLine {
     pub fn abs_styled_segments(
         &self,
     ) -> impl ExactSizeIterator<Item = AbsStyledSegment> + DoubleEndedIterator + '_ {
-        let base = self.source.start;
+        let base = self.line.source_start();
         self.styled_segments().iter().map(move |s| s.to_abs(base))
     }
 
@@ -1349,7 +1681,7 @@ impl ParsedLine {
         &self,
         offset: usize,
     ) -> Option<std::ops::Range<usize>> {
-        let base = self.source.start;
+        let base = self.line.source_start();
         self.substitutions().iter().find_map(|s| {
             let r = s.range.to_abs(base);
             (offset > r.start && offset <= r.end).then_some(r)
@@ -1362,7 +1694,7 @@ impl ParsedLine {
         &self,
         offset: usize,
     ) -> Option<std::ops::Range<usize>> {
-        let base = self.source.start;
+        let base = self.line.source_start();
         self.substitutions().iter().find_map(|s| {
             let r = s.range.to_abs(base);
             (offset >= r.start && offset < r.end).then_some(r)
@@ -1376,24 +1708,18 @@ impl ParsedLine {
 
     /// The explicit offset map of a line with inline hidden markup or
     /// substitutions, rebuilt on demand. `None` means the O(1) prefix
-    /// arithmetic (`prefix_end()..source.end`) applies.
+    /// arithmetic (`prefix_end()..source_end()`) applies.
     pub(crate) fn offset_map_cached(&self) -> Option<RowOffsetMap> {
         self.display_text_owned()?;
         let mut scratch = [LineRange::new(0, 0); 1];
         Some(RowOffsetMap::from_hidden_ranges_with_subs(
-            self.source.start,
-            self.source.end,
-            self.prefix_end(),
-            self.source.start,
+            self.line.source_start(),
+            self.line.source_end(),
+            self.line.prefix_end(),
+            self.line.source_start(),
             self.hidden_ranges_slice(&mut scratch),
             self.substitutions(),
         ))
-    }
-
-    /// Byte offset where the hidden block prefix ends.
-    #[inline]
-    pub fn prefix_end(&self) -> usize {
-        self.source.start + self.prefix_len as usize
     }
 
     /// Visible text in WYSIWYG mode (with hidden ranges stripped). Borrows
@@ -1403,8 +1729,8 @@ impl ParsedLine {
         if let Some(owned) = self.display_text_owned() {
             owned
         } else {
-            let start = self.prefix_end().min(self.source.end);
-            content.get(start..self.source.end).unwrap_or("")
+            let start = self.line.prefix_end().min(self.line.source_end());
+            content.get(start..self.line.source_end()).unwrap_or("")
         }
     }
 
@@ -1414,14 +1740,22 @@ impl ParsedLine {
     pub fn display_len(&self) -> usize {
         match self.display_text_owned() {
             Some(owned) => owned.len(),
-            None => self.source.end.saturating_sub(self.prefix_end()),
+            None => self
+                .line
+                .source_end()
+                .saturating_sub(self.line.prefix_end()),
         }
     }
 
     #[inline]
     fn has_only_prefix_hidden(&self) -> bool {
         self.substitutions().is_empty()
-            && (self.prefix_hidden || (self.hidden_ranges.is_empty() && self.prefix_len == 0))
+            && match &self.inline {
+                Some(inl) => {
+                    inl.prefix_hidden || (inl.hidden_ranges.is_empty() && self.line.prefix_len == 0)
+                }
+                None => self.line.prefix_hidden() || self.line.prefix_len == 0,
+            }
     }
 
     #[inline]
@@ -1429,8 +1763,8 @@ impl ParsedLine {
         &self,
         mut f: impl FnMut(std::ops::Range<usize>, std::ops::Range<usize>, bool) -> bool,
     ) {
-        let line_start = self.source.start;
-        let line_end = self.source.end;
+        let line_start = self.line.source_start();
+        let line_end = self.line.source_end();
         let mut disp = 0usize;
         let mut cursor = line_start;
         let mut emitted = false;
@@ -1500,7 +1834,7 @@ impl ParsedLine {
             let _ = f(start..disp, cursor..line_end, false);
         }
         if !emitted {
-            let anchor = self.prefix_end().clamp(line_start, line_end);
+            let anchor = self.line.prefix_end().clamp(line_start, line_end);
             let _ = f(0..0, anchor..anchor, false);
         }
     }
@@ -1508,10 +1842,10 @@ impl ParsedLine {
     #[inline]
     pub fn source_to_display(&self, source_offset: usize) -> usize {
         if self.has_only_prefix_hidden() {
-            let vis = self.prefix_end().min(self.source.end);
+            let vis = self.line.prefix_end().min(self.line.source_end());
             return source_offset
                 .saturating_sub(vis)
-                .min(self.source.end.saturating_sub(vis));
+                .min(self.line.source_end().saturating_sub(vis));
         }
         let mut result = 0usize;
         self.visit_visible_segments(|d, s, atomic| {
@@ -1540,10 +1874,13 @@ impl ParsedLine {
     #[inline]
     pub fn display_to_source(&self, display_offset: usize) -> usize {
         if self.has_only_prefix_hidden() {
-            let vis = self.prefix_end().min(self.source.end);
-            return (vis + display_offset).min(self.source.end);
+            let vis = self.line.prefix_end().min(self.line.source_end());
+            return (vis + display_offset).min(self.line.source_end());
         }
-        let mut result = self.prefix_end().clamp(self.source.start, self.source.end);
+        let mut result = self
+            .line
+            .prefix_end()
+            .clamp(self.line.source_start(), self.line.source_end());
         self.visit_visible_segments(|d, s, atomic| {
             if display_offset < d.end {
                 result = if atomic {
@@ -1612,28 +1949,14 @@ impl ParsedLine {
         if let Some(map) = self.offset_map_cached() {
             return Arc::new(map);
         }
-        let vis = self.prefix_end().min(self.source.end);
-        let len = self.source.end.saturating_sub(vis);
+        let vis = self.line.prefix_end().min(self.line.source_end());
+        let len = self.line.source_end().saturating_sub(vis);
         Arc::new(RowOffsetMap {
-            segments: vec![(0..len, vis..self.source.end, false)],
-            line_start: self.source.start,
-            line_end: self.source.end,
+            segments: vec![(0..len, vis..self.line.source_end(), false)],
+            line_start: self.line.source_start(),
+            line_end: self.line.source_end(),
             visible_start: vis,
         })
-    }
-
-    /// Byte range of `"[ ]"` or `"[x]"` on a task-list item, if present.
-    #[inline]
-    pub fn checkbox_source(&self) -> Option<std::ops::Range<usize>> {
-        match self.kind {
-            LineKind::ListItem {
-                checkbox_offset, ..
-            } if checkbox_offset != u16::MAX => {
-                let start = self.source.start + checkbox_offset as usize;
-                Some(start..start + 3)
-            }
-            _ => None,
-        }
     }
 }
 
@@ -1656,11 +1979,113 @@ pub(super) fn build_display(
     Some(display.into_boxed_str())
 }
 
+/// Maximum number of lazily resolved lines kept in [`InlineCache`].
+/// Strictly bounds WYSIWYG inline memory to ~50–100 KiB regardless of file size.
+const INLINE_CACHE_MAX: usize = 512;
+
+#[derive(Default)]
+pub(crate) struct InlineCache {
+    /// `line_idx -> (tick_and_flags, resolved)` where bit 0 of `tick_and_flags`
+    /// is `1` if the entry was produced by a multi-line soft-break run and
+    /// `tick_and_flags >> 1` is the LRU access tick.
+    entries: std::collections::HashMap<usize, (u64, Option<Arc<ResolvedInline>>)>,
+    tick: u64,
+    scratch: InlineScratch,
+}
+
+impl InlineCache {
+    #[inline]
+    fn pack_meta(tick: u64, from_soft_run: bool) -> u64 {
+        (tick << 1) | u64::from(from_soft_run)
+    }
+
+    #[inline]
+    fn get(&mut self, line_idx: usize) -> Option<Option<Arc<ResolvedInline>>> {
+        let entry = self.entries.get_mut(&line_idx)?;
+        self.tick = self.tick.wrapping_add(1);
+        let from_soft_run = (entry.0 & 1) != 0;
+        entry.0 = Self::pack_meta(self.tick, from_soft_run);
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, line_idx: usize, val: Option<Arc<ResolvedInline>>, from_soft_run: bool) {
+        if !self.entries.contains_key(&line_idx) && self.entries.len() >= INLINE_CACHE_MAX {
+            self.evict_oldest_half();
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.entries
+            .insert(line_idx, (Self::pack_meta(self.tick, from_soft_run), val));
+    }
+
+    fn evict_oldest_half(&mut self) {
+        let mut ticks: Vec<u64> = self.entries.values().map(|(m, _)| *m >> 1).collect();
+        let mid = ticks.len() / 2;
+        if mid == 0 {
+            return;
+        }
+        let (_, median, _) = ticks.select_nth_unstable(mid);
+        let cutoff = *median;
+        self.entries.retain(|_, (m, _)| (*m >> 1) > cutoff);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Evict every entry in `hard_start..hard_end_old`, plus every soft-run
+    /// entry in `soft_start..soft_end_old`, and shift surviving entries at
+    /// `>= shift_from_old` by `line_delta`.
+    fn apply_splice(
+        &mut self,
+        hard_start: usize,
+        hard_end_old: usize,
+        soft_start: usize,
+        soft_end_old: usize,
+        shift_from_old: usize,
+        line_delta: isize,
+    ) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let should_evict = |k: usize, meta: u64| {
+            (k >= hard_start && k < hard_end_old)
+                || ((meta & 1) != 0 && k >= soft_start && k < soft_end_old)
+        };
+        if line_delta == 0 {
+            self.entries.retain(|&k, (meta, _)| !should_evict(k, *meta));
+            return;
+        }
+        let old = std::mem::take(&mut self.entries);
+        self.entries.reserve(old.len());
+        for (k, v) in old {
+            if should_evict(k, v.0) {
+                continue;
+            }
+            let new_k = if k >= shift_from_old {
+                (k as isize + line_delta) as usize
+            } else {
+                k
+            };
+            self.entries.insert(new_k, v);
+        }
+    }
+
+    #[cfg(all(test, feature = "heap-count"))]
+    pub(crate) fn stats(&self) -> (usize, usize) {
+        let resolved = self.entries.values().filter(|(_, v)| v.is_some()).count();
+        (self.entries.len(), resolved)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedDocument {
     pub lines: Vec<ParsedLine>,
-    /// Fenced code block ranges `(open_fence_line_range, close_fence_line_range)`
-    pub code_blocks: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    /// Fenced code block ranges `(open_fence_line_range, close_fence_line_range)`.
+    pub code_blocks: Vec<(LineRange, LineRange)>,
+    /// Per-table metadata (alignments and full table source byte range).
+    pub tables: Vec<TableMeta>,
+    /// Per-row line-relative cell ranges for every [`LineKind::TableRow`].
+    pub table_rows: Vec<TableRowData>,
     /// Bookkeeping for incremental updates; not part of equality.
     pub meta: ParseMeta,
 }
@@ -1668,7 +2093,6 @@ pub struct ParsedDocument {
 /// What an incremental update and the caches built on a parse need, beyond
 /// the parse itself. Two parses of the same text compare equal whatever
 /// their meta.
-#[derive(Clone, Debug, Default)]
 pub struct ParseMeta {
     /// Parser state before every `CHECKPOINT_EVERY`-th line (and wherever
     /// an update resumed), to resume after an edit.
@@ -1691,6 +2115,59 @@ pub struct ParseMeta {
     /// Document-level link reference definitions (`[ref]: url`) and footnote
     /// definitions (`[^1]: note`) for WYSIWYG resolution & incremental updates.
     pub(crate) ref_index: RefIndex,
+    /// Bounded on-demand inline parse cache (max [`INLINE_CACHE_MAX`] entries).
+    pub(crate) inline_cache: std::sync::Mutex<InlineCache>,
+    /// Fast lock-free hint: true once at least one entry is stored in `inline_cache`.
+    pub(crate) inline_cache_nonempty: std::sync::atomic::AtomicBool,
+}
+
+impl Default for ParseMeta {
+    fn default() -> Self {
+        Self {
+            checkpoints: Vec::new(),
+            generation: 0,
+            table_line_count: 0,
+            table_ranges: Vec::new(),
+            image_lines: Vec::new(),
+            last_splice: None,
+            last_byte_delta: 0,
+            ref_index: RefIndex::default(),
+            inline_cache: std::sync::Mutex::new(InlineCache::default()),
+            inline_cache_nonempty: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl Clone for ParseMeta {
+    fn clone(&self) -> Self {
+        Self {
+            checkpoints: self.checkpoints.clone(),
+            generation: self.generation,
+            table_line_count: self.table_line_count,
+            table_ranges: self.table_ranges.clone(),
+            image_lines: self.image_lines.clone(),
+            last_splice: self.last_splice,
+            last_byte_delta: self.last_byte_delta,
+            ref_index: self.ref_index.clone(),
+            inline_cache: std::sync::Mutex::new(InlineCache::default()),
+            inline_cache_nonempty: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl std::fmt::Debug for ParseMeta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParseMeta")
+            .field("checkpoints_len", &self.checkpoints.len())
+            .field("generation", &self.generation)
+            .field("table_line_count", &self.table_line_count)
+            .field("table_ranges", &self.table_ranges)
+            .field("image_lines", &self.image_lines)
+            .field("last_splice", &self.last_splice)
+            .field("last_byte_delta", &self.last_byte_delta)
+            .field("ref_index", &self.ref_index)
+            .finish()
+    }
 }
 
 impl PartialEq for ParseMeta {
@@ -1701,6 +2178,175 @@ impl PartialEq for ParseMeta {
 impl Eq for ParseMeta {}
 
 impl ParsedDocument {
+    /// Zero-allocation view of the table row metadata & line-relative cells for `line`.
+    #[inline]
+    pub fn table_row_ref(&self, line: &ParsedLine) -> Option<TableRowRef<'_>> {
+        let LineKind::TableRow { row_index, .. } = line.kind() else {
+            return None;
+        };
+        let row = self.table_rows.get(row_index as usize)?;
+        let meta = self.tables.get(row.table_index as usize)?;
+        Some(TableRowRef {
+            line_start: line.source_start(),
+            cells_rel: row.cells_rel(),
+            raw_cells_rel: row.raw_cells_rel(),
+            alignments: &meta.alignments,
+            table_source: meta.source.to_abs(0),
+        })
+    }
+
+    /// Resolve line `idx` with its inline markup (lazily parsed and cached).
+    /// Plain lines (blank, code, HR, frontmatter, plain prose outside a
+    /// multi-line trigger run) take a lock-free, zero-allocation fast path.
+    pub fn resolve_line(&self, idx: usize, content: &str) -> ResolvedLine {
+        let line = self.lines[idx];
+        let in_soft_chain = (idx > 0
+            && rich::could_be_para_continuation(&self.lines[idx - 1], &line))
+            || (idx + 1 < self.lines.len()
+                && rich::could_be_para_continuation(&line, &self.lines[idx + 1]));
+
+        if !in_soft_chain && !line.needs_inline_resolve_standalone() {
+            return ResolvedLine { line, inline: None };
+        }
+
+        if self
+            .meta
+            .inline_cache_nonempty
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let mut cache = self
+                .meta
+                .inline_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = cache.get(idx) {
+                return ResolvedLine { line, inline: hit };
+            }
+            let soft_run = if in_soft_chain {
+                rich::soft_run_for_line(&self.lines, idx, content)
+            } else {
+                None
+            };
+            if soft_run.is_none() && !line.needs_inline_resolve_standalone() {
+                if in_soft_chain {
+                    cache.insert(idx, None, false);
+                }
+                return ResolvedLine { line, inline: None };
+            }
+            return self.resolve_line_miss(idx, line, content, soft_run, &mut cache);
+        }
+
+        let soft_run = if in_soft_chain {
+            rich::soft_run_for_line(&self.lines, idx, content)
+        } else {
+            None
+        };
+        if soft_run.is_none() && !line.needs_inline_resolve_standalone() {
+            return ResolvedLine { line, inline: None };
+        }
+        let mut cache = self
+            .meta
+            .inline_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(idx) {
+            return ResolvedLine { line, inline: hit };
+        }
+        self.resolve_line_miss(idx, line, content, soft_run, &mut cache)
+    }
+
+    fn resolve_line_miss(
+        &self,
+        idx: usize,
+        line: ParsedLine,
+        content: &str,
+        soft_run: Option<std::ops::Range<usize>>,
+        cache: &mut InlineCache,
+    ) -> ResolvedLine {
+        if let Some(run) = soft_run {
+            if let Some(entries) = rich::resolve_multiline_run(
+                &self.lines,
+                run,
+                content,
+                &self.meta.ref_index,
+                &mut cache.scratch,
+            ) {
+                let mut target = None;
+                for (k, resolved) in entries {
+                    if k == idx {
+                        target = resolved.clone();
+                    }
+                    cache.insert(k, resolved, true);
+                }
+                self.meta
+                    .inline_cache_nonempty
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                return ResolvedLine {
+                    line,
+                    inline: target,
+                };
+            }
+        }
+        let inline = if line.needs_inline_resolve_standalone() {
+            resolve_single_line(self, idx, content, &mut cache.scratch)
+        } else {
+            None
+        };
+        cache.insert(idx, inline.clone(), false);
+        self.meta
+            .inline_cache_nonempty
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        ResolvedLine { line, inline }
+    }
+
+    /// Resolve the line containing byte `offset`.
+    #[inline]
+    pub fn resolve_line_at_offset(&self, offset: usize, content: &str) -> Option<ResolvedLine> {
+        self.line_index_at(offset)
+            .map(|i| self.resolve_line(i, content))
+    }
+
+    /// Pass the best zero-parse display text slice of line `idx` to `f`:
+    /// uses cached inline `display_text_owned` if already cached, else borrows
+    /// `&content[prefix_end..heading_content_end]` zero-copy without invoking
+    /// `pulldown-cmark`. Intended for off-screen height estimation only.
+    #[inline]
+    pub fn with_display_text_fast<R>(
+        &self,
+        idx: usize,
+        content: &str,
+        f: impl FnOnce(&str) -> R,
+    ) -> R {
+        let line = self.lines[idx];
+        if line.needs_inline_resolve_standalone()
+            && self
+                .meta
+                .inline_cache_nonempty
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Ok(cache) = self.meta.inline_cache.try_lock() {
+                if let Some((_, Some(inl))) = cache.entries.get(&idx) {
+                    if let Some(owned) = inl.display_text_owned.as_deref() {
+                        return f(owned);
+                    }
+                }
+            }
+        }
+        let start = line.prefix_end().min(line.source_end());
+        let end =
+            (line.source_start() + line.heading_content_end() as usize).min(line.source_end());
+        f(content.get(start..end).unwrap_or(""))
+    }
+
+    #[cfg(all(test, feature = "heap-count"))]
+    pub fn inline_cache_stats_for_bench(&self) -> (usize, usize) {
+        self.meta
+            .inline_cache
+            .lock()
+            .map(|c| c.stats())
+            .unwrap_or((0, 0))
+    }
+
     /// Checkpoint `(line_index, state)` at or before `first_line.saturating_sub(1)`
     /// suitable for reparsing a local window covering `first_line..=last_line`.
     pub(crate) fn local_window_checkpoint(&self, first_line: usize) -> (usize, ParseState) {
@@ -1720,7 +2366,7 @@ impl ParsedDocument {
             .rev()
             .find(|(l, state)| {
                 state.table.is_none()
-                    && state.frontmatter_close.is_none()
+                    && state.frontmatter_close == u32::MAX
                     && (*l == 0
                         || !rich::could_be_para_continuation(&self.lines[*l - 1], &self.lines[*l]))
             })
@@ -1754,7 +2400,7 @@ impl ParsedDocument {
                     && (*l == 0
                         || !rich::could_be_para_continuation(&self.lines[*l - 1], &self.lines[*l]))
             })
-            .and_then(|(l, _)| self.lines.get(*l).map(|line| line.source.start))
+            .and_then(|(l, _)| self.lines.get(*l).map(|line| line.source_start()))
             .unwrap_or(0)
     }
 
@@ -1771,37 +2417,37 @@ impl ParsedDocument {
     }
 
     /// Parse a local slice of markdown starting from a saved checkpoint `state`.
-    /// Returned `ParsedLine::source` offsets are relative to `window_text`.
+    /// Returned line offsets are relative to `window_text`.
     pub(crate) fn parse_window_from_state(
         window_text: &str,
         base_line: usize,
         mut state: ParseState,
         ref_index: &RefIndex,
-    ) -> Vec<ParsedLine> {
+    ) -> ParsedDocument {
         let mut raw = LineSource::all(window_text);
-        let mut lines = Vec::with_capacity(raw.len_hint());
-        let mut scratch = InlineScratch::default();
+        let hint = crate::model::text_ops::count_line_endings(window_text.as_bytes()) + 1;
+        let mut lines = Vec::with_capacity(hint);
+        let mut tables = Vec::new();
+        let mut table_rows = Vec::new();
         parse_lines(
             &mut raw,
             base_line,
             &mut state,
             &mut lines,
-            ref_index,
-            &mut scratch,
-            None,
+            &mut tables,
+            &mut table_rows,
             |_, _, _| Step::Parse,
         );
-        let n = lines.len();
-        if n >= 2 {
-            rich::resolve_multiline_inline_paragraphs(
-                &mut lines,
-                window_text,
-                0..n,
-                ref_index,
-                &mut scratch,
-            );
+        ParsedDocument {
+            lines,
+            code_blocks: Vec::new(),
+            tables,
+            table_rows,
+            meta: ParseMeta {
+                ref_index: ref_index.clone(),
+                ..ParseMeta::default()
+            },
         }
-        lines
     }
 
     /// Cross-line [`InlinePair`]s overlapping `line_range` with document-absolute
@@ -1830,8 +2476,12 @@ impl ParsedDocument {
     /// Every inline delimiter pair in the document, line by line. Only the
     /// tests want the flat view; the editor looks pairs up by line.
     #[cfg(test)]
-    pub fn all_inline_pairs(&self) -> impl Iterator<Item = InlinePair> + '_ {
-        self.lines.iter().flat_map(|l| l.inline_pairs())
+    pub fn all_inline_pairs(&self, content: &str) -> Vec<InlinePair> {
+        let mut out = Vec::new();
+        for i in 0..self.lines.len() {
+            out.extend(self.resolve_line(i, content).inline_pairs());
+        }
+        out
     }
 
     /// Index of the line whose source range contains `offset` (inclusive end,
@@ -1840,12 +2490,12 @@ impl ParsedDocument {
         if self.lines.is_empty() {
             return None;
         }
-        let i = self.lines.partition_point(|l| l.source.start <= offset);
+        let i = self.lines.partition_point(|l| l.source_start() <= offset);
         if i == 0 {
             return None;
         }
         let idx = i - 1;
-        if offset <= self.lines[idx].source.end {
+        if offset <= self.lines[idx].source_end() {
             Some(idx)
         } else {
             None
@@ -1873,8 +2523,10 @@ impl ParsedDocument {
                 None => return 0..0,
             }
         } else {
-            let first = self.lines.partition_point(|l| l.source.end <= range.start);
-            let last = self.lines.partition_point(|l| l.source.start < range.end);
+            let first = self
+                .lines
+                .partition_point(|l| l.source_end() <= range.start);
+            let last = self.lines.partition_point(|l| l.source_start() < range.end);
             (first, last.max(first))
         };
         first.saturating_sub(pad)..last.saturating_add(pad).min(self.lines.len())
@@ -1885,31 +2537,28 @@ impl ParsedDocument {
         &self.lines[span]
     }
 
-    pub fn lines_near(&self, range: std::ops::Range<usize>) -> &[ParsedLine] {
-        let span = self.overlapping_line_span(range, 1);
-        &self.lines[span]
-    }
-
     /// The text of `range` as the WYSIWYG view shows it: inline markers,
     /// block prefixes, fence lines and rules are dropped, and list items get
     /// a plain bullet back. Tables are copied as their Markdown source.
     pub fn visible_text(&self, content: &str, range: std::ops::Range<usize>) -> String {
         let mut out = String::new();
         // A line counts while the range touches its text or its line ending.
-        let first = self.lines.partition_point(|l| l.source.end < range.start);
-        let last = self.lines.partition_point(|l| l.source.start < range.end);
+        let first = self.lines.partition_point(|l| l.source_end() < range.start);
+        let last = self.lines.partition_point(|l| l.source_start() < range.end);
         for index in first..last.max(first) {
-            let line = &self.lines[index];
+            let line = self.lines[index];
+            let line_start = line.source_start();
+            let line_end = line.source_end();
             let next_start = self
                 .lines
                 .get(index + 1)
-                .map(|next| next.source.start)
+                .map(|next| next.source_start())
                 .unwrap_or(content.len());
-            let clip_end = range.end.min(line.source.end);
-            let clip = range.start.max(line.source.start).min(clip_end)..clip_end;
-            let ending = &content[range.start.clamp(line.source.end, next_start)
-                ..range.end.clamp(line.source.end, next_start)];
-            match &line.kind {
+            let clip_end = range.end.min(line_end);
+            let clip = range.start.max(line_start).min(clip_end)..clip_end;
+            let ending = &content
+                [range.start.clamp(line_end, next_start)..range.end.clamp(line_end, next_start)];
+            match line.kind() {
                 LineKind::CodeFence { .. } | LineKind::HorizontalRule => continue,
                 LineKind::TableRow { .. } | LineKind::TableDelimiter => {
                     out.push_str(&content[clip]);
@@ -1924,7 +2573,7 @@ impl ParsedDocument {
                     } = kind
                     {
                         if clip.start <= line.prefix_end() {
-                            out.push_str(&" ".repeat(*indent_cols as usize));
+                            out.push_str(&" ".repeat(indent_cols as usize));
                             match (task, ordered) {
                                 (Some(true), _) => out.push_str("☑ "),
                                 (Some(false), _) => out.push_str("☐ "),
@@ -1933,17 +2582,18 @@ impl ParsedDocument {
                             }
                         }
                     }
+                    let resolved = self.resolve_line(index, content);
                     let mut cursor = clip.start;
                     let mut scratch = [LineRange::new(0, 0); 1];
-                    let hidden_slice = line.hidden_ranges_slice(&mut scratch);
-                    let subs = line.substitutions();
+                    let hidden_slice = resolved.hidden_ranges_slice(&mut scratch);
+                    let subs = resolved.substitutions();
                     let mut hi = 0usize;
                     let mut si = 0usize;
                     while hi < hidden_slice.len() || si < subs.len() {
-                        let next_h = hidden_slice.get(hi).map(|h| h.to_abs(line.source.start));
+                        let next_h = hidden_slice.get(hi).map(|h| h.to_abs(line_start));
                         let next_s = subs
                             .get(si)
-                            .map(|s| (s.range.to_abs(line.source.start), s.replacement.as_ref()));
+                            .map(|s| (s.range.to_abs(line_start), s.replacement.as_ref()));
                         let take_sub = match (&next_h, &next_s) {
                             (Some(h), Some((s, _))) => s.start < h.start,
                             (None, Some(_)) => true,
@@ -2343,6 +2993,7 @@ impl InlineScratch {
     }
 }
 
+#[cfg(test)]
 pub(super) fn parse_inline_syntax(
     input: &str,
     base: usize,
@@ -2411,45 +3062,121 @@ fn parse_inline_syntax_inner(
     )
 }
 
+/// Byte classification for fast inline-syntax pre-check:
+/// 0 = plain byte, 1 = immediate trigger (`*`, `_`, `` ` ``, `[`, `<`, `\`),
+/// 2 = `=`, 3 = `~`, 4 = `&`, 5 = `;`, 6 = `]` (cross-line link closer).
+const INLINE_BYTE_CLASS: [u8; 256] = {
+    let mut table = [0u8; 256];
+    table[b'*' as usize] = 1;
+    table[b'_' as usize] = 1;
+    table[b'`' as usize] = 1;
+    table[b'[' as usize] = 1;
+    table[b'<' as usize] = 1;
+    table[b'\\' as usize] = 1;
+    table[b'=' as usize] = 2;
+    table[b'~' as usize] = 3;
+    table[b'&' as usize] = 4;
+    table[b';' as usize] = 5;
+    table[b']' as usize] = 6;
+    table
+};
+
 /// Text pulldown-cmark and the highlight pass would return as one unstyled run:
 /// no byte that can open inline syntax (`*`, `_`, `` ` ``, `[`, `<`, `\`),
 /// no `~~` strikethrough delimiter, no `==` highlight delimiter, and no
 /// `&...;` HTML entity candidate.
+#[inline]
 fn is_plain_inline(input: &str) -> bool {
     let mut prev_eq = false;
     let mut prev_tilde = false;
     let mut saw_amp = false;
     for &b in input.as_bytes() {
-        if matches!(b, b'*' | b'_' | b'`' | b'[' | b'<' | b'\\') {
-            return false;
-        }
-        if b == b'&' {
-            saw_amp = true;
+        let cls = INLINE_BYTE_CLASS[b as usize];
+        if cls == 0 || cls == 6 {
             prev_eq = false;
             prev_tilde = false;
             continue;
         }
-        if b == b';' && saw_amp {
-            return false;
-        }
-        if b == b'=' {
-            if prev_eq {
-                return false;
+        match cls {
+            1 => return false,
+            2 => {
+                if prev_eq {
+                    return false;
+                }
+                prev_eq = true;
+                prev_tilde = false;
             }
-            prev_eq = true;
-            prev_tilde = false;
-        } else if b == b'~' {
-            if prev_tilde {
-                return false;
+            3 => {
+                if prev_tilde {
+                    return false;
+                }
+                prev_tilde = true;
+                prev_eq = false;
             }
-            prev_tilde = true;
-            prev_eq = false;
-        } else {
-            prev_eq = false;
-            prev_tilde = false;
+            4 => {
+                saw_amp = true;
+                prev_eq = false;
+                prev_tilde = false;
+            }
+            5 => {
+                if saw_amp {
+                    return false;
+                }
+                prev_eq = false;
+                prev_tilde = false;
+            }
+            _ => unreachable!(),
         }
     }
     true
+}
+
+/// True when `input` contains any inline syntax trigger or cross-line link
+/// closer (`]`) so the line may need lazy single-line or multi-line resolution.
+#[inline]
+fn has_inline_or_multiline_triggers(input: &str) -> bool {
+    let mut prev_eq = false;
+    let mut prev_tilde = false;
+    let mut saw_amp = false;
+    for &b in input.as_bytes() {
+        let cls = INLINE_BYTE_CLASS[b as usize];
+        if cls == 0 {
+            prev_eq = false;
+            prev_tilde = false;
+            continue;
+        }
+        match cls {
+            1 | 6 => return true,
+            2 => {
+                if prev_eq {
+                    return true;
+                }
+                prev_eq = true;
+                prev_tilde = false;
+            }
+            3 => {
+                if prev_tilde {
+                    return true;
+                }
+                prev_tilde = true;
+                prev_eq = false;
+            }
+            4 => {
+                saw_amp = true;
+                prev_eq = false;
+                prev_tilde = false;
+            }
+            5 => {
+                if saw_amp {
+                    return true;
+                }
+                prev_eq = false;
+                prev_tilde = false;
+            }
+            _ => unreachable!(),
+        }
+    }
+    false
 }
 
 pub(super) fn parse_inline_with_pulldown(
@@ -3363,228 +4090,173 @@ fn normalize_shared_run_pairs(inline_pairs: &mut [InlinePair]) {
     }
 }
 
-pub(super) struct PendingInline {
-    line_idx: usize,
-    extra_hidden: Option<LineRange>,
-    allow_hard_break: bool,
-}
-
-pub(super) fn resolve_pending_inline(
-    line: &mut ParsedLine,
-    raw_line: &str,
-    pending: &PendingInline,
-    ref_index: &RefIndex,
+fn resolve_single_line(
+    doc: &ParsedDocument,
+    idx: usize,
+    content: &str,
     scratch: &mut InlineScratch,
-) {
-    if let LineKind::TableRow { body, .. } = &line.kind {
-        scratch.clear_table();
-        let line_start = line.source.start;
-        for cell in &body.cells {
-            let c_start_rel = cell.start - line_start;
-            let c_end_rel = cell.end - line_start;
-            if c_end_rel > c_start_rel {
-                parse_inline_syntax_cell(
-                    &raw_line[c_start_rel..c_end_rel],
-                    c_start_rel,
-                    ref_index,
-                    scratch,
-                );
-                scratch.table_hidden.append(&mut scratch.raw_hidden);
-                scratch.table_pairs.append(&mut scratch.inline_pairs);
-                scratch.table_segments.append(&mut scratch.styled_segments);
-                scratch
-                    .table_substitutions
-                    .append(&mut scratch.substitutions);
+) -> Option<Arc<ResolvedInline>> {
+    let line = doc.lines[idx];
+    let raw_line = &content[line.source()];
+    let ref_index = &doc.meta.ref_index;
+    match line.kind() {
+        LineKind::TableRow { row_index, .. } => {
+            scratch.clear_table();
+            let row_data = &doc.table_rows[row_index as usize];
+            for cell in row_data.cells_rel() {
+                let c_start_rel = cell.start as usize;
+                let c_end_rel = cell.end as usize;
+                if c_end_rel > c_start_rel {
+                    parse_inline_syntax_cell(
+                        &raw_line[c_start_rel..c_end_rel],
+                        c_start_rel,
+                        ref_index,
+                        scratch,
+                    );
+                    scratch.table_hidden.append(&mut scratch.raw_hidden);
+                    scratch.table_pairs.append(&mut scratch.inline_pairs);
+                    scratch.table_segments.append(&mut scratch.styled_segments);
+                    scratch
+                        .table_substitutions
+                        .append(&mut scratch.substitutions);
+                }
             }
+            merge_line_ranges_into(&mut scratch.table_hidden, &mut scratch.merged_hidden);
+            ResolvedInline::build(
+                raw_line.len() as u32,
+                0,
+                raw_line.len() as u32,
+                &scratch.merged_hidden,
+                &scratch.table_pairs,
+                &mut scratch.table_segments,
+                None,
+                &mut scratch.table_substitutions,
+            )
         }
-        merge_line_ranges_into(&mut scratch.table_hidden, &mut scratch.merged_hidden);
-        line.prefix_hidden = false;
-        line.hidden_ranges = scratch.merged_hidden.as_slice().into();
-        line.inline = LineInline::boxed_slices(
-            &scratch.table_pairs,
-            &mut scratch.table_segments,
-            None,
-            &mut scratch.table_substitutions,
-        );
-        return;
+        LineKind::Heading { .. } => {
+            let prefix_len = line.prefix_len as usize;
+            let content_end = line.heading_content_end() as usize;
+            parse_inline_syntax_line(
+                &raw_line[prefix_len..content_end],
+                prefix_len,
+                false,
+                ref_index,
+                scratch,
+            );
+            if prefix_len > 0 {
+                scratch.raw_hidden.push(0..prefix_len);
+            }
+            if content_end < raw_line.len() {
+                scratch.raw_hidden.push(content_end..raw_line.len());
+            }
+            merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
+            let display_text_owned = build_display(
+                raw_line,
+                prefix_len,
+                &scratch.merged_hidden,
+                &scratch.substitutions,
+            );
+            ResolvedInline::build(
+                content_end as u32,
+                line.prefix_len,
+                raw_line.len() as u32,
+                &scratch.merged_hidden,
+                &scratch.inline_pairs,
+                &mut scratch.styled_segments,
+                display_text_owned,
+                &mut scratch.substitutions,
+            )
+        }
+        LineKind::Paragraph | LineKind::Blockquote | LineKind::ListItem { .. } => {
+            let prefix_len = line.prefix_len as usize;
+            let mut content_end = raw_line.len();
+            let allow_hard_break = rich::allow_hard_break_at(&doc.lines, idx, content);
+            parse_inline_syntax_line(
+                &raw_line[prefix_len..content_end],
+                prefix_len,
+                allow_hard_break,
+                ref_index,
+                scratch,
+            );
+            if allow_hard_break
+                && scratch
+                    .raw_hidden
+                    .iter()
+                    .any(|r| r.start + 1 == raw_line.len() && r.end == raw_line.len())
+            {
+                content_end = raw_line.len() - 1;
+            }
+            if prefix_len > 0 {
+                scratch.raw_hidden.push(0..prefix_len);
+            }
+            merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
+            let display_text_owned = build_display(
+                raw_line,
+                prefix_len,
+                &scratch.merged_hidden,
+                &scratch.substitutions,
+            );
+            ResolvedInline::build(
+                content_end as u32,
+                line.prefix_len,
+                raw_line.len() as u32,
+                &scratch.merged_hidden,
+                &scratch.inline_pairs,
+                &mut scratch.styled_segments,
+                display_text_owned,
+                &mut scratch.substitutions,
+            )
+        }
+        _ => None,
     }
-
-    let prefix_len = line.prefix_len as usize;
-    let content_end = line.content_end as usize;
-    parse_inline_syntax_line(
-        &raw_line[prefix_len..content_end],
-        prefix_len,
-        pending.allow_hard_break,
-        ref_index,
-        scratch,
-    );
-    if pending.allow_hard_break
-        && scratch
-            .raw_hidden
-            .iter()
-            .any(|r| r.start + 1 == raw_line.len() && r.end == raw_line.len())
-    {
-        line.content_end = (raw_line.len() - 1) as u32;
-    }
-    if prefix_len > 0 {
-        scratch.raw_hidden.push(0..prefix_len);
-    }
-    if let Some(trail) = pending.extra_hidden {
-        scratch
-            .raw_hidden
-            .push((trail.start as usize)..(trail.end as usize));
-    }
-    merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-    let display_text_owned = build_display(
-        raw_line,
-        prefix_len,
-        &scratch.merged_hidden,
-        &scratch.substitutions,
-    );
-    let (prefix_hidden, hidden_ranges) =
-        pack_hidden_ranges(line.prefix_len, &scratch.merged_hidden);
-    line.prefix_hidden = prefix_hidden;
-    line.hidden_ranges = hidden_ranges;
-    line.inline = LineInline::boxed_slices(
-        &scratch.inline_pairs,
-        &mut scratch.styled_segments,
-        display_text_owned,
-        &mut scratch.substitutions,
-    );
 }
 
 pub fn parse_document(markdown: &str) -> ParsedDocument {
-    parse_document_with_parallel(markdown, true)
-}
-
-fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedDocument {
     let mut raw_lines = LineSource::all(markdown);
-    let hint = raw_lines.len_hint();
+    let hint = crate::model::text_ops::count_line_endings(markdown.as_bytes()) + 1;
     let mut lines = Vec::with_capacity(hint);
+    let mut tables = Vec::new();
+    let mut table_rows = Vec::new();
     let mut state = ParseState::default();
     let mut checkpoints = Vec::with_capacity(hint / CHECKPOINT_EVERY + 1);
-    let mut scratch = InlineScratch::default();
-    let workers = if allow_parallel && hint >= 1024 {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(8)
-    } else {
-        1
-    };
-
-    let empty_refs = RefIndex::default();
-    if workers >= 2 {
-        let mut pending = Vec::new();
-        parse_lines(
-            &mut raw_lines,
-            0,
-            &mut state,
-            &mut lines,
-            &empty_refs,
-            &mut scratch,
-            Some(&mut pending),
-            |i, _, state| {
-                if i % CHECKPOINT_EVERY == 0 {
-                    checkpoints.push((i, state.clone()));
-                }
-                Step::Parse
-            },
-        );
-        if pending.len() >= 64 {
-            let chunk_size = pending.len().div_ceil(workers);
-            std::thread::scope(|scope| {
-                let mut rest: &mut [ParsedLine] = lines.as_mut_slice();
-                let mut base_line = 0usize;
-                let mut offset = 0usize;
-                let empty_refs_ref = &empty_refs;
-                while offset < pending.len() {
-                    let end = (offset + chunk_size).min(pending.len());
-                    let chunk = &pending[offset..end];
-                    let split_at = if end == pending.len() {
-                        rest.len()
-                    } else {
-                        pending[end].line_idx - base_line
-                    };
-                    let (left, right) = rest.split_at_mut(split_at);
-                    let chunk_base = base_line;
-                    scope.spawn(move || {
-                        let mut worker_scratch = InlineScratch::default();
-                        for p in chunk {
-                            let line = &mut left[p.line_idx - chunk_base];
-                            let raw_line = &markdown[line.source.clone()];
-                            resolve_pending_inline(
-                                line,
-                                raw_line,
-                                p,
-                                empty_refs_ref,
-                                &mut worker_scratch,
-                            );
-                        }
-                    });
-                    rest = right;
-                    base_line += split_at;
-                    offset = end;
-                }
-            });
-        } else {
-            for p in &pending {
-                let line = &mut lines[p.line_idx];
-                let raw_line = &markdown[line.source.clone()];
-                resolve_pending_inline(line, raw_line, p, &empty_refs, &mut scratch);
-            }
-        }
-    } else {
-        parse_lines(
-            &mut raw_lines,
-            0,
-            &mut state,
-            &mut lines,
-            &empty_refs,
-            &mut scratch,
-            None,
-            |i, _, state| {
-                if i % CHECKPOINT_EVERY == 0 {
-                    checkpoints.push((i, state.clone()));
-                }
-                Step::Parse
-            },
-        );
-    }
-
-    let ref_index = build_ref_index(&lines, markdown);
-    let total_lines = lines.len();
-    if !ref_index.is_empty() {
-        resolve_ref_lines(
-            &mut lines,
-            markdown,
-            0..total_lines,
-            &ref_index,
-            &mut scratch,
-        );
-    }
-    resolve_multiline_inline_paragraphs(
+    parse_lines(
+        &mut raw_lines,
+        0,
+        &mut state,
         &mut lines,
-        markdown,
-        0..total_lines,
-        &ref_index,
-        &mut scratch,
+        &mut tables,
+        &mut table_rows,
+        |i, _, state| {
+            if i % CHECKPOINT_EVERY == 0 {
+                checkpoints.push((i, state.clone()));
+            }
+            Step::Parse
+        },
     );
 
-    let code_blocks = code_blocks_of(&lines, markdown.len());
-    let table_line_count = lines
-        .iter()
-        .filter(|l| matches!(l.kind, LineKind::TableRow { .. }))
-        .count();
-    let table_ranges = if table_line_count == 0 {
+    let ref_index = build_ref_index(&lines, markdown);
+    let mut code_blocks = code_blocks_of(&lines, markdown.len());
+    let table_line_count = table_rows.len();
+    let mut table_ranges = if table_line_count == 0 {
         Vec::new()
     } else {
         table_ranges_of(&lines)
     };
-    let image_lines = image_lines_in(&lines, markdown);
+    let mut image_lines = image_lines_in(&lines, markdown);
+
+    lines.shrink_to_fit();
+    checkpoints.shrink_to_fit();
+    code_blocks.shrink_to_fit();
+    tables.shrink_to_fit();
+    table_rows.shrink_to_fit();
+    table_ranges.shrink_to_fit();
+    image_lines.shrink_to_fit();
+
     ParsedDocument {
         lines,
         code_blocks,
+        tables,
+        table_rows,
         meta: ParseMeta {
             checkpoints,
             generation: next_generation(),
@@ -3594,6 +4266,8 @@ fn parse_document_with_parallel(markdown: &str, allow_parallel: bool) -> ParsedD
             last_splice: None,
             last_byte_delta: 0,
             ref_index,
+            inline_cache: std::sync::Mutex::new(InlineCache::default()),
+            inline_cache_nonempty: std::sync::atomic::AtomicBool::new(false),
         },
     }
 }
@@ -3603,7 +4277,7 @@ fn table_ranges_of(lines: &[ParsedLine]) -> Vec<std::ops::Range<usize>> {
     let mut start: Option<usize> = None;
     for (i, line) in lines.iter().enumerate() {
         let is_table = matches!(
-            line.kind,
+            line.kind(),
             LineKind::TableRow { .. } | LineKind::TableDelimiter
         );
         match (start, is_table) {
@@ -3621,18 +4295,20 @@ fn table_ranges_of(lines: &[ParsedLine]) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
-fn is_image_candidate_line(line: &ParsedLine, text: &str) -> bool {
-    matches!(line.kind, LineKind::Paragraph)
+pub(super) fn is_image_candidate_line(line: &ParsedLine, text: &str) -> bool {
+    line.kind() == LineKind::Paragraph
+        && line.has_inline_triggers()
         && text
-            .get(line.source.clone())
+            .get(line.source())
             .is_some_and(|s| s.trim_start().starts_with("!["))
 }
 
 fn image_lines_in(lines: &[ParsedLine], text: &str) -> Vec<u32> {
     lines
         .iter()
-        .filter(|l| is_image_candidate_line(l, text))
-        .map(|l| l.line_index)
+        .enumerate()
+        .filter(|(_, l)| is_image_candidate_line(l, text))
+        .map(|(idx, _)| idx as u32)
         .collect()
 }
 
@@ -3656,6 +4332,7 @@ struct Shift {
 }
 
 impl Shift {
+    #[inline]
     fn pos(self, p: usize) -> usize {
         if p >= self.old_end {
             (p as isize + self.delta) as usize
@@ -3664,11 +4341,19 @@ impl Shift {
         }
     }
 
+    #[inline]
     fn range(self, r: &mut std::ops::Range<usize>) {
         r.start = self.pos(r.start);
         r.end = self.pos(r.end);
     }
 
+    #[inline]
+    fn line_range(self, r: &mut LineRange) {
+        r.start = self.pos(r.start as usize) as u32;
+        r.end = self.pos(r.end as usize) as u32;
+    }
+
+    #[inline]
     fn line(self, l: usize) -> usize {
         if l >= self.old_line {
             (l as isize + self.line_delta) as usize
@@ -3693,18 +4378,18 @@ impl Shift {
             table.delimiter = self.line(table.delimiter);
             self.range(&mut table.source);
         }
-        if let Some(close) = &mut state.frontmatter_close {
-            *close = self.line(*close);
+        if state.frontmatter_close != u32::MAX {
+            state.frontmatter_close = self.line(state.frontmatter_close as usize) as u32;
         }
     }
 
-    /// Move every line of `lines` (all after the edit). A long tail is split
-    /// across threads: the lines are independent, and each one's ranges and
-    /// shared maps are scattered on the heap, so the walk is memory-bound.
+    /// Move every line of `lines` (all after the edit). Because `ParsedLine`
+    /// is 24 bytes `Copy` with no `line_index` and line-relative table/inline
+    /// offsets, same-length edits touch zero lines and shifting is a tight
+    /// contiguous `u32` add loop.
     fn parsed_lines(self, lines: &mut [ParsedLine]) {
-        const PER_THREAD: usize = 8192;
-        // Same length and same line count: nothing moves.
-        if self.delta == 0 && self.line_delta == 0 {
+        const PER_THREAD: usize = 32_768;
+        if self.delta == 0 {
             return;
         }
         let threads = std::thread::available_parallelism()
@@ -3722,22 +4407,10 @@ impl Shift {
         });
     }
 
-    /// Move a line that comes after the edit. Its text is unchanged, so
-    /// every position in it moves by the same amount. Because hidden ranges,
-    /// inline pairs, styled segments, and link hits are stored relative to
-    /// `line.source.start`, none of them need to be touched here.
+    #[inline]
     fn parsed_line(self, line: &mut ParsedLine) {
-        line.line_index = self.line(line.line_index as usize) as u32;
-        if self.delta == 0 {
-            return;
-        }
-        self.range(&mut line.source);
-        if let LineKind::TableRow { body, .. } = &mut line.kind {
-            for r in body.cells.iter_mut().chain(body.raw_cells.iter_mut()) {
-                self.range(r);
-            }
-            self.range(&mut body.table_source);
-        }
+        line.source_start = self.pos(line.source_start as usize) as u32;
+        line.source_end = self.pos(line.source_end as usize) as u32;
     }
 }
 
@@ -3763,16 +4436,16 @@ impl ParsedDocument {
         // belongs to no line's range, so not `line_index_at`).
         let first = self
             .lines
-            .partition_point(|l| l.source.start <= old.start)
+            .partition_point(|l| l.source_start() <= old.start)
             .saturating_sub(1);
         let old_fm_close = self
             .lines
             .first()
-            .is_some_and(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+            .is_some_and(|l| matches!(l.kind(), LineKind::Frontmatter { .. }))
             .then(|| {
                 self.lines
                     .iter()
-                    .take_while(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+                    .take_while(|l| matches!(l.kind(), LineKind::Frontmatter { .. }))
                     .count()
                     .saturating_sub(1)
             });
@@ -3801,7 +4474,7 @@ impl ParsedDocument {
                 .rev()
                 .find(|(l, state)| {
                     state.table.is_none()
-                        && state.frontmatter_close.is_none()
+                        && state.frontmatter_close == u32::MAX
                         && (*l == 0
                             || first - *l > MAX_SOFT_RUN_LINES + 1
                             || !could_be_para_continuation(&self.lines[*l - 1], &self.lines[*l]))
@@ -3809,19 +4482,21 @@ impl ParsedDocument {
                 .cloned()
                 .unwrap_or_else(|| (0, ParseState::default()))
         };
-        let restart_byte = self.lines[restart].source.start;
+        let restart_byte = self.lines[restart].source_start();
 
         let old_lines = &self.lines;
-        let old_ref_index = &self.meta.ref_index;
         let mut new_lines = Vec::new();
+        let mut new_tables_meta = Vec::new();
+        let mut new_table_rows = Vec::new();
         let mut new_checkpoints = Vec::new();
-        let mut resync = None;
-        let mut scratch = InlineScratch::default();
+        let mut resync: Option<(usize, usize, usize, Shift, bool)> = None;
         // First try resyncing inside a long paragraph once the parse is more
         // than `MAX_SOFT_RUN_LINES` lines past the edit; if the line structure
         // just before that point changed, parse again without it.
         for allow_mid_para in [true, false] {
             new_lines.clear();
+            new_tables_meta.clear();
+            new_table_rows.clear();
             new_checkpoints.clear();
             resync = None;
             let mut raw = LineSource::from(text, restart_byte);
@@ -3832,17 +4507,16 @@ impl ParsedDocument {
                 restart,
                 &mut state,
                 &mut new_lines,
-                old_ref_index,
-                &mut scratch,
-                None,
+                &mut new_tables_meta,
+                &mut new_table_rows,
                 |i, start, now| {
                     if start >= new_edit_end && i > restart {
                         let after = *after_edit.get_or_insert(i);
                         let old_start = (start as isize - delta) as usize;
-                        let k = old_lines.partition_point(|l| l.source.start < old_start);
+                        let k = old_lines.partition_point(|l| l.source_start() < old_start);
                         let at_line_start = old_lines
                             .get(k)
-                            .is_some_and(|l| l.source.start == old_start);
+                            .is_some_and(|l| l.source_start() == old_start);
                         let mid_para = k > 0
                             && old_lines.get(k).is_some_and(|cur| {
                                 could_be_para_continuation(&old_lines[k - 1], cur)
@@ -3859,7 +4533,7 @@ impl ParsedDocument {
                                     line_delta: i as isize - k as isize,
                                 };
                                 if shift.state(&checkpoints[ix].1) == *now {
-                                    resync = Some((i, k, ix, shift));
+                                    resync = Some((i, k, ix, shift, now.table.is_some()));
                                     return Step::Stop;
                                 }
                             }
@@ -3871,7 +4545,9 @@ impl ParsedDocument {
                     Step::Parse
                 },
             );
-            let Some((i, k, _, _)) = &resync else { break };
+            let Some((i, k, _, _, _)) = &resync else {
+                break;
+            };
             let (i, k) = (*i, *k);
             let mid_para = k > 0 && could_be_para_continuation(&old_lines[k - 1], &old_lines[k]);
             if !allow_mid_para || !mid_para {
@@ -3884,7 +4560,7 @@ impl ParsedDocument {
                 .iter()
                 .zip(&old_lines[k - n..k])
                 .all(|(a, b)| {
-                    a.kind == b.kind
+                    a.kind() == b.kind()
                         && a.quote_depth == b.quote_depth
                         && a.prefix_len == b.prefix_len
                 });
@@ -3895,18 +4571,137 @@ impl ParsedDocument {
 
         let inserted = new_lines.len();
         let old_generation = self.meta.generation;
+        let old_removed_end = match resync {
+            Some((_, k, _, _, _)) => k,
+            None => self.lines.len(),
+        };
+
+        // Compute dirty line bounds and pre-splice soft-break bounds only when
+        // `InlineCache` has entries, trimming unchanged prefix/suffix lines
+        // that were re-parsed solely to reach a resync checkpoint.
+        let cache_nonempty = self
+            .meta
+            .inline_cache_nonempty
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let (
+            dirty_old_start,
+            dirty_old_end,
+            dirty_new_start,
+            dirty_new_end,
+            old_inv_start,
+            old_inv_end,
+        ) = if cache_nonempty {
+            let old_slice = &self.lines[restart..old_removed_end];
+            let mut common_prefix = 0;
+            while common_prefix < old_slice.len()
+                && common_prefix < new_lines.len()
+                && line_unchanged_before_edit(
+                    &old_slice[common_prefix],
+                    &new_lines[common_prefix],
+                    old.start,
+                )
+            {
+                common_prefix += 1;
+            }
+            let mut common_suffix = 0;
+            while common_prefix + common_suffix < old_slice.len()
+                && common_prefix + common_suffix < new_lines.len()
+                && line_unchanged_after_edit(
+                    &old_slice[old_slice.len() - 1 - common_suffix],
+                    &new_lines[new_lines.len() - 1 - common_suffix],
+                    old.end,
+                    delta,
+                )
+            {
+                common_suffix += 1;
+            }
+            let d_old_start = restart + common_prefix;
+            let d_old_end = old_removed_end - common_suffix;
+            let d_new_start = restart + common_prefix;
+            let d_new_end = restart + inserted - common_suffix;
+
+            let mut o_inv_start = d_old_start.saturating_sub(1);
+            while o_inv_start > 0
+                && d_old_start - o_inv_start <= MAX_SOFT_RUN_LINES
+                && could_be_para_continuation(
+                    &self.lines[o_inv_start - 1],
+                    &self.lines[o_inv_start],
+                )
+            {
+                o_inv_start -= 1;
+            }
+            let mut o_inv_end = d_old_end;
+            while o_inv_end < self.lines.len()
+                && o_inv_end - d_old_end <= MAX_SOFT_RUN_LINES
+                && o_inv_end > 0
+                && could_be_para_continuation(&self.lines[o_inv_end - 1], &self.lines[o_inv_end])
+            {
+                o_inv_end += 1;
+            }
+            (
+                d_old_start,
+                d_old_end,
+                d_new_start,
+                d_new_end,
+                o_inv_start,
+                o_inv_end,
+            )
+        } else {
+            (restart, old_removed_end, restart, restart + inserted, 0, 0)
+        };
+
+        // Locate tables/rows strictly before `restart` (O(log T)) before mutating `self.lines`.
+        let prefix_table_count = self.meta.table_ranges.partition_point(|r| r.end <= restart);
+        let prefix_row_count = if prefix_table_count == 0 {
+            0
+        } else {
+            let prev_r = &self.meta.table_ranges[prefix_table_count - 1];
+            (prev_r.start..prev_r.end)
+                .rev()
+                .find_map(|j| match self.lines[j].kind() {
+                    LineKind::TableRow { row_index, .. } => Some(row_index as usize + 1),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        let old_table_end = match resync {
+            Some((_, k, _, _, _)) => self.meta.table_ranges.partition_point(|r| r.start < k),
+            None => self.tables.len(),
+        };
+
         // Checkpoints before the restart stay as they are: split them off
         // instead of cloning every parser state up to the edit.
         let mut checkpoints = std::mem::take(&mut self.meta.checkpoints);
         let cut = checkpoints.partition_point(|(l, _)| *l < restart);
         let mut later_checkpoints = checkpoints.split_off(cut);
         checkpoints.extend(new_checkpoints);
-        let is_fence = |line: &ParsedLine| matches!(line.kind, LineKind::CodeFence { .. });
-        let is_table = |line: &ParsedLine| matches!(line.kind, LineKind::TableRow { .. });
+
+        let is_fence = |line: &ParsedLine| matches!(line.kind(), LineKind::CodeFence { .. });
+        let is_table = |line: &ParsedLine| matches!(line.kind(), LineKind::TableRow { .. });
         let new_fences = new_lines.iter().any(is_fence);
-        let new_tables = new_lines.iter().filter(|l| is_table(l)).count();
-        let (removed, old_fences, old_tables, shift) = match resync {
-            Some((_, k, ix, shift)) => {
+        let new_tables = new_table_rows.len();
+
+        // Offset local table/row indices in `new_table_rows` and `new_lines`
+        // so they land cleanly after `prefix_table_count` / `prefix_row_count`.
+        if new_tables > 0 {
+            if prefix_table_count > 0 {
+                let base_t = prefix_table_count as u32;
+                for row in &mut new_table_rows {
+                    row.table_index += base_t;
+                }
+            }
+            if prefix_row_count > 0 {
+                let base_r = prefix_row_count as u32;
+                for line in &mut new_lines {
+                    if let LineKind::TableRow { row_index, .. } = line.kind() {
+                        line.set_table_row_index(row_index + base_r);
+                    }
+                }
+            }
+        }
+
+        let (removed, old_fences, old_tables, shift, resync_in_table) = match resync {
+            Some((_, k, ix, shift, in_table)) => {
                 let old_fences = self.lines[restart..k].iter().any(is_fence);
                 let old_tables = self.lines[restart..k]
                     .iter()
@@ -3920,7 +4715,7 @@ impl ParsedDocument {
                     shift.state_in_place(state);
                 }
                 checkpoints.extend(kept);
-                (k - restart, old_fences, old_tables, shift)
+                (k - restart, old_fences, old_tables, shift, in_table)
             }
             None => {
                 let removed = self.lines.len() - restart;
@@ -3934,44 +4729,126 @@ impl ParsedDocument {
                     old_line: 0,
                     line_delta: 0,
                 };
-                (removed, old_fences, old_tables, shift)
+                (removed, old_fences, old_tables, shift, false)
             }
         };
-        if old_fences || new_fences {
-            self.code_blocks = code_blocks_of(&self.lines, text.len());
-        } else {
-            // No fence line was replaced, so the blocks are the same ones and
-            // only their byte positions move (an unclosed block ends at the
-            // end of the text, which moves too).
-            for (open, close) in &mut self.code_blocks {
-                shift.range(open);
-                shift.range(close);
-            }
-        }
-        let table_line_count = self.meta.table_line_count - old_tables + new_tables;
+
+        // Update `self.tables` and `self.table_rows`, plus `table_ranges`.
         let line_delta = inserted as isize - removed as isize;
-        let table_ranges = if table_line_count == 0 {
-            Vec::new()
-        } else if old_tables > 0 || new_tables > 0 {
-            table_ranges_of(&self.lines)
-        } else {
+        let table_line_count = self.meta.table_line_count - old_tables + new_tables;
+        let table_ranges = if old_tables == 0 && new_tables == 0 {
+            if delta != 0 {
+                for meta in &mut self.tables[prefix_table_count..] {
+                    shift.line_range(&mut meta.source);
+                }
+            }
             let mut tr = std::mem::take(&mut self.meta.table_ranges);
             if line_delta != 0 {
-                let first = tr.partition_point(|r| r.end <= restart);
-                for r in &mut tr[first..] {
+                let first_tr = tr.partition_point(|r| r.end <= restart);
+                for r in &mut tr[first_tr..] {
                     r.start = (r.start as isize + line_delta) as usize;
                     r.end = (r.end as isize + line_delta) as usize;
                 }
             }
             tr
+        } else {
+            let row_delta = new_tables as isize - old_tables as isize;
+            let table_delta =
+                new_tables_meta.len() as isize - (old_table_end - prefix_table_count) as isize;
+            let old_row_end = prefix_row_count + old_tables;
+
+            if resync.is_some() {
+                if delta != 0 {
+                    for meta in &mut self.tables[old_table_end..] {
+                        shift.line_range(&mut meta.source);
+                    }
+                }
+                self.tables
+                    .splice(prefix_table_count..old_table_end, new_tables_meta);
+                if table_delta != 0 {
+                    for row in &mut self.table_rows[old_row_end..] {
+                        row.table_index = (row.table_index as isize + table_delta) as u32;
+                    }
+                }
+                self.table_rows
+                    .splice(prefix_row_count..old_row_end, new_table_rows);
+            } else {
+                self.tables.truncate(prefix_table_count);
+                self.tables.extend(new_tables_meta);
+                self.table_rows.truncate(prefix_row_count);
+                self.table_rows.extend(new_table_rows);
+            }
+
+            let tr = if table_line_count == 0 {
+                Vec::new()
+            } else if let Some((_, _k, _, _, _)) = resync {
+                let mut tr = std::mem::take(&mut self.meta.table_ranges);
+                let mut local_ranges = table_ranges_of(&self.lines[restart..restart + inserted]);
+                for r in &mut local_ranges {
+                    r.start += restart;
+                    r.end += restart;
+                }
+                if resync_in_table {
+                    let old_straddle_end = tr[old_table_end - 1].end;
+                    if let Some(last_r) = local_ranges.last_mut() {
+                        last_r.end = (old_straddle_end as isize + line_delta) as usize;
+                    }
+                }
+                if line_delta != 0 {
+                    for r in &mut tr[old_table_end..] {
+                        r.start = (r.start as isize + line_delta) as usize;
+                        r.end = (r.end as isize + line_delta) as usize;
+                    }
+                }
+                tr.splice(prefix_table_count..old_table_end, local_ranges);
+                tr
+            } else {
+                let mut tr = std::mem::take(&mut self.meta.table_ranges);
+                tr.truncate(prefix_table_count);
+                let mut local_ranges = table_ranges_of(&self.lines[restart..]);
+                for r in &mut local_ranges {
+                    r.start += restart;
+                    r.end += restart;
+                }
+                tr.extend(local_ranges);
+                tr
+            };
+
+            if row_delta != 0 && resync.is_some() {
+                let tail_start = restart + inserted;
+                let first_tr = tr.partition_point(|r| r.end <= tail_start);
+                for r in &tr[first_tr..] {
+                    let from = r.start.max(tail_start);
+                    for line in &mut self.lines[from..r.end] {
+                        if let LineKind::TableRow { row_index, .. } = line.kind() {
+                            line.set_table_row_index((row_index as isize + row_delta) as u32);
+                        }
+                    }
+                }
+            }
+            tr
         };
+
+        if old_fences || new_fences {
+            self.code_blocks = code_blocks_of(&self.lines, text.len());
+        } else if delta != 0 {
+            // No fence line was replaced, so the blocks are the same ones and
+            // only their byte positions move (an unclosed block ends at the
+            // end of the text, which moves too).
+            for (open, close) in &mut self.code_blocks {
+                shift.line_range(open);
+                shift.line_range(close);
+            }
+        }
+
         let mut image_lines = std::mem::take(&mut self.meta.image_lines);
         let img_first = image_lines.partition_point(|&idx| (idx as usize) < restart);
         let img_end = image_lines.partition_point(|&idx| (idx as usize) < restart + removed);
         let new_images: Vec<u32> = self.lines[restart..restart + inserted]
             .iter()
-            .filter(|l| is_image_candidate_line(l, text))
-            .map(|l| l.line_index)
+            .enumerate()
+            .filter(|(_, l)| is_image_candidate_line(l, text))
+            .map(|(off, _)| (restart + off) as u32)
             .collect();
         if line_delta != 0 {
             for idx in &mut image_lines[img_end..] {
@@ -3981,7 +4858,8 @@ impl ParsedDocument {
         if img_first != img_end || !new_images.is_empty() {
             image_lines.splice(img_first..img_end, new_images);
         }
-        // Incremental reference link & footnote index update + multi-line paragraph pass.
+
+        // Incremental reference link & footnote index update + bounded InlineCache maintenance.
         let mut ref_index = std::mem::take(&mut self.meta.ref_index);
         let old_def_end = restart + removed + 1;
         let old_touched_def = {
@@ -3996,103 +4874,167 @@ impl ParsedDocument {
         let check_end = (restart + inserted + 1).min(self.lines.len());
         let new_touched_def = self.lines[restart..check_end]
             .iter()
-            .any(|l| is_ref_def_candidate(&text[l.source.clone()]));
+            .any(|l| l.has_inline_triggers() && is_ref_def_candidate(&text[l.source()]));
+        let mut clear_inline_cache = false;
         if old_touched_def || new_touched_def {
             let new_ref_index = build_ref_index(&self.lines, text);
             if new_ref_index.defs_equal(&ref_index) {
-                // Same definitions: keep the old index's `Arc`s, which resolved
-                // lines share, and only take the moved definition lines.
                 ref_index.def_lines = new_ref_index.def_lines;
-                resolve_multiline_inline_paragraphs(
-                    &mut self.lines,
-                    text,
-                    restart..restart + inserted,
-                    &ref_index,
-                    &mut scratch,
-                );
             } else {
-                let mut new_ref_index = new_ref_index;
-                if let Some(changes) = ref_index.url_only_changes(&mut new_ref_index) {
-                    // Only destinations changed (typing in a definition's URL):
-                    // swap the URLs instead of re-resolving every line.
-                    patch_ref_urls(&mut self.lines, &changes);
-                    resolve_multiline_inline_paragraphs(
-                        &mut self.lines,
-                        text,
-                        restart..restart + inserted,
-                        &new_ref_index,
-                        &mut scratch,
+                ref_index = new_ref_index;
+                clear_inline_cache = true;
+            }
+        } else if line_delta != 0 && !ref_index.def_lines.is_empty() {
+            let p = ref_index
+                .def_lines
+                .partition_point(|&idx| (idx as usize) < restart + removed);
+            for idx in &mut ref_index.def_lines[p..] {
+                *idx = (*idx as isize + line_delta) as u32;
+            }
+        }
+
+        if clear_inline_cache {
+            if let Ok(mut cache) = self.meta.inline_cache.lock() {
+                cache.clear();
+            }
+            self.meta
+                .inline_cache_nonempty
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        } else if cache_nonempty {
+            let mut new_inv_start = dirty_new_start.saturating_sub(1);
+            while new_inv_start > 0
+                && dirty_new_start - new_inv_start <= MAX_SOFT_RUN_LINES
+                && could_be_para_continuation(
+                    &self.lines[new_inv_start - 1],
+                    &self.lines[new_inv_start],
+                )
+            {
+                new_inv_start -= 1;
+            }
+            let mut new_inv_end = dirty_new_end.min(self.lines.len());
+            while new_inv_end < self.lines.len()
+                && new_inv_end - dirty_new_end <= MAX_SOFT_RUN_LINES
+                && new_inv_end > 0
+                && could_be_para_continuation(
+                    &self.lines[new_inv_end - 1],
+                    &self.lines[new_inv_end],
+                )
+            {
+                new_inv_end += 1;
+            }
+            let new_inv_end_old =
+                (new_inv_end as isize - line_delta).max(dirty_old_end as isize) as usize;
+            let inv_start = old_inv_start.min(new_inv_start);
+            let inv_end_old = old_inv_end.max(new_inv_end_old);
+
+            // If the edited window sits inside one unbroken soft-break chain
+            // strictly longer than `MAX_SOFT_RUN_LINES`, no line in the chain
+            // can participate in a multi-line soft-break run, so cached
+            // standalone parses of untouched neighbors remain valid.
+            let in_long_unbroken_chain = if self.lines.is_empty() {
+                false
+            } else {
+                let hi = dirty_new_end.min(self.lines.len() - 1);
+                let lo = dirty_new_start.saturating_sub(1).min(hi);
+                let inner_connected = ((lo + 1)..=hi).all(|k| {
+                    rich::is_soft_para_continuation(&self.lines[k - 1], &self.lines[k], text)
+                });
+                if inner_connected {
+                    let mut c_start = lo;
+                    let mut c_end = hi + 1;
+                    while c_start > 0
+                        && c_end - c_start <= MAX_SOFT_RUN_LINES
+                        && rich::is_soft_para_continuation(
+                            &self.lines[c_start - 1],
+                            &self.lines[c_start],
+                            text,
+                        )
+                    {
+                        c_start -= 1;
+                    }
+                    while c_end < self.lines.len()
+                        && c_end - c_start <= MAX_SOFT_RUN_LINES
+                        && rich::is_soft_para_continuation(
+                            &self.lines[c_end - 1],
+                            &self.lines[c_end],
+                            text,
+                        )
+                    {
+                        c_end += 1;
+                    }
+                    c_end - c_start > MAX_SOFT_RUN_LINES
+                } else {
+                    false
+                }
+            };
+
+            if let Ok(mut cache) = self.meta.inline_cache.lock() {
+                if in_long_unbroken_chain {
+                    let hard_start = dirty_old_start.saturating_sub(1);
+                    cache.apply_splice(
+                        hard_start,
+                        dirty_old_end,
+                        inv_start,
+                        inv_end_old,
+                        dirty_old_end,
+                        line_delta,
                     );
                 } else {
-                    let total = self.lines.len();
-                    resolve_ref_lines(
-                        &mut self.lines,
-                        text,
-                        0..total,
-                        &new_ref_index,
-                        &mut scratch,
-                    );
-                    resolve_multiline_inline_paragraphs(
-                        &mut self.lines,
-                        text,
-                        0..total,
-                        &new_ref_index,
-                        &mut scratch,
-                    );
+                    cache.apply_splice(inv_start, inv_end_old, 0, 0, dirty_old_end, line_delta);
                 }
-                ref_index = new_ref_index;
-            }
-        } else {
-            if line_delta != 0 && !ref_index.def_lines.is_empty() {
-                let p = ref_index
-                    .def_lines
-                    .partition_point(|&idx| (idx as usize) < restart + removed);
-                for idx in &mut ref_index.def_lines[p..] {
-                    *idx = (*idx as isize + line_delta) as u32;
+                if cache.entries.is_empty() {
+                    self.meta
+                        .inline_cache_nonempty
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            resolve_multiline_inline_paragraphs(
-                &mut self.lines,
-                text,
-                restart..restart + inserted,
-                &ref_index,
-                &mut scratch,
-            );
         }
-        self.meta = ParseMeta {
-            checkpoints,
-            generation: next_generation(),
-            table_line_count,
-            table_ranges,
-            image_lines,
-            last_splice: Some((old_generation, restart, removed, inserted)),
-            last_byte_delta: delta,
-            ref_index,
-        };
+
+        self.meta.checkpoints = checkpoints;
+        self.meta.generation = next_generation();
+        self.meta.table_line_count = table_line_count;
+        self.meta.table_ranges = table_ranges;
+        self.meta.image_lines = image_lines;
+        self.meta.last_splice = Some((old_generation, restart, removed, inserted));
+        self.meta.last_byte_delta = delta;
+        self.meta.ref_index = ref_index;
     }
 }
 
-/// Every source line of `markdown`, plus the empty last line after a final
-/// line ending.
-fn all_source_lines(markdown: &str) -> Vec<SourceLine<'_>> {
-    if markdown.is_empty() {
-        vec![SourceLine {
-            start: 0,
-            end: 0,
-            text: "",
-        }]
-    } else {
-        let mut v = source_lines(markdown);
-        if markdown.ends_with('\n') || markdown.ends_with('\r') {
-            let end = markdown.len();
-            v.push(SourceLine {
-                start: end,
-                end,
-                text: "",
-            });
-        }
-        v
-    }
+#[inline]
+fn line_same_inline_meta(old_line: &ParsedLine, new_line: &ParsedLine) -> bool {
+    old_line.kind_tag != KIND_TABLE_ROW
+        && old_line.prefix_len == new_line.prefix_len
+        && old_line.kind_tag == new_line.kind_tag
+        && old_line.quote_depth == new_line.quote_depth
+        && old_line.inner_quote_depth == new_line.inner_quote_depth
+        && old_line.flags == new_line.flags
+        && old_line.kind_data == new_line.kind_data
+}
+
+#[inline]
+fn line_unchanged_before_edit(
+    old_line: &ParsedLine,
+    new_line: &ParsedLine,
+    old_edit_start: usize,
+) -> bool {
+    line_same_inline_meta(old_line, new_line)
+        && (old_line.source_end as usize) < old_edit_start
+        && old_line.source_start == new_line.source_start
+        && old_line.source_end == new_line.source_end
+}
+
+#[inline]
+fn line_unchanged_after_edit(
+    old_line: &ParsedLine,
+    new_line: &ParsedLine,
+    old_edit_end: usize,
+    byte_delta: isize,
+) -> bool {
+    line_same_inline_meta(old_line, new_line)
+        && (old_line.source_start as usize) > old_edit_end
+        && (old_line.source_start as isize + byte_delta) == new_line.source_start as isize
+        && (old_line.source_end as isize + byte_delta) == new_line.source_end as isize
 }
 
 /// Lines between checkpoints of the parser state.
@@ -4106,17 +5048,20 @@ pub(crate) enum Step {
 
 /// Everything the parse of one line depends on besides the line itself and
 /// the lines after it: lets a parse resume in the middle of a document.
+/// Rare active-block fields are boxed so idle checkpoints cost 48 bytes and
+/// zero heap allocations.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParseState {
-    tracker: InListOrQuoteTracker,
-    open_fence: Option<OpenFence>,
-    table: Option<DetectedTable>,
+    open_fence: Option<Box<OpenFence>>,
+    table: Option<Box<DetectedTable>>,
     list_walk: ListWalk,
     /// Open list-item tracker inside a blockquote at the recorded quote depth,
     /// enabling multi-level nested lists inside blockquotes (`> - a` / `>   - b`).
-    quote_list_walk: Option<(u8, ListWalk)>,
-    /// Closing line index of an active YAML frontmatter block starting at line 0.
-    frontmatter_close: Option<usize>,
+    quote_list_walk: Option<Box<(u8, ListWalk)>>,
+    /// Closing line index of an active YAML frontmatter block starting at line 0
+    /// (`u32::MAX` = none).
+    frontmatter_close: u32,
+    tracker: InListOrQuoteTracker,
     /// The previous line ends a block (or there is none): indented code may
     /// start here.
     prev_ends_block: bool,
@@ -4124,15 +5069,17 @@ pub struct ParseState {
     last_content_is_code: bool,
 }
 
+const _: () = assert!(std::mem::size_of::<ParseState>() == 48);
+
 impl Default for ParseState {
     fn default() -> Self {
         Self {
-            tracker: InListOrQuoteTracker::default(),
             open_fence: None,
             table: None,
             list_walk: ListWalk::default(),
             quote_list_walk: None,
-            frontmatter_close: None,
+            frontmatter_close: u32::MAX,
+            tracker: InListOrQuoteTracker::default(),
             prev_ends_block: true,
             last_content_is_code: false,
         }
@@ -4147,36 +5094,35 @@ fn next_generation() -> u64 {
 
 /// Fenced code blocks `(opening line incl. ending, closing line incl.
 /// ending)`; an unclosed fence runs to the end of the document.
-fn code_blocks_of(
-    lines: &[ParsedLine],
-    text_len: usize,
-) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
-    let with_ending = |j: usize| -> std::ops::Range<usize> {
-        let end = lines.get(j + 1).map_or(text_len, |next| next.source.start);
-        lines[j].source.start..end
+fn code_blocks_of(lines: &[ParsedLine], text_len: usize) -> Vec<(LineRange, LineRange)> {
+    let with_ending = |j: usize| -> LineRange {
+        let end = lines
+            .get(j + 1)
+            .map_or(text_len, |next| next.source_start());
+        LineRange::from_rel(lines[j].source_start()..end)
     };
     let mut blocks = Vec::new();
-    let mut open: Option<(std::ops::Range<usize>, u8)> = None;
+    let mut open: Option<(LineRange, u8)> = None;
     for (j, line) in lines.iter().enumerate() {
         if let Some((_, qdepth)) = open {
             let still_in_quoted_fence = qdepth > 0
                 && line.quote_depth == qdepth
                 && matches!(
-                    line.kind,
+                    line.kind(),
                     LineKind::CodeLine | LineKind::CodeFence { opening: false, .. }
                 );
             if qdepth > 0 && !still_in_quoted_fence {
                 if let Some((open_range, _)) = open.take() {
-                    let close_at = lines[j].source.start;
-                    blocks.push((open_range, close_at..close_at));
+                    let close_at = lines[j].source_start;
+                    blocks.push((open_range, LineRange::new(close_at, close_at)));
                 }
             }
         }
-        if let LineKind::CodeFence { opening, .. } = line.kind {
+        if let LineKind::CodeFence { opening, .. } = line.kind() {
             if opening {
                 if let Some((open_range, _)) = open.take() {
-                    let close_at = lines[j].source.start;
-                    blocks.push((open_range, close_at..close_at));
+                    let close_at = lines[j].source_start;
+                    blocks.push((open_range, LineRange::new(close_at, close_at)));
                 }
                 open = Some((with_ending(j), line.quote_depth));
             } else if let Some((open_range, _)) = open.take() {
@@ -4185,17 +5131,12 @@ fn code_blocks_of(
         }
     }
     if let Some((open_range, _)) = open {
-        blocks.push((open_range, text_len..text_len));
+        let end = u32::try_from(text_len).unwrap_or(u32::MAX);
+        blocks.push((open_range, LineRange::new(end, end)));
     }
     blocks
 }
 
-/// Parse `raw_lines` (line `base` of the document first) onto `lines`.
-/// `on_line` sees each line's index, start byte and the state before it, and
-/// can stop the parse there; the return value is then that line's position
-/// in `raw_lines`.
-// The line loop moved here from parse_document, with its allow.
-#[allow(clippy::single_range_in_vec_init)]
 /// Parse one or more leading blockquote `>` markers on `line`.
 /// Returns `(depth, prefix_byte_len)` if the outermost `>` has at most
 /// `max_first_indent` leading columns. Subsequent nested `>` markers allow up
@@ -4288,22 +5229,49 @@ pub fn strip_last_blockquote_marker_start(prefix: &str) -> Option<usize> {
     Some(start)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Line-relative trimmed language range for a non-strict (list/quote) code fence.
+fn trimmed_fence_lang_range(line: &str, marker: u8) -> LineRange {
+    let bytes = line.as_bytes();
+    let trimmed = line.trim();
+    let trim_start = trimmed.as_ptr() as usize - line.as_ptr() as usize;
+    let mut info_start = trim_start;
+    if marker == b'`' {
+        info_start += 3;
+    } else {
+        while info_start < bytes.len() && bytes[info_start] == b'~' {
+            info_start += 1;
+        }
+    }
+    let trimmed_info = line[info_start..trim_start + trimmed.len()].trim();
+    if trimmed_info.is_empty() {
+        LineRange::new(0, 0)
+    } else {
+        let s = trimmed_info.as_ptr() as usize - line.as_ptr() as usize;
+        LineRange::new(s as u32, (s + trimmed_info.len()) as u32)
+    }
+}
+
+/// Parse `raw_lines` (line `base` of the document first) onto `lines`,
+/// recording table metadata/rows into `tables` and `table_rows`.
+/// `on_line` sees each line's index, start byte and the state before it, and
+/// can stop the parse there; the return value is then that line's position
+/// in `raw_lines`.
 fn parse_lines(
     raw_lines: &mut LineSource<'_>,
     base: usize,
     state: &mut ParseState,
     lines: &mut Vec<ParsedLine>,
-    ref_index: &RefIndex,
-    scratch: &mut InlineScratch,
-    mut defer_inline: Option<&mut Vec<PendingInline>>,
+    tables: &mut Vec<TableMeta>,
+    table_rows: &mut Vec<TableRowData>,
     mut on_line: impl FnMut(usize, usize, &ParseState) -> Step,
 ) -> Option<usize> {
+    debug_assert!(state.table.is_none());
     let mut next_local = 0usize;
     let mut pending_header_cells: Option<Vec<std::ops::Range<usize>>> = None;
     while let Some(sline) = raw_lines.get(next_local) {
         let local = next_local;
         next_local += 1;
+        raw_lines.discard_before(local);
         let i = base + local;
         // A table that ended above this line is gone: the next table check
         // runs either way, and dropping it keeps states comparable.
@@ -4327,14 +5295,15 @@ fn parse_lines(
         macro_rules! push_line {
             ($line:expr) => {{
                 let p = $line;
+                let k = p.kind();
                 if p.quote_depth > 0 {
-                    list_quote_tracker.push(&LineKind::Blockquote);
+                    list_quote_tracker.push(LineKind::Blockquote);
                 } else {
                     *quote_list_walk = None;
-                    list_quote_tracker.push(&p.kind);
+                    list_quote_tracker.push(k);
                 }
                 *prev_ends_block = matches!(
-                    p.kind,
+                    k,
                     LineKind::Empty
                         | LineKind::Heading { .. }
                         | LineKind::HorizontalRule
@@ -4342,8 +5311,8 @@ fn parse_lines(
                         | LineKind::CodeLine
                         | LineKind::CodeFence { opening: false, .. }
                 );
-                if !matches!(p.kind, LineKind::Empty) {
-                    *last_content_is_code = matches!(p.kind, LineKind::CodeLine);
+                if !matches!(k, LineKind::Empty) {
+                    *last_content_is_code = matches!(k, LineKind::CodeLine);
                 }
                 lines.push(p);
             }};
@@ -4353,50 +5322,46 @@ fn parse_lines(
         let line_end = line_start + line.len();
         let line_source = line_start..line_end;
         let trimmed = line.trim();
-        let (indent_bytes, indent_cols) = split_indent(line);
-        let after_indent = &line[indent_bytes..];
+        let (_, indent_cols) = split_indent(line);
 
         // YAML frontmatter at line 0 (`---\n...\n---`).
-        if i == 0 && frontmatter_close.is_none() {
+        if i == 0 && *frontmatter_close == u32::MAX {
             if let Some(fm) = detect_frontmatter(raw_lines.text) {
-                *frontmatter_close = Some(fm.close_line);
+                *frontmatter_close = fm.close_line.min(u32::MAX as usize - 1) as u32;
                 list_walk.note_block(line);
-                push_line!(ParsedLine {
-                    line_index: 0,
-                    source: line_source,
-                    content_end: line.len() as u32,
-                    prefix_len: 0,
-                    quote_depth: 0,
-                    inner_quote_depth: 0,
-                    prefix_hidden: false,
-                    kind: LineKind::Frontmatter { delimiter: true },
-                    hidden_ranges: Box::default(),
-                    inline: None,
-                });
+                push_line!(ParsedLine::new(
+                    line_source,
+                    0,
+                    0,
+                    0,
+                    false,
+                    false,
+                    LineKind::Frontmatter { delimiter: true },
+                    line.len() as u32,
+                ));
                 continue;
             }
-        } else if let Some(close) = *frontmatter_close {
+        } else if *frontmatter_close != u32::MAX {
+            let close = *frontmatter_close as usize;
             if i <= close {
                 let delimiter = i == close;
                 if delimiter {
-                    *frontmatter_close = None;
+                    *frontmatter_close = u32::MAX;
                 }
                 list_walk.note_block(line);
-                push_line!(ParsedLine {
-                    line_index: i as u32,
-                    source: line_source,
-                    content_end: line.len() as u32,
-                    prefix_len: 0,
-                    quote_depth: 0,
-                    inner_quote_depth: 0,
-                    prefix_hidden: false,
-                    kind: LineKind::Frontmatter { delimiter },
-                    hidden_ranges: Box::default(),
-                    inline: None,
-                });
+                push_line!(ParsedLine::new(
+                    line_source,
+                    0,
+                    0,
+                    0,
+                    false,
+                    false,
+                    LineKind::Frontmatter { delimiter },
+                    line.len() as u32,
+                ));
                 continue;
             }
-            *frontmatter_close = None;
+            *frontmatter_close = u32::MAX;
         }
 
         // Fences. Top-level backtick and tilde fences follow CommonMark. A
@@ -4413,13 +5378,10 @@ fn parse_lines(
                         if closes {
                             let _fence = open_fence.take().expect("fence");
                             let parsed = fence_marker_line(
-                                i,
                                 line_source,
                                 line,
-                                LineKind::CodeFence {
-                                    language: None,
-                                    opening: false,
-                                },
+                                LineRange::new(0, 0),
+                                false,
                                 fence_qdepth,
                             );
                             push_line!(parsed);
@@ -4429,8 +5391,7 @@ fn parse_lines(
                                     .as_ref()
                                     .map(|fence| prefix_through_column(inner, fence.indent))
                                     .unwrap_or(0);
-                            let parsed =
-                                code_content_line(i, line_source, line, strip, fence_qdepth);
+                            let parsed = code_content_line(line_source, line, strip, fence_qdepth);
                             push_line!(parsed);
                         }
                         continue;
@@ -4453,16 +5414,8 @@ fn parse_lines(
                 });
                 if closes {
                     let _fence = open_fence.take().expect("fence");
-                    let parsed = fence_marker_line(
-                        i,
-                        line_source,
-                        line,
-                        LineKind::CodeFence {
-                            language: None,
-                            opening: false,
-                        },
-                        0,
-                    );
+                    let parsed =
+                        fence_marker_line(line_source, line, LineRange::new(0, 0), false, 0);
                     push_line!(parsed);
                 } else {
                     let strip = open_fence
@@ -4470,7 +5423,7 @@ fn parse_lines(
                         .filter(|fence| fence.strict)
                         .map(|fence| prefix_through_column(line, fence.indent))
                         .unwrap_or(0);
-                    let parsed = code_content_line(i, line_source, line, strip, 0);
+                    let parsed = code_content_line(line_source, line, strip, 0);
                     push_line!(parsed);
                 }
                 continue;
@@ -4482,26 +5435,17 @@ fn parse_lines(
             } else {
                 strict_fence_open(line)
             };
-        if let Some((marker, len, indent, language)) = open_top {
+        if let Some((marker, len, indent, lang)) = open_top {
             list_walk.note_block(line);
-            *open_fence = Some(OpenFence {
+            *open_fence = Some(Box::new(OpenFence {
                 strict: true,
                 marker,
                 len,
                 indent,
                 quote_depth: 0,
                 open_range: sline.start..sline.end,
-            });
-            let parsed = fence_marker_line(
-                i,
-                line_source,
-                line,
-                LineKind::CodeFence {
-                    language: language.map(|s| Box::new(s.into_boxed_str())),
-                    opening: true,
-                },
-                0,
-            );
+            }));
+            let parsed = fence_marker_line(line_source, line, lang, true, 0);
             push_line!(parsed);
             continue;
         }
@@ -4524,36 +5468,23 @@ fn parse_lines(
         if continues_indented_code {
             list_walk.note_block(line);
             let strip = prefix_through_column(line, 4);
-            let parsed = code_content_line(i, line_source, line, strip, 0);
+            let parsed = code_content_line(line_source, line, strip, 0);
             push_line!(parsed);
             continue;
         }
 
         if list_quote_tracker.is_in_list_or_quote() && trimmed.starts_with("```") {
             list_walk.note_block(line);
-            let lang = trimmed
-                .strip_prefix("```")
-                .map(|info| info.trim())
-                .filter(|info| !info.is_empty())
-                .map(|info| Box::new(Box::<str>::from(info)));
-            *open_fence = Some(OpenFence {
+            let lang = trimmed_fence_lang_range(line, b'`');
+            *open_fence = Some(Box::new(OpenFence {
                 strict: false,
                 marker: b'`',
                 len: 3,
                 indent: 0,
                 quote_depth: 0,
                 open_range: sline.start..sline.end,
-            });
-            let parsed = fence_marker_line(
-                i,
-                line_source,
-                line,
-                LineKind::CodeFence {
-                    language: lang,
-                    opening: true,
-                },
-                0,
-            );
+            }));
+            let parsed = fence_marker_line(line_source, line, lang, true, 0);
             push_line!(parsed);
             continue;
         }
@@ -4562,52 +5493,39 @@ fn parse_lines(
         // four columns is indented code, not a fence.
         if list_quote_tracker.is_in_list_or_quote() && trimmed.starts_with("~~~") {
             list_walk.note_block(line);
-            let lang = Some(trimmed.trim_start_matches('~').trim())
-                .filter(|info| !info.is_empty())
-                .map(|info| Box::new(Box::<str>::from(info)));
-            *open_fence = Some(OpenFence {
+            let lang = trimmed_fence_lang_range(line, b'~');
+            *open_fence = Some(Box::new(OpenFence {
                 strict: false,
                 marker: b'~',
                 len: 3,
                 indent: 0,
                 quote_depth: 0,
                 open_range: sline.start..sline.end,
-            });
-            let parsed = fence_marker_line(
-                i,
-                line_source,
-                line,
-                LineKind::CodeFence {
-                    language: lang,
-                    opening: true,
-                },
-                0,
-            );
+            }));
+            let parsed = fence_marker_line(line_source, line, lang, true, 0);
             push_line!(parsed);
             continue;
         }
 
         if trimmed.is_empty() {
             list_walk.note_blank();
-            push_line!(ParsedLine {
-                line_index: i as u32,
-                source: line_source,
-                content_end: line.len() as u32,
-                prefix_len: 0,
-                quote_depth: 0,
-                inner_quote_depth: 0,
-                prefix_hidden: false,
-                kind: LineKind::Empty,
-                hidden_ranges: Box::default(),
-                inline: None,
-            });
+            push_line!(ParsedLine::new(
+                line_source,
+                0,
+                0,
+                0,
+                false,
+                false,
+                LineKind::Empty,
+                line.len() as u32,
+            ));
             continue;
         }
 
         if indented_code {
             list_walk.note_block(line);
             let strip = prefix_through_column(line, 4);
-            let parsed = code_content_line(i, line_source, line, strip, 0);
+            let parsed = code_content_line(line_source, line, strip, 0);
             push_line!(parsed);
             continue;
         }
@@ -4616,18 +5534,16 @@ fn parse_lines(
         // open list item (document level rejects four spaces and a tab).
         if exact_thematic_break(line, list_walk.thematic_parent_col(line)) {
             list_walk.note_block(line);
-            push_line!(ParsedLine {
-                line_index: i as u32,
-                source: line_source,
-                content_end: line.len() as u32,
-                prefix_len: line.len() as u32,
-                quote_depth: 0,
-                inner_quote_depth: 0,
-                prefix_hidden: !line.is_empty(),
-                kind: LineKind::HorizontalRule,
-                hidden_ranges: Box::default(),
-                inline: None,
-            });
+            push_line!(ParsedLine::new(
+                line_source,
+                line.len() as u32,
+                0,
+                0,
+                !line.is_empty(),
+                false,
+                LineKind::HorizontalRule,
+                line.len() as u32,
+            ));
             continue;
         }
 
@@ -4638,37 +5554,39 @@ fn parse_lines(
                 pending_header_cells = Some(block.header_cells);
                 let byte_start = sline.start;
                 let last_line = raw_lines.get(block.last).expect("table line");
-                DetectedTable {
+                let alignments: Arc<[TableColumnAlign]> = block.alignments.into();
+                let source = byte_start..(last_line.start + last_line.text.len());
+                tables.push(TableMeta {
+                    alignments: Arc::clone(&alignments),
+                    source: LineRange::from_rel(source.clone()),
+                });
+                Box::new(DetectedTable {
                     first: i,
                     last: base + block.last,
                     delimiter: base + block.delimiter,
-                    source: byte_start..(last_line.start + last_line.text.len()),
-                    alignments: block.alignments.into(),
-                }
+                    source,
+                    alignments,
+                })
             });
         }
         if let Some(tbl) = table.as_ref().filter(|tbl| i >= tbl.first && i <= tbl.last) {
             list_walk.note_block(line);
             if i == tbl.delimiter {
                 pending_header_cells = None;
-                push_line!(ParsedLine {
-                    line_index: i as u32,
-                    source: line_source,
-                    content_end: line.len() as u32,
-                    prefix_len: line.len() as u32,
-                    quote_depth: 0,
-                    inner_quote_depth: 0,
-                    prefix_hidden: !line.is_empty(),
-                    kind: LineKind::TableDelimiter,
-                    hidden_ranges: Box::default(),
-                    inline: None,
-                });
+                push_line!(ParsedLine::new(
+                    line_source,
+                    line.len() as u32,
+                    0,
+                    0,
+                    !line.is_empty(),
+                    false,
+                    LineKind::TableDelimiter,
+                    line.len() as u32,
+                ));
                 continue;
             } else {
                 let is_header = i == tbl.first;
                 let cols = tbl.alignments.len();
-                let mut cells = Vec::new();
-                let mut raw_cells = Vec::new();
                 let cell_ranges = if is_header {
                     pending_header_cells
                         .take()
@@ -4676,149 +5594,63 @@ fn parse_lines(
                 } else {
                     table_cell_ranges(line)
                 };
-                let mut needs_inline = false;
-                if defer_inline.is_some() {
-                    for raw in cell_ranges.into_iter().take(cols) {
-                        let raw_abs = (line_start + raw.start)..(line_start + raw.end);
-                        let cell_slice = &line[raw.clone()];
-                        let lead = usize::from(cell_slice.starts_with(' '));
-                        let rem = &cell_slice[lead..];
-                        let trail = usize::from(rem.ends_with(' '));
-                        let c_start_rel = raw.start + lead;
-                        let c_end_rel = raw.end - trail;
-                        raw_cells.push(raw_abs);
-                        cells.push((line_start + c_start_rel)..(line_start + c_end_rel));
-                        if c_end_rel > c_start_rel {
-                            let inner_trimmed =
-                                line[c_start_rel..c_end_rel].trim_start_matches([' ', '\t']);
-                            if !inner_trimmed.is_empty() && !is_plain_inline(inner_trimmed) {
-                                needs_inline = true;
-                            }
+                let line_len_u32 = line.len() as u32;
+                let mut ranges = vec![LineRange::new(line_len_u32, line_len_u32); cols * 2];
+                let mut has_triggers = false;
+                for (col, raw) in cell_ranges.into_iter().take(cols).enumerate() {
+                    let cell_slice = &line[raw.clone()];
+                    let lead = usize::from(cell_slice.starts_with(' '));
+                    let rem = &cell_slice[lead..];
+                    let trail = usize::from(rem.ends_with(' '));
+                    let c_start_rel = raw.start + lead;
+                    let c_end_rel = raw.end - trail;
+                    ranges[col] = LineRange::from_rel(c_start_rel..c_end_rel);
+                    ranges[cols + col] = LineRange::from_rel(raw);
+                    if !has_triggers && c_end_rel > c_start_rel {
+                        let inner_trimmed =
+                            line[c_start_rel..c_end_rel].trim_start_matches([' ', '\t']);
+                        if !inner_trimmed.is_empty() && !is_plain_inline(inner_trimmed) {
+                            has_triggers = true;
                         }
                     }
-                    while cells.len() < cols {
-                        cells.push(line_end..line_end);
-                        raw_cells.push(line_end..line_end);
-                    }
-                    if needs_inline {
-                        if let Some(pending) = defer_inline.as_deref_mut() {
-                            pending.push(PendingInline {
-                                line_idx: i,
-                                extra_hidden: None,
-                                allow_hard_break: false,
-                            });
-                        }
-                    }
-                    push_line!(ParsedLine {
-                        line_index: i as u32,
-                        source: line_source,
-                        content_end: line.len() as u32,
-                        prefix_len: 0,
-                        quote_depth: 0,
-                        inner_quote_depth: 0,
-                        prefix_hidden: false,
-                        kind: LineKind::TableRow {
-                            is_header,
-                            body: Box::new(TableRowBody {
-                                cells,
-                                raw_cells,
-                                alignments: Arc::clone(&tbl.alignments),
-                                table_source: tbl.source.clone(),
-                            }),
-                        },
-                        hidden_ranges: Box::default(),
-                        inline: None,
-                    });
-                } else {
-                    scratch.clear_table();
-                    for raw in cell_ranges.into_iter().take(cols) {
-                        let raw_abs = (line_start + raw.start)..(line_start + raw.end);
-                        let cell_slice = &line[raw.clone()];
-                        let lead = usize::from(cell_slice.starts_with(' '));
-                        let rem = &cell_slice[lead..];
-                        let trail = usize::from(rem.ends_with(' '));
-                        let c_start_rel = raw.start + lead;
-                        let c_end_rel = raw.end - trail;
-                        let c_start = line_start + c_start_rel;
-                        let c_end = line_start + c_end_rel;
-                        raw_cells.push(raw_abs);
-                        cells.push(c_start..c_end);
-                        if c_end_rel > c_start_rel {
-                            let inner_slice = &line[c_start_rel..c_end_rel];
-                            parse_inline_syntax_cell(inner_slice, c_start_rel, ref_index, scratch);
-                            scratch.table_hidden.append(&mut scratch.raw_hidden);
-                            scratch.table_pairs.append(&mut scratch.inline_pairs);
-                            scratch.table_segments.append(&mut scratch.styled_segments);
-                            scratch
-                                .table_substitutions
-                                .append(&mut scratch.substitutions);
-                        }
-                    }
-                    while cells.len() < cols {
-                        cells.push(line_end..line_end);
-                        raw_cells.push(line_end..line_end);
-                    }
-                    merge_line_ranges_into(&mut scratch.table_hidden, &mut scratch.merged_hidden);
-                    push_line!(ParsedLine {
-                        line_index: i as u32,
-                        source: line_source,
-                        content_end: line.len() as u32,
-                        prefix_len: 0,
-                        quote_depth: 0,
-                        inner_quote_depth: 0,
-                        prefix_hidden: false,
-                        kind: LineKind::TableRow {
-                            is_header,
-                            body: Box::new(TableRowBody {
-                                cells,
-                                raw_cells,
-                                alignments: Arc::clone(&tbl.alignments),
-                                table_source: tbl.source.clone(),
-                            }),
-                        },
-                        hidden_ranges: scratch.merged_hidden.as_slice().into(),
-                        inline: LineInline::boxed_slices(
-                            &scratch.table_pairs,
-                            &mut scratch.table_segments,
-                            None,
-                            &mut scratch.table_substitutions,
-                        ),
-                    });
                 }
+                let table_index = (tables.len() - 1) as u32;
+                let row_index = table_rows.len() as u32;
+                table_rows.push(TableRowData {
+                    table_index,
+                    ranges: ranges.into_boxed_slice(),
+                });
+                push_line!(ParsedLine::new(
+                    line_source,
+                    0,
+                    0,
+                    0,
+                    false,
+                    has_triggers,
+                    LineKind::TableRow {
+                        is_header,
+                        row_index,
+                    },
+                    line_len_u32,
+                ));
                 continue;
             }
         }
 
         if let Some((level, content)) = atx_display_content_range(line) {
             list_walk.note_block(line);
-            if let Some(pending) = defer_inline.as_deref_mut() {
-                let inner_trimmed =
-                    line[content.start..content.end].trim_start_matches([' ', '\t']);
-                if !inner_trimmed.is_empty() && !is_plain_inline(inner_trimmed) {
-                    let extra_hidden = (content.end < line.len())
-                        .then(|| LineRange::from_rel(content.end..line.len()));
-                    pending.push(PendingInline {
-                        line_idx: i,
-                        extra_hidden,
-                        allow_hard_break: false,
-                    });
-                    push_line!(ParsedLine {
-                        line_index: i as u32,
-                        source: line_source,
-                        content_end: content.end as u32,
-                        prefix_len: content.start as u32,
-                        quote_depth: 0,
-                        inner_quote_depth: 0,
-                        prefix_hidden: false,
-                        kind: LineKind::Heading { level },
-                        hidden_ranges: Box::default(),
-                        inline: None,
-                    });
-                    continue;
-                }
-            }
-            let parsed = atx_line(i, line_source, line, level, content, ref_index, scratch);
-            push_line!(parsed);
+            let inner_trimmed = line[content.start..content.end].trim_start_matches([' ', '\t']);
+            let has_triggers = !inner_trimmed.is_empty() && !is_plain_inline(inner_trimmed);
+            push_line!(ParsedLine::new(
+                line_source,
+                content.start as u32,
+                0,
+                0,
+                content.start > 0,
+                has_triggers,
+                LineKind::Heading { level },
+                content.end as u32,
+            ));
             continue;
         }
 
@@ -4828,7 +5660,6 @@ fn parse_lines(
         let mut quote_depth = 0u8;
         let mut inner_quote_depth = 0u8;
         let mut content_end = line.len();
-        let mut extra_hidden: Option<std::ops::Range<usize>> = None;
 
         if let Some(item) = list_walk.take_list(line) {
             *quote_list_walk = None;
@@ -4860,72 +5691,67 @@ fn parse_lines(
         {
             list_walk.note_block(line);
             quote_depth = depth;
-            if quote_list_walk.as_ref().is_some_and(|(d, _)| *d != depth) {
+            if quote_list_walk.as_deref().is_some_and(|(d, _)| *d != depth) {
                 *quote_list_walk = None;
             }
             let inner = &line[q_len..];
-            if let Some((marker, len, indent, language)) = strict_fence_open(inner) {
+            if let Some((marker, len, indent, inner_lang)) = strict_fence_open(inner) {
                 *quote_list_walk = None;
-                *open_fence = Some(OpenFence {
+                *open_fence = Some(Box::new(OpenFence {
                     strict: true,
                     marker,
                     len,
                     indent,
                     quote_depth: depth,
                     open_range: sline.start..sline.end,
-                });
-                let parsed = fence_marker_line(
-                    i,
-                    line_source,
-                    line,
-                    LineKind::CodeFence {
-                        language: language.map(|s| Box::new(s.into_boxed_str())),
-                        opening: true,
-                    },
-                    depth,
-                );
+                }));
+                let lang = if inner_lang.end > inner_lang.start {
+                    LineRange::new(
+                        inner_lang.start + q_len as u32,
+                        inner_lang.end + q_len as u32,
+                    )
+                } else {
+                    LineRange::new(0, 0)
+                };
+                let parsed = fence_marker_line(line_source, line, lang, true, depth);
                 push_line!(parsed);
                 continue;
             } else if let Some((level, content)) = atx_display_content_range(inner) {
-                if let Some((_, qlw)) = quote_list_walk.as_mut() {
+                if let Some((_, qlw)) = quote_list_walk.as_deref_mut() {
                     qlw.note_block(inner);
                 }
                 kind = LineKind::Heading { level };
                 prefix_len = q_len + content.start;
                 content_end = q_len + content.end;
-                if content_end < line.len() {
-                    extra_hidden = Some(content_end..line.len());
-                }
             } else if exact_thematic_break(
                 inner,
                 quote_list_walk
-                    .as_ref()
+                    .as_deref()
                     .map_or(0, |(_, qlw)| qlw.thematic_parent_col(inner)),
             ) {
-                if let Some((_, qlw)) = quote_list_walk.as_mut() {
+                if let Some((_, qlw)) = quote_list_walk.as_deref_mut() {
                     qlw.note_block(inner);
                 }
-                push_line!(ParsedLine {
-                    line_index: i as u32,
-                    source: line_source,
-                    content_end: line.len() as u32,
-                    prefix_len: line.len() as u32,
+                push_line!(ParsedLine::new(
+                    line_source,
+                    line.len() as u32,
                     quote_depth,
                     inner_quote_depth,
-                    prefix_hidden: !line.is_empty(),
-                    kind: LineKind::HorizontalRule,
-                    hidden_ranges: Box::default(),
-                    inline: None,
-                });
+                    !line.is_empty(),
+                    false,
+                    LineKind::HorizontalRule,
+                    line.len() as u32,
+                ));
                 continue;
             } else if inner.trim().is_empty() {
-                if let Some((_, qlw)) = quote_list_walk.as_mut() {
+                if let Some((_, qlw)) = quote_list_walk.as_deref_mut() {
                     qlw.note_blank();
                 }
                 kind = LineKind::Blockquote;
                 prefix_len = q_len;
             } else {
-                let (_, qlw) = quote_list_walk.get_or_insert_with(|| (depth, ListWalk::default()));
+                let (_, qlw) = &mut **quote_list_walk
+                    .get_or_insert_with(|| Box::new((depth, ListWalk::default())));
                 if let Some(item) = qlw.take_list(inner) {
                     let checkbox_offset = item
                         .task
@@ -4948,91 +5774,27 @@ fn parse_lines(
                 }
             }
         } else {
-            let _ = after_indent;
-            let _ = indent_bytes;
             list_walk.note_paragraph();
         }
 
-        let allow_hard_break = matches!(
-            kind,
-            LineKind::Paragraph | LineKind::Blockquote | LineKind::ListItem { .. }
-        ) && raw_lines.get(local + 1).is_some_and(|next| {
-            if quote_depth > 0 {
-                strip_blockquote_markers(next.text, 3)
-                    .map(|(_, q)| !next.text[q..].trim().is_empty())
-                    .unwrap_or(false)
-            } else {
-                !next.text.trim().is_empty()
-            }
-        });
         let body = &line[prefix_len..content_end];
-        if let Some(pending) = defer_inline.as_deref_mut() {
-            let body_trimmed = body.trim_start_matches([' ', '\t']);
-            if !body_trimmed.is_empty() && !is_plain_inline(body_trimmed) {
-                pending.push(PendingInline {
-                    line_idx: i,
-                    extra_hidden: extra_hidden.map(LineRange::from_rel),
-                    allow_hard_break,
-                });
-                push_line!(ParsedLine {
-                    line_index: i as u32,
-                    source: line_source,
-                    content_end: content_end as u32,
-                    prefix_len: prefix_len as u32,
-                    quote_depth,
-                    inner_quote_depth,
-                    prefix_hidden: false,
-                    kind,
-                    hidden_ranges: Box::default(),
-                    inline: None,
-                });
-                continue;
+        let has_triggers = match kind {
+            LineKind::Heading { .. } => {
+                let body_trimmed = body.trim_start_matches([' ', '\t']);
+                !body_trimmed.is_empty() && !is_plain_inline(body_trimmed)
             }
-        }
-        parse_inline_syntax_line(body, prefix_len, allow_hard_break, ref_index, scratch);
-
-        if allow_hard_break
-            && scratch
-                .raw_hidden
-                .iter()
-                .any(|r| r.start + 1 == line.len() && r.end == line.len())
-        {
-            content_end = line.len() - 1;
-        }
-        if prefix_len > 0 {
-            scratch.raw_hidden.push(0..prefix_len);
-        }
-        if let Some(trail) = extra_hidden {
-            scratch.raw_hidden.push(trail);
-        }
-        merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-
-        let display_text_owned = build_display(
-            line,
-            prefix_len,
-            &scratch.merged_hidden,
-            &scratch.substitutions,
-        );
-        let (prefix_hidden, hidden_ranges) =
-            pack_hidden_ranges(prefix_len as u32, &scratch.merged_hidden);
-
-        push_line!(ParsedLine {
-            line_index: i as u32,
-            source: line_source,
-            content_end: content_end as u32,
-            prefix_len: prefix_len as u32,
+            _ => !body.is_empty() && has_inline_or_multiline_triggers(body),
+        };
+        push_line!(ParsedLine::new(
+            line_source,
+            prefix_len as u32,
             quote_depth,
             inner_quote_depth,
-            prefix_hidden,
+            prefix_len > 0,
+            has_triggers,
             kind,
-            hidden_ranges,
-            inline: LineInline::boxed_slices(
-                &scratch.inline_pairs,
-                &mut scratch.styled_segments,
-                display_text_owned,
-                &mut scratch.substitutions,
-            ),
-        });
+            content_end as u32,
+        ));
     }
     None
 }
@@ -5049,31 +5811,34 @@ mod parallel_and_layout_tests {
 
     #[test]
     fn parsed_line_size_stays_compact() {
-        assert_eq!(std::mem::size_of::<ParsedLine>(), 72);
+        assert_eq!(std::mem::size_of::<ParsedLine>(), 24);
+        assert_eq!(std::mem::size_of::<ParseState>(), 48);
     }
 
     #[test]
-    fn parallel_parse_matches_sequential_parse() {
-        let mut doc = String::new();
-        for i in 0..220 {
-            doc.push_str(&format!("# Heading **{i}** ###\r\n"));
-            doc.push_str(&format!(
-                "Paragraph with **bold**, *italic*, `code`, ~~strike~~, <u>under</u>, [link](https://example.com/{i}), and ![img](a.png) \\\n"
-            ));
-            doc.push_str("Continuation line\n\n");
-            doc.push_str(&format!("- [x] Task *item* {i}\n1. Ordered **two**\n"));
-            doc.push_str("> > Nested **quote** line\n> > # Quoted Heading\n\n");
-            doc.push_str("| H1 | H2 |\n| --- | :---: |\n| **a** | `b\\|c` |\n\n");
-            doc.push_str("```rust\nlet x = **not_bold**;\n```\n\n");
+    fn lazy_inline_cache_handles_multiline_plain_middle_line_and_eviction() {
+        let mut doc_text = String::from("**bold start\nplain middle line\nbold end**\n\n");
+        for i in 0..700 {
+            doc_text.push_str(&format!("Line {i} with **bold** and *italic*\n"));
         }
-        assert!(doc.lines().count() >= 1200);
-        let par = parse_document_with_parallel(&doc, true);
-        let seq = parse_document_with_parallel(&doc, false);
-        assert_eq!(par.lines, seq.lines);
-        assert_eq!(par.code_blocks, seq.code_blocks);
-        assert_eq!(par.meta.checkpoints, seq.meta.checkpoints);
-        assert_eq!(par.meta.table_line_count, seq.meta.table_line_count);
-        assert_eq!(par.meta.table_ranges, seq.meta.table_ranges);
-        assert_eq!(par.meta.image_lines, seq.meta.image_lines);
+        let doc = parse_document(&doc_text);
+        // Middle line has no trigger bytes of its own, yet receives bold style
+        // from the enclosing 3-line soft-break span.
+        assert!(!doc.lines[1].has_inline_triggers());
+        let middle = doc.resolve_line(1, &doc_text);
+        assert_eq!(middle.display_text(&doc_text), "plain middle line");
+        assert!(middle.styled_segments().iter().any(|s| s.bold()));
+
+        // Resolving > INLINE_CACHE_MAX lines keeps the cache strictly bounded.
+        for i in 0..doc.lines.len() {
+            let _ = doc.resolve_line(i, &doc_text);
+        }
+        let cached = doc.meta.inline_cache.lock().unwrap().entries.len();
+        assert!(
+            cached <= INLINE_CACHE_MAX,
+            "inline cache exceeded cap: {cached} > {INLINE_CACHE_MAX}"
+        );
+        // Re-resolving line 1 after eviction yields identical results.
+        assert_eq!(doc.resolve_line(1, &doc_text), middle);
     }
 }

@@ -104,26 +104,27 @@ fn line_at_offset_matches_linear_scan() {
     let md = "aa\n\nbb **c**\n# h\n";
     let parsed = parse_document(md);
     for off in 0..=md.len() {
-        let binary = parsed.line_at_offset(off).map(|l| l.line_index);
+        let binary = parsed.line_at_offset(off).map(|l| l.source());
         let linear = parsed
             .lines
             .iter()
-            .find(|l| off >= l.source.start && off <= l.source.end)
-            .map(|l| l.line_index);
+            .find(|l| off >= l.source_start() && off <= l.source_end())
+            .map(|l| l.source());
         assert_eq!(binary, linear, "offset {off}");
     }
-    for pair in parsed.all_inline_pairs() {
+    let pairs = parsed.all_inline_pairs(md);
+    for pair in &pairs {
         if pair.kind == InlineTagKind::Link {
             continue;
         }
-        let naive_close = parsed
-            .all_inline_pairs()
+        let naive_close = pairs
+            .iter()
             .filter(|p| p.kind != InlineTagKind::Link && p.inner == pair.inner)
             .map(|p| p.close_delim.end)
             .max()
             .unwrap_or(pair.close_delim.end);
-        let naive_open = parsed
-            .all_inline_pairs()
+        let naive_open = pairs
+            .iter()
             .filter(|p| p.kind != InlineTagKind::Link && p.inner == pair.inner)
             .map(|p| p.open_delim.start)
             .min()
@@ -148,7 +149,7 @@ fn test_in_list_or_quote_tracker_exhaustive() {
         LineKind::Blockquote,
         LineKind::TableRow {
             is_header: false,
-            body: Box::default(),
+            row_index: 0,
         },
     ];
 
@@ -163,7 +164,7 @@ fn test_in_list_or_quote_tracker_exhaustive() {
             in_list_or_quote(seq),
             "Mismatch for sequence: {:?}",
             seq.iter()
-                .map(|l| match &l.kind {
+                .map(|l| match l.kind() {
                     LineKind::Empty => "E",
                     LineKind::ListItem { .. } => "L",
                     LineKind::Blockquote => "B",
@@ -176,19 +177,8 @@ fn test_in_list_or_quote_tracker_exhaustive() {
         }
         for kind in kinds {
             let mut next_tracker = tracker;
-            next_tracker.push(kind);
-            seq.push(ParsedLine {
-                line_index: depth as u32,
-                source: 0..0,
-                content_end: 0,
-                prefix_len: 0,
-                quote_depth: 0,
-                inner_quote_depth: 0,
-                prefix_hidden: false,
-                kind: kind.clone(),
-                hidden_ranges: Box::default(),
-                inline: None,
-            });
+            next_tracker.push(*kind);
+            seq.push(ParsedLine::new(0..0, 0, 0, 0, false, false, *kind, 0));
             check_all(kinds, seq, next_tracker, depth + 1);
             seq.pop();
         }
@@ -225,7 +215,7 @@ fn test_20000_row_table_parse_fast() {
 fn test_headings_and_hr() {
     let md = "# Title\n## Subtitle\n### Section\n---";
     let doc = parse_document(md);
-    let kinds: Vec<_> = doc.lines.iter().map(|l| l.kind.clone()).collect();
+    let kinds: Vec<_> = doc.lines.iter().map(|l| l.kind()).collect();
     assert_eq!(
         kinds,
         [
@@ -241,11 +231,11 @@ fn test_headings_and_hr() {
 fn test_spans_formatting() {
     let input = "Normal **bold** *italic* <u>underlined</u> ~~strike~~ `code`";
     let doc = parse_document(input);
-    let line = &doc.lines[0];
+    let line = doc.resolve_line(0, input);
     let segs = line.styled_segments();
     let styled = |word: &str, pick: fn(&StyledSegment) -> bool| {
         segs.iter()
-            .any(|s| pick(s) && input[s.source(line.source.start)].contains(word))
+            .any(|s| pick(s) && input[s.source(line.source_start())].contains(word))
     };
     assert!(styled("bold", StyledSegment::bold), "Expected bold span");
     assert!(
@@ -265,10 +255,13 @@ fn test_spans_formatting() {
 
 #[test]
 fn test_link_hits_precomputed_per_line() {
-    let doc = parse_document("see [site](https://a.example) now\nplain");
-    assert_eq!(doc.lines[0].link_hits().len(), 1);
-    assert_eq!(doc.lines[0].link_hits()[0].1.as_ref(), "https://a.example");
-    assert!(doc.lines[1].link_hits().is_empty());
+    let md = "see [site](https://a.example) now\nplain";
+    let doc = parse_document(md);
+    let line0 = doc.resolve_line(0, md);
+    let line1 = doc.resolve_line(1, md);
+    assert_eq!(line0.link_hits().len(), 1);
+    assert_eq!(line0.link_hits()[0].1.as_ref(), "https://a.example");
+    assert!(line1.link_hits().is_empty());
 }
 
 #[test]
@@ -276,7 +269,7 @@ fn test_styled_segments_bold() {
     let input = "Normal **bold** text";
     let doc = parse_document(input);
     assert_eq!(doc.lines.len(), 1);
-    let line = &doc.lines[0];
+    let line = doc.resolve_line(0, input);
     println!("display: {:?}", line.display_text(input));
     println!("segments: {:?}", line.styled_segments());
     let bold_seg = line.styled_segments().iter().find(|s| s.bold());
@@ -290,9 +283,9 @@ fn test_task_list() {
     let tasks: Vec<_> = doc
         .lines
         .iter()
-        .map(|l| match l.kind {
+        .map(|l| match l.kind() {
             LineKind::ListItem { task, .. } => task,
-            ref other => panic!("Expected task item, got {other:?}"),
+            other => panic!("Expected task item, got {other:?}"),
         })
         .collect();
     assert_eq!(tasks, [Some(false), Some(true)]);
@@ -311,38 +304,29 @@ fn escaped_pipe_is_not_a_column_break() {
 
     let md = "| a \\| b | c |\n| --- | --- |\n| d | e |";
     let doc = parse_document(md);
-    match &doc.lines[0].kind {
-        LineKind::TableRow { ref body, .. } => {
-            let TableRowBody {
-                cells, alignments, ..
-            } = &**body;
-            assert_eq!(cells.len(), 2);
-            assert_eq!(&md[cells[0].clone()], "a \\| b");
-            assert_eq!(&md[cells[1].clone()], "c");
-            assert_eq!(
-                &alignments[..],
-                &[TableColumnAlign::None, TableColumnAlign::None]
-            );
-        }
-        other => panic!("expected a table row, got {other:?}"),
-    }
+    let row = doc
+        .table_row_ref(&doc.lines[0])
+        .expect("expected a table row");
+    assert_eq!(row.col_count(), 2);
+    assert_eq!(&md[row.cell(0)], "a \\| b");
+    assert_eq!(&md[row.cell(1)], "c");
+    assert_eq!(
+        &row.alignments[..],
+        &[TableColumnAlign::None, TableColumnAlign::None]
+    );
 }
 
 #[test]
 fn test_table_parsing() {
     let md = "| Col 1 | Col 2 |\n| :--- | :--- |\n| Val A | Val B |";
     let doc = parse_document(md);
-    let cell_texts = |line: &ParsedLine| match &line.kind {
-        LineKind::TableRow { body, .. } => body
-            .cells
-            .iter()
-            .map(|c| md[c.clone()].to_string())
-            .collect::<Vec<_>>(),
-        other => panic!("Expected table row, got {other:?}"),
+    let cell_texts = |line: &ParsedLine| {
+        let row = doc.table_row_ref(line).expect("Expected table row");
+        row.cells().map(|c| md[c].to_string()).collect::<Vec<_>>()
     };
     assert_eq!(doc.lines.len(), 3);
     assert_eq!(cell_texts(&doc.lines[0]), ["Col 1", "Col 2"]);
-    assert!(matches!(doc.lines[1].kind, LineKind::TableDelimiter));
+    assert!(matches!(doc.lines[1].kind(), LineKind::TableDelimiter));
     assert_eq!(cell_texts(&doc.lines[2]), ["Val A", "Val B"]);
 }
 
@@ -352,31 +336,32 @@ fn test_parse_document_table() {
     let doc = parse_document(md);
     assert_eq!(doc.lines.len(), 3);
     assert!(matches!(
-        doc.lines[0].kind,
+        doc.lines[0].kind(),
         LineKind::TableRow {
             is_header: true,
             ..
         }
     ));
-    assert!(matches!(doc.lines[1].kind, LineKind::TableDelimiter));
+    assert!(matches!(doc.lines[1].kind(), LineKind::TableDelimiter));
     assert!(matches!(
-        doc.lines[2].kind,
+        doc.lines[2].kind(),
         LineKind::TableRow {
             is_header: false,
             ..
         }
     ));
-    assert_eq!(doc.lines[0].display_text(md), "| **Col 1** | Col 2 |");
+    let line0 = doc.resolve_line(0, md);
+    assert_eq!(line0.display_text(md), "| **Col 1** | Col 2 |");
     // Verify Col 1 is bold (via **), and Col 2 is not forced bold
-    let bold_segs: Vec<_> = doc.lines[0]
+    let bold_segs: Vec<_> = line0
         .styled_segments()
         .iter()
         .filter(|s| s.bold())
         .collect();
     assert!(!bold_segs.is_empty());
     let col2_start = md.find("Col 2").unwrap();
-    let base0 = doc.lines[0].source.start;
-    let col2_bold = doc.lines[0].styled_segments().iter().any(|s| {
+    let base0 = line0.source_start();
+    let col2_bold = line0.styled_segments().iter().any(|s| {
         let src = s.source(base0);
         s.bold() && src.start < col2_start + 5 && src.end > col2_start
     });
@@ -388,18 +373,21 @@ fn rendered_click_maps_to_source_and_strike_is_marked() {
     let md = "# Hi\n\n~~gone~~";
     let doc = parse_document(md);
     // Display column 1 of the heading ("Hi" without "# ") is the "i".
-    let offset = doc.lines[0].display_to_source(1);
+    let line0 = doc.resolve_line(0, md);
+    let offset = line0.display_to_source(1);
     assert_eq!(&md[offset..offset + 1], "i");
-    let base2 = doc.lines[2].source.start;
-    let strike = doc.lines[2]
+    let line2 = doc.resolve_line(2, md);
+    let base2 = line2.source_start();
+    let strike = line2
         .styled_segments()
         .iter()
         .find(|s| md[s.source(base2)].contains("gone"));
     assert!(strike.unwrap().strike());
 
-    let bullet_doc = parse_document("- alpha");
-    let bullet = bullet_doc.lines[0].display_to_source(0);
-    assert_eq!(&"- alpha"[bullet..bullet + 1], "a");
+    let bullet_md = "- alpha";
+    let bullet_doc = parse_document(bullet_md);
+    let bullet = bullet_doc.resolve_line(0, bullet_md).display_to_source(0);
+    assert_eq!(&bullet_md[bullet..bullet + 1], "a");
 }
 
 #[test]
@@ -407,7 +395,7 @@ fn test_row_offset_map_roundtrip_and_multibyte() {
     let md = "# Hello **world** and [LiteMark](https://example.com) 😀កខ";
     let parsed = parse_document(md);
     assert_eq!(parsed.lines.len(), 1);
-    let line = &parsed.lines[0];
+    let line = parsed.resolve_line(0, md);
     assert_eq!(line.display_text(md), "Hello world and LiteMark 😀កខ");
 
     // Display offset 0 -> 'H' at source byte 2 (after "# ")
@@ -479,8 +467,8 @@ fn leaf_link(
     }
 }
 
-fn leaf_kind_token(kind: &LineKind) -> String {
-    match kind {
+fn leaf_kind_token(line: &ParsedLine, md: &str) -> String {
+    match line.kind() {
         LineKind::Empty => "empty".to_string(),
         LineKind::Paragraph => "p".to_string(),
         LineKind::Heading { level } => format!("h{level}"),
@@ -498,14 +486,10 @@ fn leaf_kind_token(kind: &LineKind) -> String {
             (false, Some(true)) => format!("task-x:{indent_cols}"),
             (true, Some(_)) => format!("ol-task:{number}:{indent_cols}"),
         },
-        LineKind::CodeFence {
-            language: Some(language),
-            opening: true,
-        } => format!("fence-open:{language}"),
-        LineKind::CodeFence {
-            language: None,
-            opening: true,
-        } => "fence-open".to_string(),
+        LineKind::CodeFence { opening: true, .. } => match line.fence_language(md) {
+            Some(language) => format!("fence-open:{language}"),
+            None => "fence-open".to_string(),
+        },
         LineKind::CodeFence { opening: false, .. } => "fence-close".to_string(),
         LineKind::CodeLine => "code".to_string(),
         LineKind::HorizontalRule => "hr".to_string(),
@@ -519,7 +503,8 @@ fn leaf_kind_token(kind: &LineKind) -> String {
 fn leaf_dump(md: &str) -> Result<String, String> {
     let doc = parse_document(md);
     let mut out = String::new();
-    for line in &doc.lines {
+    for i in 0..doc.lines.len() {
+        let line = doc.resolve_line(i, md);
         for (idx, ch) in line.display_text(md).char_indices() {
             let src = line.display_to_source(idx);
             if !md.is_char_boundary(src) || !md[src..].starts_with(ch) {
@@ -532,7 +517,7 @@ fn leaf_dump(md: &str) -> Result<String, String> {
         let mut marks = Vec::new();
         let mut links = Vec::new();
         let disp = line.display_text(md);
-        if matches!(line.kind, LineKind::CodeLine) && !disp.is_empty() {
+        if matches!(line.kind(), LineKind::CodeLine) && !disp.is_empty() {
             marks.push(format!("C:{disp}"));
         }
         for segment in line.styled_segments() {
@@ -549,7 +534,7 @@ fn leaf_dump(md: &str) -> Result<String, String> {
             if segment.strike() {
                 flags.push('S');
             }
-            let text = md.get(segment.source(line.source.start)).unwrap_or("");
+            let text = md.get(segment.source(line.source_start())).unwrap_or("");
             if !flags.is_empty() && !text.is_empty() {
                 marks.push(format!("{flags}:{text}"));
             }
@@ -567,10 +552,10 @@ fn leaf_dump(md: &str) -> Result<String, String> {
         } else {
             links.join(",")
         };
-        let source = &md[line.source.clone()];
+        let source = &md[line.source()];
         out.push_str(&format!(
             "{}\tdisplay={:?}\tsource={:?}\tmarks={marks}\tlinks={links}\n",
-            leaf_kind_token(&line.kind),
+            leaf_kind_token(&line, md),
             line.display_text(md),
             source,
         ));
@@ -597,8 +582,8 @@ fn unclosed_fence_spans_to_eof() {
     let (open, close) = &doc.code_blocks[0];
     assert_eq!(open.start, 0);
     assert!(open.end > open.start);
-    assert_eq!(close.start, md.len());
-    assert_eq!(close.end, md.len());
+    assert_eq!(close.start as usize, md.len());
+    assert_eq!(close.end as usize, md.len());
 }
 
 /// CommonMark 0.31.2 leaf blocks this parser keeps: ATX headings, thematic
@@ -1329,8 +1314,8 @@ fn leaf_block_cases() -> Vec<(&'static str, &'static str, Vec<LeafExpect>)> {
     ]
 }
 
-fn kind_report(md: &str, line: &ParsedLine) -> String {
-    match &line.kind {
+fn kind_report(md: &str, doc: &ParsedDocument, line: &ParsedLine) -> String {
+    match line.kind() {
         LineKind::Empty => "Empty".to_string(),
         LineKind::Paragraph => "Paragraph".to_string(),
         LineKind::Heading { level } => format!("Heading level={level}"),
@@ -1347,8 +1332,8 @@ fn kind_report(md: &str, line: &ParsedLine) -> String {
                 Some(false) => "unchecked",
                 Some(true) => "checked",
             };
-            let checkbox = if *checkbox_offset != u16::MAX {
-                let start = line.source.start + *checkbox_offset as usize;
+            let checkbox = if checkbox_offset != u16::MAX {
+                let start = line.source_start() + checkbox_offset as usize;
                 format!("{:?}", &md[start..start + 3])
             } else {
                 "-".to_string()
@@ -1357,26 +1342,26 @@ fn kind_report(md: &str, line: &ParsedLine) -> String {
                 "ListItem ordered={ordered} number={number} task={task} indent={indent_cols} checkbox={checkbox}"
             )
         }
-        LineKind::CodeFence { language, opening } => {
+        LineKind::CodeFence { opening, .. } => {
+            let language = line.fence_language(md);
             format!("CodeFence opening={opening} language={language:?}")
         }
         LineKind::CodeLine => "CodeLine".to_string(),
         LineKind::HorizontalRule => "HorizontalRule".to_string(),
         LineKind::Frontmatter { delimiter } => format!("Frontmatter delimiter={delimiter}"),
         LineKind::TableDelimiter => "TableDelimiter".to_string(),
-        LineKind::TableRow {
-            is_header,
-            ref body,
-            ..
-        } => format!("TableRow header={is_header} cells={}", body.cells.len()),
+        LineKind::TableRow { is_header, .. } => {
+            let col_count = doc.table_row_ref(line).map_or(0, |r| r.col_count());
+            format!("TableRow header={is_header} cells={col_count}")
+        }
     }
 }
 
-fn strike_report(md: &str, line: &ParsedLine) -> String {
+fn strike_report(md: &str, line: &ResolvedLine) -> String {
     let mut parts = Vec::new();
     for segment in line.styled_segments() {
         if segment.strike() {
-            parts.push(format!("{:?}", &md[segment.source(line.source.start)]));
+            parts.push(format!("{:?}", &md[segment.source(line.source_start())]));
         }
     }
     if parts.is_empty() {
@@ -1386,7 +1371,7 @@ fn strike_report(md: &str, line: &ParsedLine) -> String {
     }
 }
 
-fn link_report(line: &ParsedLine) -> String {
+fn link_report(line: &ResolvedLine) -> String {
     let mut urls = Vec::new();
     for segment in line.styled_segments() {
         if let Some(url) = line.segment_link_url(segment) {
@@ -1400,7 +1385,7 @@ fn link_report(line: &ParsedLine) -> String {
     }
 }
 
-fn map_status(md: &str, line: &ParsedLine) -> String {
+fn map_status(md: &str, line: &ResolvedLine) -> String {
     for (idx, ch) in line.display_text(md).char_indices() {
         let src = line.display_to_source(idx);
         if !md.is_char_boundary(src) {
@@ -1418,14 +1403,14 @@ fn map_status(md: &str, line: &ParsedLine) -> String {
 
 fn observe_line(md: &str, index: usize) -> String {
     let doc = parse_document(md);
-    let line = &doc.lines[index];
+    let line = doc.resolve_line(index, md);
     format!(
         "{} display={:?} strike={} link={} map={}",
-        kind_report(md, line),
+        kind_report(md, &doc, &line),
         line.display_text(md),
-        strike_report(md, line),
-        link_report(line),
-        map_status(md, line),
+        strike_report(md, &line),
+        link_report(&line),
+        map_status(md, &line),
     )
 }
 
@@ -1886,32 +1871,53 @@ bare[1] Paragraph display=\"foo\" strike=- link=- map=ok"
 fn extended_rules_inside_html_stay_visible_text() {
     let outside_src = "Foo\n****\n";
     let outside = parse_document(outside_src);
-    assert!(matches!(outside.lines[1].kind, LineKind::HorizontalRule));
-    assert_eq!(outside.lines[1].display_text(outside_src), "");
-    assert_eq!(&outside_src[outside.lines[1].source.clone()], "****");
+    assert!(matches!(outside.lines[1].kind(), LineKind::HorizontalRule));
+    assert_eq!(
+        outside
+            .resolve_line(1, outside_src)
+            .display_text(outside_src),
+        ""
+    );
+    assert_eq!(&outside_src[outside.lines[1].source()], "****");
     let kept = "- item\n<br>\n---\n";
     let list_rule = parse_document(kept);
-    assert!(matches!(list_rule.lines[2].kind, LineKind::HorizontalRule));
-    assert_eq!(list_rule.lines[2].display_text(kept), "");
-    assert_eq!(&kept[list_rule.lines[2].source.clone()], "---");
+    assert!(matches!(
+        list_rule.lines[2].kind(),
+        LineKind::HorizontalRule
+    ));
+    assert_eq!(list_rule.resolve_line(2, kept).display_text(kept), "");
+    assert_eq!(&kept[list_rule.lines[2].source()], "---");
     let indented = "- item\n  <div>\n---\n";
     let indented_rule = parse_document(indented);
     assert!(matches!(
-        indented_rule.lines[2].kind,
+        indented_rule.lines[2].kind(),
         LineKind::HorizontalRule
     ));
-    assert_eq!(indented_rule.lines[2].display_text(indented), "");
-    assert_eq!(&indented[indented_rule.lines[2].source.clone()], "---");
+    assert_eq!(
+        indented_rule
+            .resolve_line(2, indented)
+            .display_text(indented),
+        ""
+    );
+    assert_eq!(&indented[indented_rule.lines[2].source()], "---");
     let indented_blank = "- item\n\n  <div>\n---\n";
     let blank_rule = parse_document(indented_blank);
-    assert!(matches!(blank_rule.lines[3].kind, LineKind::HorizontalRule));
-    assert_eq!(blank_rule.lines[3].display_text(indented_blank), "");
-    assert_eq!(&indented_blank[blank_rule.lines[3].source.clone()], "---");
+    assert!(matches!(
+        blank_rule.lines[3].kind(),
+        LineKind::HorizontalRule
+    ));
+    assert_eq!(
+        blank_rule
+            .resolve_line(3, indented_blank)
+            .display_text(indented_blank),
+        ""
+    );
+    assert_eq!(&indented_blank[blank_rule.lines[3].source()], "---");
     let div_rule = "<div>\n---\n";
     let div_doc = parse_document(div_rule);
-    assert_eq!(&div_rule[div_doc.lines[1].source.clone()], "---");
-    assert_eq!(div_doc.lines[1].display_text(div_rule), "");
-    assert!(matches!(div_doc.lines[1].kind, LineKind::HorizontalRule));
+    assert_eq!(&div_rule[div_doc.lines[1].source()], "---");
+    assert_eq!(div_doc.resolve_line(1, div_rule).display_text(div_rule), "");
+    assert!(matches!(div_doc.lines[1].kind(), LineKind::HorizontalRule));
 
     let cases = [
         ("<pre>\n****\n", 1, "****"),
@@ -1930,13 +1936,13 @@ fn extended_rules_inside_html_stay_visible_text() {
     ];
     for (src, index, raw) in cases {
         let doc = parse_document(src);
-        let line = &doc.lines[index];
-        assert_eq!(&src[line.source.clone()], raw, "{src:?}");
+        let line = doc.resolve_line(index, src);
+        assert_eq!(&src[line.source()], raw, "{src:?}");
         assert_eq!(line.display_text(src), "", "{src:?}");
         assert!(
-            matches!(line.kind, LineKind::HorizontalRule),
+            matches!(line.kind(), LineKind::HorizontalRule),
             "{src:?} kind {:?}",
-            line.kind
+            line.kind()
         );
     }
 }
@@ -1950,16 +1956,16 @@ fn four_space_dash_rule_after_bare_cr_is_code() {
     let src = "    ---\rnext\r";
     let doc = parse_document(src);
     assert!(
-        !matches!(doc.lines[0].kind, LineKind::HorizontalRule),
+        !matches!(doc.lines[0].kind(), LineKind::HorizontalRule),
         "kind {:?}",
-        doc.lines[0].kind
+        doc.lines[0].kind()
     );
-    assert!(matches!(doc.lines[0].kind, LineKind::CodeLine));
-    assert_eq!(doc.lines[0].display_text(src), "---");
-    assert_eq!(&src[doc.lines[0].source.clone()], "    ---");
-    assert!(matches!(doc.lines[1].kind, LineKind::Paragraph));
-    assert_eq!(doc.lines[1].display_text(src), "next");
-    assert_eq!(&src[doc.lines[1].source.clone()], "next");
+    assert!(matches!(doc.lines[0].kind(), LineKind::CodeLine));
+    assert_eq!(doc.resolve_line(0, src).display_text(src), "---");
+    assert_eq!(&src[doc.lines[0].source()], "    ---");
+    assert!(matches!(doc.lines[1].kind(), LineKind::Paragraph));
+    assert_eq!(doc.resolve_line(1, src).display_text(src), "next");
+    assert_eq!(&src[doc.lines[1].source()], "next");
 }
 
 /// A line that stays text despite four columns of indent (a paragraph or
@@ -1974,13 +1980,13 @@ fn four_space_text_lines_parse_every_inline_format() {
         "foo\n\t<u>x</u> `y` ~~z~~ *w*",
     ] {
         let doc = parse_document(src);
-        let line = &doc.lines[1];
+        let line = doc.resolve_line(1, src);
         assert!(
-            matches!(line.kind, LineKind::Paragraph),
+            matches!(line.kind(), LineKind::Paragraph),
             "{src:?}: {:?}",
-            line.kind
+            line.kind()
         );
-        let base = line.source.start;
+        let base = line.source_start();
         let flags = |text: &str| {
             line.styled_segments()
                 .iter()
@@ -2001,8 +2007,8 @@ fn four_space_text_lines_parse_every_inline_format() {
 fn four_space_rule_inside_an_open_list_is_a_rule() {
     let top = "    ---\nnext\n";
     let top_doc = parse_document(top);
-    assert!(matches!(top_doc.lines[0].kind, LineKind::CodeLine));
-    assert_eq!(top_doc.lines[0].display_text(top), "---");
+    assert!(matches!(top_doc.lines[0].kind(), LineKind::CodeLine));
+    assert_eq!(top_doc.resolve_line(0, top).display_text(top), "---");
 
     let cases = [
         ("- item\n\n    ---\n", 2),
@@ -2016,12 +2022,16 @@ fn four_space_rule_inside_an_open_list_is_a_rule() {
     for (src, index) in cases {
         let doc = parse_document(src);
         assert!(
-            matches!(doc.lines[index].kind, LineKind::HorizontalRule),
+            matches!(doc.lines[index].kind(), LineKind::HorizontalRule),
             "{src:?} kind {:?}",
-            doc.lines[index].kind
+            doc.lines[index].kind()
         );
-        assert_eq!(doc.lines[index].display_text(src), "", "{src:?}");
-        assert_eq!(&src[doc.lines[index].source.clone()], "    ---", "{src:?}");
+        assert_eq!(
+            doc.resolve_line(index, src).display_text(src),
+            "",
+            "{src:?}"
+        );
+        assert_eq!(&src[doc.lines[index].source()], "    ---", "{src:?}");
     }
 }
 
@@ -2032,9 +2042,9 @@ fn four_space_rule_inside_an_open_list_is_a_rule() {
 fn tab_rule_inside_an_open_list_is_a_rule() {
     let top = "\t---\n";
     let top_doc = parse_document(top);
-    assert!(matches!(top_doc.lines[0].kind, LineKind::CodeLine));
-    assert_eq!(top_doc.lines[0].display_text(top), "---");
-    assert_eq!(&top[top_doc.lines[0].source.clone()], "\t---");
+    assert!(matches!(top_doc.lines[0].kind(), LineKind::CodeLine));
+    assert_eq!(top_doc.resolve_line(0, top).display_text(top), "---");
+    assert_eq!(&top[top_doc.lines[0].source()], "\t---");
 
     let cases = [
         ("- item\n\n\t---\n", 2, "\t---"),
@@ -2044,12 +2054,16 @@ fn tab_rule_inside_an_open_list_is_a_rule() {
     for (src, index, source) in cases {
         let doc = parse_document(src);
         assert!(
-            matches!(doc.lines[index].kind, LineKind::HorizontalRule),
+            matches!(doc.lines[index].kind(), LineKind::HorizontalRule),
             "{src:?} kind {:?}",
-            doc.lines[index].kind
+            doc.lines[index].kind()
         );
-        assert_eq!(doc.lines[index].display_text(src), "", "{src:?}");
-        assert_eq!(&src[doc.lines[index].source.clone()], source, "{src:?}");
+        assert_eq!(
+            doc.resolve_line(index, src).display_text(src),
+            "",
+            "{src:?}"
+        );
+        assert_eq!(&src[doc.lines[index].source()], source, "{src:?}");
     }
 }
 
@@ -2058,48 +2072,52 @@ fn tab_rule_inside_an_open_list_is_a_rule() {
 fn tab_after_a_closing_hash_stays_in_the_heading_text() {
     let s1 = "# foo #\t";
     let doc = parse_document(s1);
-    assert!(matches!(doc.lines[0].kind, LineKind::Heading { level: 1 }));
-    assert_eq!(doc.lines[0].display_text(s1), "foo");
+    assert!(matches!(
+        doc.lines[0].kind(),
+        LineKind::Heading { level: 1 }
+    ));
+    assert_eq!(doc.resolve_line(0, s1).display_text(s1), "foo");
 
     let s2 = "# foo\t#";
     let kept = parse_document(s2);
-    assert_eq!(kept.lines[0].display_text(s2), "foo");
+    assert_eq!(kept.resolve_line(0, s2).display_text(s2), "foo");
 
     let s3 = "# foo\t";
     let trailed = parse_document(s3);
-    assert_eq!(trailed.lines[0].display_text(s3), "foo\t");
+    assert_eq!(trailed.resolve_line(0, s3).display_text(s3), "foo\t");
 
     let s4 = "# foo #   ";
     let spaces = parse_document(s4);
-    assert_eq!(spaces.lines[0].display_text(s4), "foo");
+    assert_eq!(spaces.resolve_line(0, s4).display_text(s4), "foo");
 
     let s5 = "### ###";
     let empty = parse_document(s5);
-    assert_eq!(empty.lines[0].display_text(s5), "");
+    assert_eq!(empty.resolve_line(0, s5).display_text(s5), "");
 
     let s6 = "#\t#";
     let tab_hash = parse_document(s6);
     assert!(matches!(
-        tab_hash.lines[0].kind,
+        tab_hash.lines[0].kind(),
         LineKind::Heading { level: 1 }
     ));
-    assert_eq!(tab_hash.lines[0].display_text(s6), "");
+    assert_eq!(tab_hash.resolve_line(0, s6).display_text(s6), "");
 }
 fn shape_of(markdown: &str) -> String {
     let doc = parse_document(markdown);
     let mut out = String::new();
-    for (index, line) in doc.lines.iter().enumerate() {
+    for index in 0..doc.lines.len() {
+        let line = doc.resolve_line(index, markdown);
         let mut code = line
             .styled_segments()
             .iter()
             .filter(|segment| segment.code())
-            .map(|segment| markdown[segment.source(line.source.start)].to_string())
+            .map(|segment| markdown[segment.source(line.source_start())].to_string())
             .collect::<Vec<_>>();
         let disp = line.display_text(markdown);
-        if matches!(line.kind, LineKind::CodeLine) && !disp.is_empty() {
+        if matches!(line.kind(), LineKind::CodeLine) && !disp.is_empty() {
             code.push(disp.to_string());
         }
-        let body = match &line.kind {
+        let body = match line.kind() {
             LineKind::Empty => "Empty".to_string(),
             LineKind::Paragraph => "Paragraph".to_string(),
             LineKind::Heading { level } => format!("Heading level={level}"),
@@ -2110,19 +2128,14 @@ fn shape_of(markdown: &str) -> String {
             LineKind::HorizontalRule => "HorizontalRule".to_string(),
             LineKind::Frontmatter { delimiter } => format!("Frontmatter delimiter={delimiter}"),
             LineKind::TableDelimiter => "TableDelimiter".to_string(),
-            LineKind::TableRow {
-                is_header,
-                ref body,
-                ..
-            } => {
-                let TableRowBody {
-                    cells, alignments, ..
-                } = &**body;
-                let texts = cells
-                    .iter()
-                    .map(|range| markdown[range.clone()].to_string())
+            LineKind::TableRow { is_header, .. } => {
+                let row = doc.table_row_ref(&line).expect("table row metadata");
+                let texts = row
+                    .cells()
+                    .map(|range| markdown[range].to_string())
                     .collect::<Vec<_>>();
-                let align = alignments
+                let align = row
+                    .alignments
                     .iter()
                     .map(|align| match align {
                         TableColumnAlign::None => "none",
@@ -2272,7 +2285,7 @@ fn editor_table_membership(markdown: &str) -> (String, Vec<bool>) {
     let mut in_table = false;
     for line in &doc.lines {
         let table_line = matches!(
-            line.kind,
+            line.kind(),
             LineKind::TableRow { .. } | LineKind::TableDelimiter
         );
         mask.push(table_line);
@@ -2280,11 +2293,11 @@ fn editor_table_membership(markdown: &str) -> (String, Vec<bool>) {
             in_table = true;
             rows = 0;
         }
-        if let LineKind::TableRow { ref body, .. } = &line.kind {
-            let TableRowBody { alignments, .. } = &**body;
-            cols = alignments.len();
+        if let Some(row) = doc.table_row_ref(line) {
+            cols = row.alignments.len();
             rows += 1;
-            align = alignments
+            align = row
+                .alignments
                 .iter()
                 .map(align_label)
                 .collect::<Vec<_>>()
@@ -2323,7 +2336,7 @@ fn pulldown_table_membership(markdown: &str) -> (String, Vec<bool>) {
                     .join(",");
                 current = Some((aligns.len(), align, 0));
                 for (index, line) in doc.lines.iter().enumerate() {
-                    if line.source.start < range.end && line.source.end > range.start {
+                    if line.source_start() < range.end && line.source_end() > range.start {
                         mask[index] = true;
                     }
                 }
@@ -3470,10 +3483,12 @@ fn word_style(md: &str, word: &str) -> (bool, bool, bool, bool, bool) {
         .unwrap_or_else(|| panic!("{word:?} not in {md:?}"));
     let end = start + word.len();
     let doc = parse_document(md);
-    let segs: Vec<_> = doc
-        .lines
-        .iter()
-        .flat_map(|line| line.abs_styled_segments())
+    let segs: Vec<_> = (0..doc.lines.len())
+        .flat_map(|i| {
+            doc.resolve_line(i, md)
+                .abs_styled_segments()
+                .collect::<Vec<_>>()
+        })
         .filter(|s| s.source.start < end && s.source.end > start)
         .collect();
     let Some(s) = segs.first() else {
@@ -3483,7 +3498,10 @@ fn word_style(md: &str, word: &str) -> (bool, bool, bool, bool, bool) {
 }
 
 fn display_of(md: &str, line: usize) -> String {
-    parse_document(md).lines[line].display_text(md).to_string()
+    parse_document(md)
+        .resolve_line(line, md)
+        .display_text(md)
+        .to_string()
 }
 
 /// Already-parsed pairs must not be re-synthesized when `base > 0`.
@@ -3529,11 +3547,10 @@ fn synthesize_skips_closer_preceded_by_whitespace() {
             "{label}: foo was styled in {md:?}"
         );
         let doc = parse_document(&md);
-        let line = doc
-            .lines
-            .iter()
+        let line = (0..doc.lines.len())
+            .map(|i| doc.resolve_line(i, &md))
             .find(|l| l.display_text(&md).contains("foo"))
-            .unwrap_or(&doc.lines[0]);
+            .unwrap_or_else(|| doc.resolve_line(0, &md));
         assert!(
             line.display_text(&md).contains('*'),
             "{label}: asterisks were hidden in {:?} of {md:?}",
@@ -3566,15 +3583,14 @@ fn synthesize_ors_style_onto_nested_segments() {
         );
         let doc = parse_document(&md);
         if label != "table" {
-            let line = doc
-                .lines
-                .iter()
+            let line = (0..doc.lines.len())
+                .map(|i| doc.resolve_line(i, &md))
                 .find(|l| {
                     l.styled_segments()
                         .iter()
-                        .any(|s| md.get(s.source(l.source.start)) == Some("b"))
+                        .any(|s| md.get(s.source(l.source_start())) == Some("b"))
                 })
-                .unwrap_or(&doc.lines[0]);
+                .unwrap_or_else(|| doc.resolve_line(0, &md));
             assert!(
                 !line.display_text(&md).contains('*'),
                 "{label}: raw markers in {:?} of {md:?}",
@@ -3635,18 +3651,18 @@ fn expanded_tabs_keep_multibyte_text_aligned() {
 fn tab_indented_list_items_count_tab_stop_columns() {
     let doc = parse_document("- parent\n\t- child\n\t\t- grandchild\n\u{00a0}- nbsp");
     assert!(matches!(
-        doc.lines[0].kind,
+        doc.lines[0].kind(),
         LineKind::ListItem { indent_cols: 0, .. }
     ));
     assert!(matches!(
-        doc.lines[1].kind,
+        doc.lines[1].kind(),
         LineKind::ListItem { indent_cols: 4, .. }
     ));
     assert!(matches!(
-        doc.lines[2].kind,
+        doc.lines[2].kind(),
         LineKind::ListItem { indent_cols: 8, .. }
     ));
-    assert_eq!(doc.lines[3].kind, LineKind::Paragraph);
+    assert_eq!(doc.lines[3].kind(), LineKind::Paragraph);
     assert!(scan_list_marker("\u{00a0}- nbsp").is_none());
 }
 
@@ -3654,36 +3670,36 @@ fn tab_indented_list_items_count_tab_stop_columns() {
 fn blockquotes_accept_optional_space_tab_eol_and_max_three_cols() {
     let src = ">foo\n>\tbar\n>\n   > baz\n\n    > code\npara\n\t> text";
     let doc = parse_document(src);
-    assert_eq!(doc.lines[0].kind, LineKind::Blockquote);
-    assert_eq!(doc.lines[0].display_text(src), "foo");
-    assert_eq!(doc.lines[1].kind, LineKind::Blockquote);
-    assert_eq!(doc.lines[1].display_text(src), "bar");
-    assert_eq!(doc.lines[2].kind, LineKind::Blockquote);
-    assert_eq!(doc.lines[2].display_text(src), "");
-    assert_eq!(doc.lines[3].kind, LineKind::Blockquote);
-    assert_eq!(doc.lines[3].display_text(src), "baz");
-    assert_eq!(doc.lines[5].kind, LineKind::CodeLine);
-    assert_eq!(doc.lines[7].kind, LineKind::Paragraph);
+    assert_eq!(doc.lines[0].kind(), LineKind::Blockquote);
+    assert_eq!(doc.resolve_line(0, src).display_text(src), "foo");
+    assert_eq!(doc.lines[1].kind(), LineKind::Blockquote);
+    assert_eq!(doc.resolve_line(1, src).display_text(src), "bar");
+    assert_eq!(doc.lines[2].kind(), LineKind::Blockquote);
+    assert_eq!(doc.resolve_line(2, src).display_text(src), "");
+    assert_eq!(doc.lines[3].kind(), LineKind::Blockquote);
+    assert_eq!(doc.resolve_line(3, src).display_text(src), "baz");
+    assert_eq!(doc.lines[5].kind(), LineKind::CodeLine);
+    assert_eq!(doc.lines[7].kind(), LineKind::Paragraph);
 }
 
 #[test]
 fn top_level_four_space_backticks_do_not_swallow_document() {
     let after_heading = parse_document("# Title\n    ```\nrest of note");
-    assert_eq!(after_heading.lines[1].kind, LineKind::CodeLine);
-    assert_eq!(after_heading.lines[2].kind, LineKind::Paragraph);
+    assert_eq!(after_heading.lines[1].kind(), LineKind::CodeLine);
+    assert_eq!(after_heading.lines[2].kind(), LineKind::Paragraph);
 
     let after_blank = parse_document("intro\n\n    ```\nrest of note");
-    assert_eq!(after_blank.lines[2].kind, LineKind::CodeLine);
-    assert_eq!(after_blank.lines[3].kind, LineKind::Paragraph);
+    assert_eq!(after_blank.lines[2].kind(), LineKind::CodeLine);
+    assert_eq!(after_blank.lines[3].kind(), LineKind::Paragraph);
 
     let after_para = parse_document("intro\n    ```\nrest of note");
-    assert_eq!(after_para.lines[1].kind, LineKind::Paragraph);
-    assert_eq!(after_para.lines[2].kind, LineKind::Paragraph);
+    assert_eq!(after_para.lines[1].kind(), LineKind::Paragraph);
+    assert_eq!(after_para.lines[2].kind(), LineKind::Paragraph);
 }
 
 #[test]
 fn blockquote_indent_counts_from_the_list_item_content_column() {
-    let kind_of = |src: &str, line: usize| parse_document(src).lines[line].kind.clone();
+    let kind_of = |src: &str, line: usize| parse_document(src).lines[line].kind();
     // Inside an item the indent is relative to its content column.
     assert_eq!(kind_of("- item\n\n    > quote", 2), LineKind::Blockquote);
     assert_eq!(kind_of("10. item\n    > quote", 1), LineKind::Blockquote);
@@ -3696,7 +3712,8 @@ fn blockquote_indent_counts_from_the_list_item_content_column() {
 fn link_stack_advances_across_nested_closers_and_linked_images() {
     let bold_link = "[**bold**](https://example.com)";
     let doc = parse_document(bold_link);
-    let pair = doc.lines[0]
+    let pair = doc
+        .resolve_line(0, bold_link)
         .inline_pairs()
         .find(|p| p.kind == InlineTagKind::Link)
         .expect("link pair");
@@ -3709,7 +3726,8 @@ fn link_stack_advances_across_nested_closers_and_linked_images() {
 
     let u_link = "[<u>under</u>](https://example.com)";
     let u_doc = parse_document(u_link);
-    let u_pair = u_doc.lines[0]
+    let u_pair = u_doc
+        .resolve_line(0, u_link)
         .inline_pairs()
         .find(|p| p.kind == InlineTagKind::Link)
         .expect("underline link pair");
@@ -3721,7 +3739,8 @@ fn link_stack_advances_across_nested_closers_and_linked_images() {
 
     let img_link = "[![alt](img.png)](https://example.com)";
     let img_doc = parse_document(img_link);
-    let img_pair = img_doc.lines[0]
+    let img_line = img_doc.resolve_line(0, img_link);
+    let img_pair = img_line
         .inline_pairs()
         .find(|p| p.kind == InlineTagKind::Link)
         .expect("linked image pair");
@@ -3731,17 +3750,18 @@ fn link_stack_advances_across_nested_closers_and_linked_images() {
         &img_link[img_pair.close_delim.clone()],
         "](https://example.com)"
     );
-    assert!(img_doc.lines[0]
+    assert!(img_line
         .styled_segments()
         .iter()
-        .any(|s| img_doc.lines[0].segment_link_url(s) == Some("https://example.com")));
+        .any(|s| img_line.segment_link_url(s) == Some("https://example.com")));
 }
 
 #[test]
 fn prepare_for_pulldown_preserves_link_destinations() {
     let md = "[link](https://example.com/foo_*bar) and [a*`b`](https://example.com/x_*y)";
     let doc = parse_document(md);
-    let mut urls: Vec<&str> = doc.lines[0]
+    let line0 = doc.resolve_line(0, md);
+    let mut urls: Vec<&str> = line0
         .link_hits()
         .iter()
         .map(|(_, url)| url.as_ref())
@@ -3755,26 +3775,36 @@ fn prepare_for_pulldown_preserves_link_destinations() {
 
 #[test]
 fn synthesize_flanking_pairs_respects_html_comments_images_and_existing_pairs() {
-    let comment = parse_document("<!-- *not italic* -->");
-    assert_eq!(comment.lines[0].inline_pairs().len(), 0);
-    assert!(comment.lines[0]
+    let comment_md = "<!-- *not italic* -->";
+    let comment = parse_document(comment_md);
+    let comment_line = comment.resolve_line(0, comment_md);
+    assert_eq!(comment_line.inline_pairs().len(), 0);
+    assert!(comment_line
         .styled_segments()
         .iter()
         .all(|s| !s.italic() && !s.bold()));
 
-    let tag = parse_document(r#"<span data-x="*a*">hi</span>"#);
-    assert_eq!(tag.lines[0].inline_pairs().len(), 0);
-    assert!(tag.lines[0].styled_segments().iter().all(|s| !s.italic()));
+    let tag_md = r#"<span data-x="*a*">hi</span>"#;
+    let tag = parse_document(tag_md);
+    let tag_line = tag.resolve_line(0, tag_md);
+    assert_eq!(tag_line.inline_pairs().len(), 0);
+    assert!(tag_line.styled_segments().iter().all(|s| !s.italic()));
 
-    let inline_img = parse_document("foo ![alt](https://example.com/*a*_b*c.png) bar");
-    assert_eq!(inline_img.lines[0].inline_pairs().len(), 0);
-    assert!(inline_img.lines[0]
+    let inline_img_md = "foo ![alt](https://example.com/*a*_b*c.png) bar";
+    let inline_img = parse_document(inline_img_md);
+    let inline_img_line = inline_img.resolve_line(0, inline_img_md);
+    assert_eq!(inline_img_line.inline_pairs().len(), 0);
+    assert!(inline_img_line
         .styled_segments()
         .iter()
         .all(|s| !s.italic() && !s.bold()));
 
-    let crossing = parse_document("**a *b** c*");
-    let pairs: Vec<InlinePair> = crossing.lines[0].inline_pairs().collect();
+    let crossing_md = "**a *b** c*";
+    let crossing = parse_document(crossing_md);
+    let pairs: Vec<InlinePair> = crossing
+        .resolve_line(0, crossing_md)
+        .inline_pairs()
+        .collect();
     for (i, a) in pairs.iter().enumerate() {
         for b in &pairs[i + 1..] {
             let disjoint =
@@ -3791,21 +3821,24 @@ fn synthesize_flanking_pairs_respects_html_comments_images_and_existing_pairs() 
 
 #[test]
 fn unclosed_underline_tag_does_not_underline_trailing_text() {
-    let unclosed = parse_document("hello <u>world");
-    assert!(unclosed.lines[0]
+    let unclosed_md = "hello <u>world";
+    let unclosed = parse_document(unclosed_md);
+    assert!(unclosed
+        .resolve_line(0, unclosed_md)
         .styled_segments()
         .iter()
         .all(|s| !s.underline()));
 
     let mixed_src = "<u>closed</u> and <u>unclosed";
     let mixed = parse_document(mixed_src);
-    let base = mixed.lines[0].source.start;
-    let closed_seg = mixed.lines[0]
+    let mixed_line = mixed.resolve_line(0, mixed_src);
+    let base = mixed_line.source_start();
+    let closed_seg = mixed_line
         .styled_segments()
         .iter()
         .find(|s| &mixed_src[s.source(base)] == "closed")
         .expect("closed segment");
-    let unclosed_seg = mixed.lines[0]
+    let unclosed_seg = mixed_line
         .styled_segments()
         .iter()
         .find(|s| &mixed_src[s.source(base)] == "unclosed")
@@ -3818,21 +3851,23 @@ fn unclosed_underline_tag_does_not_underline_trailing_text() {
 fn table_cells_do_not_trigger_block_constructs() {
     let md = "| ```rust | <!-- c --> | # h | - list |\n| --- | --- | --- | --- |";
     let doc = parse_document(md);
-    let LineKind::TableRow { ref body, .. } = doc.lines[0].kind else {
-        panic!("expected TableRow");
-    };
-    let texts: Vec<&str> = body.cells.iter().map(|r| &md[r.clone()]).collect();
+    let row = doc.table_row_ref(&doc.lines[0]).expect("expected TableRow");
+    let texts: Vec<&str> = row.cells().map(|r| &md[r]).collect();
     assert_eq!(texts, vec!["```rust", "<!-- c -->", "# h", "- list"]);
-    assert!(doc.lines[0].hidden_ranges.is_empty());
+    let mut hs = [LineRange::new(0, 0); 1];
+    assert!(doc
+        .resolve_line(0, md)
+        .hidden_ranges_slice(&mut hs)
+        .is_empty());
 }
 
 #[test]
 fn atx_heading_rejects_tab_and_nbsp_indent() {
     let tab_doc = parse_document("\t# heading");
-    assert!(matches!(tab_doc.lines[0].kind, LineKind::CodeLine));
+    assert!(matches!(tab_doc.lines[0].kind(), LineKind::CodeLine));
 
     let nbsp_doc = parse_document("\u{00A0}# heading");
-    assert!(matches!(nbsp_doc.lines[0].kind, LineKind::Paragraph));
+    assert!(matches!(nbsp_doc.lines[0].kind(), LineKind::Paragraph));
 }
 
 #[test]
@@ -3859,7 +3894,11 @@ fn prepare_for_pulldown_handles_many_unclosed_links_and_backticks() {
     }
     line.push_str("*ok*");
     let doc = parse_document(&line);
-    assert!(doc.lines[0].styled_segments().iter().any(|s| s.italic()));
+    assert!(doc
+        .resolve_line(0, &line)
+        .styled_segments()
+        .iter()
+        .any(|s| s.italic()));
     assert_eq!(
         prepare_for_pulldown(&"]([a](foo_*bar)".repeat(500)).as_ref(),
         &"]([a](foo_*bar)".repeat(500)
@@ -3876,26 +3915,27 @@ fn prepare_for_pulldown_handles_many_unclosed_links_and_backticks() {
 #[test]
 fn parsed_line_and_line_kind_stay_compact_with_zero_alloc_plain_lines() {
     assert!(
-        std::mem::size_of::<LineKind>() <= 24,
+        std::mem::size_of::<LineKind>() <= 16,
         "LineKind grew to {} bytes",
         std::mem::size_of::<LineKind>()
     );
     assert!(
-        std::mem::size_of::<ParsedLine>() <= 168,
+        std::mem::size_of::<ParsedLine>() <= 24,
         "ParsedLine grew to {} bytes",
         std::mem::size_of::<ParsedLine>()
     );
     let md = "hello world\n# Heading\n- item\n```\ncode line\n```";
     let doc = parse_document(md);
-    for line in &doc.lines {
+    for i in 0..doc.lines.len() {
+        let line = doc.resolve_line(i, md);
         assert!(
             line.display_text_owned().is_none(),
             "plain line {:?} should borrow display_text zero-copy",
             line.display_text(md)
         );
         assert!(
-            line.display_text_owned().is_none(),
-            "plain line {:?} should not allocate RowOffsetMap",
+            line.inline.is_none(),
+            "plain line {:?} should not allocate ResolvedInline",
             line.display_text(md)
         );
         assert!(
@@ -3913,17 +3953,18 @@ fn rebuilt_offset_map_matches_from_hidden() {
     let md = "# **Head** `x`\n\nplain *em* and **bold** ~~gone~~ [l](http://u)\n> quote **b**\n- item *i*\n  1. [ ] **t** x\n\n**all**\n\u{1F600}*é*ក\n";
     let doc = parse_document(md);
     let mut seen = 0;
-    for line in &doc.lines {
+    for i in 0..doc.lines.len() {
+        let line = doc.resolve_line(i, md);
         let Some(map) = line.offset_map_cached() else {
             continue;
         };
-        let text = &md[line.source.clone()];
+        let text = &md[line.source()];
         let mut hs = [LineRange::new(0, 0); 1];
         let (display, expected) = RowOffsetMap::from_hidden(
             text,
-            line.source.start,
+            line.source_start(),
             line.prefix_end(),
-            line.source.start,
+            line.source_start(),
             line.hidden_ranges_slice(&mut hs),
         );
         assert_eq!(map, expected, "{text:?}");
@@ -3937,21 +3978,22 @@ fn rebuilt_offset_map_matches_from_hidden() {
 fn zero_alloc_line_lookups_match_row_offset_map() {
     let md = "plain text\n# Heading\n# \n---\n- item\n> quote **b**\n**bold** and *italic* and [link](https://example.com) and `code`\n**all**\n\u{1F600}*é*ក\n";
     let doc = parse_document(md);
-    for line in &doc.lines {
+    for i in 0..doc.lines.len() {
+        let line = doc.resolve_line(i, md);
         let mut hs = [LineRange::new(0, 0); 1];
         let map = RowOffsetMap::from_hidden_ranges(
-            line.source.start,
-            line.source.end,
+            line.source_start(),
+            line.source_end(),
             line.prefix_end(),
-            line.source.start,
+            line.source_start(),
             line.hidden_ranges_slice(&mut hs),
         );
-        for src in line.source.start.saturating_sub(2)..=line.source.end + 2 {
+        for src in line.source_start().saturating_sub(2)..=line.source_end() + 2 {
             assert_eq!(
                 line.source_to_display(src),
                 map.source_to_display(src),
                 "source_to_display({src}) on line {:?}",
-                &md[line.source.clone()]
+                &md[line.source()]
             );
         }
         let dlen = line.display_len();
@@ -3960,7 +4002,7 @@ fn zero_alloc_line_lookups_match_row_offset_map() {
                 line.display_to_source(disp),
                 map.display_to_source(disp),
                 "display_to_source({disp}) on line {:?}",
-                &md[line.source.clone()]
+                &md[line.source()]
             );
         }
         for start in 0..=dlen + 1 {
@@ -3969,7 +4011,7 @@ fn zero_alloc_line_lookups_match_row_offset_map() {
                     line.slice_bounds(start..end),
                     map.slice_bounds(start..end),
                     "slice_bounds({start}..{end}) on line {:?}",
-                    &md[line.source.clone()]
+                    &md[line.source()]
                 );
             }
         }
@@ -3993,18 +4035,17 @@ fn table_helpers_edge_cases() {
 
 #[test]
 fn synthesize_flanking_pairs_matches_expected_cases() {
-    let doc = parse_document("**bold** and ***both*** and **bold**.word");
-    assert_eq!(doc.lines[0].inline_pairs().len(), 4);
-    assert_eq!(
-        doc.lines[0].display_text("**bold** and ***both*** and **bold**.word"),
-        "bold and both and bold.word"
-    );
+    let md = "**bold** and ***both*** and **bold**.word";
+    let doc = parse_document(md);
+    let line0 = doc.resolve_line(0, md);
+    assert_eq!(line0.inline_pairs().len(), 4);
+    assert_eq!(line0.display_text(md), "bold and both and bold.word");
 }
 
 #[test]
 fn ast_struct_sizes_stay_compact() {
-    assert_eq!(std::mem::size_of::<LineKind>(), 16);
-    assert_eq!(std::mem::size_of::<ParsedLine>(), 72);
+    assert_eq!(std::mem::size_of::<LineKind>(), 12);
+    assert_eq!(std::mem::size_of::<ParsedLine>(), 24);
     assert_eq!(std::mem::size_of::<LineRange>(), 8);
     assert_eq!(std::mem::size_of::<LineInlinePair>(), 36);
     assert_eq!(std::mem::size_of::<StyledSegment>(), 12);
@@ -4017,7 +4058,7 @@ fn long_single_line_past_64k_preserves_inline_spans() {
     let md = format!("{prefix}{tail}");
     let doc = parse_document(&md);
     assert_eq!(doc.lines.len(), 1);
-    let line = &doc.lines[0];
+    let line = doc.resolve_line(0, &md);
     assert_eq!(line.inline_pairs().len(), 3);
     assert!(line
         .styled_segments()
@@ -4052,7 +4093,7 @@ fn incremental_shift_preserves_line_relative_links_and_styles() {
     doc.apply_edit(&text, 0..0, "inserted header\n".len());
     let fresh = parse_document(&text);
     assert_eq!(doc, fresh);
-    let last_styled = &doc.lines[doc.lines.len() - 2];
+    let last_styled = doc.resolve_line(doc.lines.len() - 2, &text);
     assert_eq!(last_styled.link_hits().len(), 1);
     let link_seg = last_styled
         .styled_segments()
@@ -4069,97 +4110,108 @@ fn w1_nested_blockquotes_and_inner_blocks() {
     let md = "> > nested\n>>> deep\n>   > spaced\n> # Heading\n> > ## Sub ##\n> - bullet\n> - [x] task\n> 1. ordered\n> ---";
     let doc = parse_document(md);
     assert_eq!(doc.lines[0].quote_depth, 2);
-    assert_eq!(doc.lines[0].kind, LineKind::Blockquote);
-    assert_eq!(doc.lines[0].display_text(md), "nested");
+    assert_eq!(doc.lines[0].kind(), LineKind::Blockquote);
+    assert_eq!(doc.resolve_line(0, md).display_text(md), "nested");
 
     assert_eq!(doc.lines[1].quote_depth, 3);
-    assert_eq!(doc.lines[1].display_text(md), "deep");
+    assert_eq!(doc.resolve_line(1, md).display_text(md), "deep");
 
     assert_eq!(doc.lines[2].quote_depth, 2);
-    assert_eq!(doc.lines[2].display_text(md), "spaced");
+    assert_eq!(doc.resolve_line(2, md).display_text(md), "spaced");
 
     assert_eq!(doc.lines[3].quote_depth, 1);
-    assert_eq!(doc.lines[3].kind, LineKind::Heading { level: 1 });
-    assert_eq!(doc.lines[3].display_text(md), "Heading");
+    assert_eq!(doc.lines[3].kind(), LineKind::Heading { level: 1 });
+    assert_eq!(doc.resolve_line(3, md).display_text(md), "Heading");
 
     assert_eq!(doc.lines[4].quote_depth, 2);
-    assert_eq!(doc.lines[4].kind, LineKind::Heading { level: 2 });
-    assert_eq!(doc.lines[4].display_text(md), "Sub");
+    assert_eq!(doc.lines[4].kind(), LineKind::Heading { level: 2 });
+    assert_eq!(doc.resolve_line(4, md).display_text(md), "Sub");
 
     assert_eq!(doc.lines[5].quote_depth, 1);
     assert!(matches!(
-        doc.lines[5].kind,
+        doc.lines[5].kind(),
         LineKind::ListItem {
             ordered: false,
             task: None,
             ..
         }
     ));
-    assert_eq!(doc.lines[5].display_text(md), "bullet");
+    assert_eq!(doc.resolve_line(5, md).display_text(md), "bullet");
 
     assert_eq!(doc.lines[6].quote_depth, 1);
     assert!(matches!(
-        doc.lines[6].kind,
+        doc.lines[6].kind(),
         LineKind::ListItem {
             ordered: false,
             task: Some(true),
             ..
         }
     ));
-    assert_eq!(doc.lines[6].display_text(md), "task");
+    assert_eq!(doc.resolve_line(6, md).display_text(md), "task");
     let cb = doc.lines[6].checkbox_source().expect("checkbox range");
     assert_eq!(&md[cb], "[x]");
 
     assert_eq!(doc.lines[7].quote_depth, 1);
     assert!(matches!(
-        doc.lines[7].kind,
+        doc.lines[7].kind(),
         LineKind::ListItem {
             ordered: true,
             number: 1,
             ..
         }
     ));
-    assert_eq!(doc.lines[7].display_text(md), "ordered");
+    assert_eq!(doc.resolve_line(7, md).display_text(md), "ordered");
 
     assert_eq!(doc.lines[8].quote_depth, 1);
-    assert_eq!(doc.lines[8].kind, LineKind::HorizontalRule);
-    assert_eq!(doc.lines[8].display_text(md), "");
+    assert_eq!(doc.lines[8].kind(), LineKind::HorizontalRule);
+    assert_eq!(doc.resolve_line(8, md).display_text(md), "");
 }
 
 #[test]
 fn w3_hidden_trailing_hard_break_backslash() {
     let md1 = "hello\\\nworld";
     let d1 = parse_document(md1);
-    assert_eq!(d1.lines[0].display_text(md1), "hello");
-    assert_eq!(d1.lines[0].content_end, 5);
+    let d1_l0 = d1.resolve_line(0, md1);
+    assert_eq!(d1_l0.display_text(md1), "hello");
+    assert_eq!(d1_l0.content_end(), 5);
 
     let md2 = "hello\\\\\nworld";
     let d2 = parse_document(md2);
-    assert_eq!(d2.lines[0].display_text(md2), "hello\\");
-    assert_eq!(d2.lines[0].content_end as usize, d2.lines[0].source.len());
+    let d2_l0 = d2.resolve_line(0, md2);
+    assert_eq!(d2_l0.display_text(md2), "hello\\");
+    assert_eq!(d2_l0.content_end(), d2.lines[0].source_len());
 
     let md3 = "hello\\\\\\\nworld";
     let d3 = parse_document(md3);
-    assert_eq!(d3.lines[0].display_text(md3), "hello\\");
-    assert_eq!(d3.lines[0].content_end, 7);
+    let d3_l0 = d3.resolve_line(0, md3);
+    assert_eq!(d3_l0.display_text(md3), "hello\\");
+    assert_eq!(d3_l0.content_end(), 7);
 
     let md4 = "**bold**\\\nworld";
     let d4 = parse_document(md4);
-    assert_eq!(d4.lines[0].display_text(md4), "bold");
-    assert_eq!(d4.lines[0].content_end, 8);
-    assert!(d4.lines[0].styled_segments().iter().any(|s| s.bold()));
+    let d4_l0 = d4.resolve_line(0, md4);
+    assert_eq!(d4_l0.display_text(md4), "bold");
+    assert_eq!(d4_l0.content_end(), 8);
+    assert!(d4_l0.styled_segments().iter().any(|s| s.bold()));
 
     // EOF, before blank line, and headings keep trailing `\` visible.
     let eof = "hello\\";
-    assert_eq!(parse_document(eof).lines[0].display_text(eof), "hello\\");
+    assert_eq!(
+        parse_document(eof).resolve_line(0, eof).display_text(eof),
+        "hello\\"
+    );
     let blank_after = "hello\\\n\nworld";
     assert_eq!(
-        parse_document(blank_after).lines[0].display_text(blank_after),
+        parse_document(blank_after)
+            .resolve_line(0, blank_after)
+            .display_text(blank_after),
         "hello\\"
     );
     let heading = "# Title\\\nworld";
     assert_eq!(
-        parse_document(heading).lines[0].display_text(heading),
+        parse_document(heading)
+            .resolve_line(0, heading)
+            .display_text(heading),
         "Title\\"
     );
 
@@ -4169,14 +4221,14 @@ fn w3_hidden_trailing_hard_break_backslash() {
     text.replace_range(7..8, "");
     inc.apply_edit(&text, 7..8, 0);
     assert_eq!(inc, parse_document(&text));
-    assert_eq!(inc.lines[0].display_text(&text), "hello");
+    assert_eq!(inc.resolve_line(0, &text).display_text(&text), "hello");
 }
 
 #[test]
 fn highlight_inline_parsing_and_nesting() {
     let md = "Normal ==marked== and **==both==** and ==**nested**== and [==link==](https://x.com)";
     let doc = parse_document(md);
-    let line = &doc.lines[0];
+    let line = doc.resolve_line(0, md);
     assert_eq!(
         line.display_text(md),
         "Normal marked and both and nested and link"
@@ -4206,7 +4258,10 @@ fn highlight_inline_parsing_and_nesting() {
     ] {
         let d = parse_document(plain);
         assert!(
-            d.lines[0].styled_segments().iter().all(|s| !s.highlight()),
+            d.resolve_line(0, plain)
+                .styled_segments()
+                .iter()
+                .all(|s| !s.highlight()),
             "unexpected highlight in {plain:?}"
         );
     }
@@ -4214,5 +4269,9 @@ fn highlight_inline_parsing_and_nesting() {
     // Table cells support highlight.
     let tbl = "| H1 |\n| --- |\n| ==cell== |";
     let d = parse_document(tbl);
-    assert!(d.lines[2].styled_segments().iter().any(|s| s.highlight()));
+    assert!(d
+        .resolve_line(2, tbl)
+        .styled_segments()
+        .iter()
+        .any(|s| s.highlight()));
 }

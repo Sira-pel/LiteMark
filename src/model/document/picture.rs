@@ -23,10 +23,10 @@ impl DocumentTab {
         let offset = offset.min(self.content.len());
         let parsed = self.parsed();
         let line = parsed.line_at_offset(offset)?;
-        if !matches!(line.kind, LineKind::Paragraph) {
+        if !matches!(line.kind(), LineKind::Paragraph) {
             return None;
         }
-        let src = line.source.clone();
+        let src = line.source();
         if offset > src.end || !is_image_block(self.content.get(src.clone())?) {
             return None;
         }

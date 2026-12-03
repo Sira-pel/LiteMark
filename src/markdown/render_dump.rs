@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use crate::model::text_ops::visual_rows;
 
-use super::{parse_document, LineKind, ParsedLine, StyledSegment, TableColumnAlign};
+use super::{
+    parse_document, LineKind, ParsedDocument, ResolvedLine, StyledSegment, TableColumnAlign,
+};
 
 pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
     let doc = parse_document(markdown);
@@ -20,28 +22,27 @@ pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
     out.push_str(&format!("lines={}\n", doc.lines.len()));
     out.push_str(&format!("wrap_cols={wrap_cols}\n"));
 
-    for (line_index, line) in doc.lines.iter().enumerate() {
+    for line_index in 0..doc.lines.len() {
+        let line = doc.resolve_line(line_index, markdown);
         let disp = line.display_text(markdown);
         out.push_str(&format!(
             "line[{line_index}] {} source={} display={}\n",
-            kind_token(line),
-            range_token(&line.source),
+            kind_token(&doc, markdown, &line),
+            range_token(&line.source()),
             quote_token(disp),
         ));
 
-        if let LineKind::TableRow { ref body, .. } = &line.kind {
-            let crate::markdown::TableRowBody {
-                cells, alignments, ..
-            } = &**body;
-            for (cell_index, cell) in cells.iter().enumerate() {
-                let align = alignments
+        if let Some(table_row) = doc.table_row_ref(&line) {
+            for (cell_index, cell) in table_row.cells().enumerate() {
+                let align = table_row
+                    .alignments
                     .get(cell_index)
                     .copied()
                     .unwrap_or(TableColumnAlign::None);
-                let text = slice_text(markdown, cell);
+                let text = slice_text(markdown, &cell);
                 out.push_str(&format!(
                     "cell[{line_index}][{cell_index}] source={} align={} text={}\n",
-                    range_token(cell),
+                    range_token(&cell),
                     align_token(align),
                     quote_token(&text),
                 ));
@@ -50,13 +51,13 @@ pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
 
         // Plain paragraphs have no stored inline runs. Make that observable
         // so fixtures can distinguish plain text from unintended formatting.
-        if matches!(line.kind, LineKind::Paragraph) && line.styled_segments().is_empty() {
+        if matches!(line.kind(), LineKind::Paragraph) && line.styled_segments().is_empty() {
             out.push_str(&format!("plain[{line_index}] text={}\n", quote_token(disp)));
         }
         for (segment_index, segment) in line.styled_segments().iter().enumerate() {
             out.push_str(&format!(
                 "segment[{line_index}][{segment_index}] {}\n",
-                segment_token(markdown, line, segment),
+                segment_token(markdown, &line, segment),
             ));
         }
 
@@ -73,8 +74,8 @@ pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
     out
 }
 
-fn kind_token(line: &ParsedLine) -> String {
-    match &line.kind {
+fn kind_token(doc: &ParsedDocument, markdown: &str, line: &ResolvedLine) -> String {
+    match line.kind() {
         LineKind::Empty => "kind=Empty".to_string(),
         LineKind::Paragraph => "kind=Paragraph".to_string(),
         LineKind::Heading { level } => format!("kind=Heading level={level}"),
@@ -91,11 +92,11 @@ fn kind_token(line: &ParsedLine) -> String {
                 .map_or_else(|| "-".into(), |r| range_token(&r));
             format!(
                 "kind=ListItem ordered={ordered} number={number} task={} indent_cols={indent_cols} checkbox={checkbox}",
-                task_token(*task),
+                task_token(task),
             )
         }
-        LineKind::CodeFence { language, opening } => {
-            let language_token = match language {
+        LineKind::CodeFence { opening, .. } => {
+            let language_token = match line.fence_language(markdown) {
                 Some(language) => quote_token(language),
                 None => "-".to_string(),
             };
@@ -105,23 +106,19 @@ fn kind_token(line: &ParsedLine) -> String {
         LineKind::HorizontalRule => "kind=HorizontalRule".to_string(),
         LineKind::Frontmatter { delimiter } => format!("kind=Frontmatter delimiter={delimiter}"),
         LineKind::TableDelimiter => "kind=TableDelimiter".to_string(),
-        LineKind::TableRow {
-            is_header,
-            ref body,
-            ..
-        } => format!(
+        LineKind::TableRow { is_header, .. } => format!(
             "kind=TableRow header={is_header} cells={}",
-            body.cells.len()
+            doc.table_row_ref(line).map_or(0, |r| r.col_count())
         ),
     }
 }
 
-fn segment_token(markdown: &str, line: &ParsedLine, segment: &StyledSegment) -> String {
+fn segment_token(markdown: &str, line: &ResolvedLine, segment: &StyledSegment) -> String {
     let link = match line.segment_link_url(segment) {
         Some(url) => quote_token(url),
         None => "-".to_string(),
     };
-    let source = segment.source(line.source.start);
+    let source = segment.source(line.source_start());
     let text = slice_text(markdown, &source);
     format!(
         "source={} bold={} italic={} underline={} strike={} code={} link={} text={}",

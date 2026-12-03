@@ -35,13 +35,14 @@ impl DocumentTab {
         if has_tab(line_start, current.indent_bytes) {
             return None;
         }
-        let index = parsed.line_at_offset(line_start)?.line_index as usize;
+        let index = parsed.line_index_at(line_start)?;
         for line in parsed.lines[..index].iter().rev() {
-            match line.kind {
+            match line.kind() {
                 LineKind::Empty => continue,
                 LineKind::ListItem { .. } => {
-                    let found = accepted_list_marker_in(&parsed, &self.content, line.source.start)?;
-                    if has_tab(line.source.start, found.indent_bytes) {
+                    let found =
+                        accepted_list_marker_in(&parsed, &self.content, line.source_start())?;
+                    if has_tab(line.source_start(), found.indent_bytes) {
                         return None;
                     }
                     let fits = if shallower {
@@ -85,18 +86,15 @@ impl DocumentTab {
     /// nested `2.` would read as text of the item above.
     fn number_at_level(&mut self, line_start: usize, target: usize) -> usize {
         let parsed = self.parsed();
-        let Some(index) = parsed
-            .line_at_offset(line_start)
-            .map(|l| l.line_index as usize)
-        else {
+        let Some(index) = parsed.line_index_at(line_start) else {
             return 1;
         };
         for line in parsed.lines[..index].iter().rev() {
-            match line.kind {
+            match line.kind() {
                 LineKind::Empty => continue,
                 LineKind::ListItem { .. } => {
                     let Some(found) =
-                        accepted_list_marker_in(&parsed, &self.content, line.source.start)
+                        accepted_list_marker_in(&parsed, &self.content, line.source_start())
                     else {
                         return 1;
                     };
@@ -362,7 +360,10 @@ impl DocumentTab {
         let parsed = self.parsed();
         let is_table_line = |at: usize| -> bool {
             parsed.line_at_offset(at).is_some_and(|l| {
-                matches!(l.kind, LineKind::TableRow { .. } | LineKind::TableDelimiter)
+                matches!(
+                    l.kind(),
+                    LineKind::TableRow { .. } | LineKind::TableDelimiter
+                )
             })
         };
 
@@ -441,12 +442,11 @@ impl DocumentTab {
                 &line[..indent]
             };
             let raw_body = &line[prefix_end..];
-            let has_hidden_closer =
-                parsed
-                    .line_at_offset(line_at[idx])
-                    .is_some_and(|parsed_line| {
-                        visible_line_end(parsed_line, self.view_mode) < parsed_line.source.end
-                    });
+            let has_hidden_closer = parsed
+                .resolve_line_at_offset(line_at[idx], &self.content)
+                .is_some_and(|parsed_line| {
+                    visible_line_end(&parsed_line, self.view_mode) < parsed_line.source_end()
+                });
             let strip_closer = has_hidden_closer
                 && (all_match || !matches!(target, BlockFormatTarget::Heading(_)));
             let body = if strip_closer {
@@ -513,12 +513,16 @@ impl DocumentTab {
         let parsed = self.parsed();
 
         // Check if selection/cursor is inside a fenced code block
-        if let Some((open_fence, close_fence)) = parsed
+        if let Some((open_r, close_r)) = parsed
             .code_blocks
             .iter()
-            .find(|(open_r, close_r)| range.start >= open_r.start && range.end <= close_r.end)
-            .cloned()
+            .find(|(open_r, close_r)| {
+                range.start >= open_r.start as usize && range.end <= close_r.end as usize
+            })
+            .copied()
         {
+            let open_fence = open_r.to_abs(0);
+            let close_fence = close_r.to_abs(0);
             let inner_start = open_fence.end.min(close_fence.start);
             let inner_end = close_fence.start;
             let mut inner = self.content[inner_start..inner_end].to_string();
@@ -553,14 +557,14 @@ impl DocumentTab {
         if let Some(lines) = indented_code_block_at(&parsed, range.start) {
             let first = lines.first().expect("block has a line");
             let last = lines.last().expect("block has a line");
-            let block = first.source.start..last.source.end;
+            let block = first.source_start()..last.source_end();
             let mut body = String::with_capacity(block.len());
             for (index, line) in lines.iter().enumerate() {
-                if matches!(line.kind, LineKind::CodeLine) {
-                    body.push_str(&self.content[line.prefix_end()..line.source.end]);
+                if matches!(line.kind(), LineKind::CodeLine) {
+                    body.push_str(&self.content[line.prefix_end()..line.source_end()]);
                 }
                 if let Some(next) = lines.get(index + 1) {
-                    body.push_str(&self.content[line.source.end..next.source.start]);
+                    body.push_str(&self.content[line.source_end()..next.source_start()]);
                 }
             }
             // A fence longer than any backtick run in the code, so a ```
@@ -599,7 +603,10 @@ impl DocumentTab {
 
         let is_table_line = |at: usize| -> bool {
             parsed.line_at_offset(at).is_some_and(|l| {
-                matches!(l.kind, LineKind::TableRow { .. } | LineKind::TableDelimiter)
+                matches!(
+                    l.kind(),
+                    LineKind::TableRow { .. } | LineKind::TableDelimiter
+                )
             })
         };
 
@@ -820,10 +827,10 @@ fn block_prefix_with<'a>(
     parsed
         .line_at_offset(line_start)
         .filter(|l| {
-            l.source.start == line_start
+            l.source_start() == line_start
                 && (l.quote_depth > 0
                     || matches!(
-                        l.kind,
+                        l.kind(),
                         LineKind::Heading { .. } | LineKind::ListItem { .. } | LineKind::Blockquote
                     ))
         })
@@ -836,8 +843,8 @@ fn block_prefix_with<'a>(
 fn blockquote_prefix_in(parsed: &ParsedDocument, line: &str, line_start: usize) -> Option<usize> {
     let parsed_line = parsed
         .line_at_offset(line_start)
-        .filter(|l| l.quote_depth > 0 && l.source.start == line_start)?;
-    if parsed_line.quote_depth == 1 && parsed_line.kind == LineKind::Blockquote {
+        .filter(|l| l.quote_depth > 0 && l.source_start() == line_start)?;
+    if parsed_line.quote_depth == 1 && parsed_line.kind() == LineKind::Blockquote {
         Some(parsed_line.prefix_len as usize)
     } else {
         crate::markdown::strip_first_blockquote_marker_end(line)

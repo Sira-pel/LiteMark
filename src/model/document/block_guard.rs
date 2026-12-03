@@ -39,13 +39,11 @@ impl DocumentTab {
             return None;
         }
         let parsed = self.parsed();
-        let line = parsed.line_at_offset(line_start)?;
-        if line.source.start != line_start {
+        let idx = parsed.line_index_at(line_start)?;
+        if parsed.lines[idx].source_start() != line_start {
             return None;
         }
-        let above = parsed
-            .lines
-            .get((line.line_index as usize).checked_sub(1)?)?;
+        let above = parsed.lines.get(idx.checked_sub(1)?)?;
         marker_of(above)
     }
 
@@ -55,11 +53,11 @@ impl DocumentTab {
             return None;
         }
         let parsed = self.parsed();
-        let line = parsed.line_at_offset(line_end_at)?;
-        if line.source.end != line_end_at {
+        let idx = parsed.line_index_at(line_end_at)?;
+        if parsed.lines[idx].source_end() != line_end_at {
             return None;
         }
-        marker_of(parsed.lines.get(line.line_index as usize + 1)?)
+        marker_of(parsed.lines.get(idx + 1)?)
     }
 
     /// Remove a whole marker line with one of its line endings (the one
@@ -175,7 +173,7 @@ impl DocumentTab {
                     }
                     let target = {
                         let parsed = self.parsed();
-                        skip_hidden_left(&parsed, prev_end)
+                        skip_hidden_left(&parsed, &self.content, prev_end)
                     };
                     self.place(target, false);
                     return true;
@@ -199,7 +197,7 @@ impl DocumentTab {
                 let prev_end = line.start - before;
                 let target = {
                     let parsed = self.parsed();
-                    skip_hidden_left(&parsed, prev_end)
+                    skip_hidden_left(&parsed, &self.content, prev_end)
                 };
                 self.place(target, false);
             }
@@ -243,14 +241,14 @@ impl DocumentTab {
 }
 
 fn marker_of(line: &ParsedLine) -> Option<MarkerLine> {
-    let kind = match line.kind {
+    let kind = match line.kind() {
         LineKind::HorizontalRule => MarkerKind::Rule,
         LineKind::CodeFence { opening: false, .. } => MarkerKind::ClosingFence,
         LineKind::CodeFence { opening: true, .. } => MarkerKind::OpeningFence,
         _ => return None,
     };
     Some(MarkerLine {
-        source: line.source.clone(),
+        source: line.source(),
         kind,
     })
 }

@@ -438,15 +438,32 @@ type LineMatch = (usize, Range<usize>, String, Vec<Range<usize>>);
 
 fn lines_matching(text: &str, matcher: &Matcher, max: usize) -> Vec<LineMatch> {
     let mut out = Vec::new();
-    for (index, line) in text.split('\n').enumerate() {
-        let Some(first) = matcher.next(line, 0) else {
-            continue;
+    if max == 0 || matcher.has_newline() {
+        return out;
+    }
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    let mut counted_to = 0usize;
+    let mut line_number = 1usize;
+    while pos <= bytes.len() && out.len() < max {
+        let Some(hit) = matcher.next(text, pos) else {
+            break;
         };
+        let line_start = memchr::memrchr(b'\n', &bytes[..hit.start]).map_or(0, |i| i + 1);
+        let line_end =
+            memchr::memchr(b'\n', &bytes[hit.end..]).map_or(bytes.len(), |i| hit.end + i);
+        if line_start > counted_to {
+            line_number += memchr::memchr_iter(b'\n', &bytes[counted_to..line_start]).count();
+            counted_to = line_start;
+        }
+        let line = &text[line_start..line_end];
+        let first = (hit.start - line_start)..(hit.end - line_start);
         let (shown, ranges) = snippet(line, first.clone(), matcher);
-        out.push((index + 1, first, shown, ranges));
-        if out.len() >= max {
+        out.push((line_number, first, shown, ranges));
+        if line_end >= bytes.len() {
             break;
         }
+        pos = line_end + 1;
     }
     out
 }

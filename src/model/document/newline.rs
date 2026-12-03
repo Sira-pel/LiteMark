@@ -62,10 +62,10 @@ impl DocumentTab {
             return None;
         }
         let parsed = self.parsed();
-        let line = parsed.line_at_offset(range.start)?;
-        let vend = visible_line_end(line, self.view_mode);
-        if range.start == vend && vend < line.source.end {
-            Some(line.source.end)
+        let line = parsed.resolve_line_at_offset(range.start, &self.content)?;
+        let vend = visible_line_end(&line, self.view_mode);
+        if range.start == vend && vend < line.source_end() {
+            Some(line.source_end())
         } else {
             None
         }
@@ -95,15 +95,18 @@ impl DocumentTab {
             fence_closed_below(&self.content, cursor, ch, run)
         } else {
             let parsed = self.parsed();
-            let Some(line) = parsed.line_at_offset(cursor) else {
+            let Some(line_idx) = parsed.line_index_at(cursor) else {
                 return false;
             };
-            if !matches!(line.kind, LineKind::CodeFence { opening: true, .. }) {
+            if !matches!(
+                parsed.lines[line_idx].kind(),
+                LineKind::CodeFence { opening: true, .. }
+            ) {
                 return false;
             }
-            parsed.lines[line.line_index as usize + 1..]
+            parsed.lines[line_idx + 1..]
                 .iter()
-                .any(|l| matches!(l.kind, LineKind::CodeFence { opening: false, .. }))
+                .any(|l| matches!(l.kind(), LineKind::CodeFence { opening: false, .. }))
         };
         if closed {
             return false;
@@ -170,7 +173,7 @@ impl DocumentTab {
         let cursor = range.start;
         let (spanning, pending_at_end) = {
             let parsed = self.parsed();
-            let mut spanning: Vec<InlinePair> = line_pair_refs(&parsed, cursor)
+            let mut spanning: Vec<InlinePair> = line_pair_refs(&parsed, &self.content, cursor)
                 .iter()
                 .filter(|p| {
                     p.kind != InlineTagKind::Link
@@ -186,8 +189,8 @@ impl DocumentTab {
             }
             spanning.sort_by_key(|p| p.open_delim.start);
             let innermost = spanning.last().unwrap();
-            let pending_at_end =
-                (cursor == innermost.inner.end).then(|| pending_formats_at(&parsed, cursor));
+            let pending_at_end = (cursor == innermost.inner.end)
+                .then(|| pending_formats_at(&parsed, &self.content, cursor));
             (spanning, pending_at_end)
         };
 
@@ -353,7 +356,7 @@ impl DocumentTab {
             })
         {
             let q_cont = quoted_continuation_prefix(line, q_len);
-            if matches!(local.lines[0].kind, LineKind::ListItem { .. }) {
+            if matches!(local.lines[0].kind(), LineKind::ListItem { .. }) {
                 if let Some(item) = crate::markdown::scan_list_marker(&line[q_len..]) {
                     let body = &line[q_len + item.prefix_end()..];
                     if body.trim().is_empty() && range.is_empty() {
@@ -373,7 +376,7 @@ impl DocumentTab {
                     return;
                 }
             }
-            if matches!(local.lines[0].kind, LineKind::Heading { .. }) {
+            if matches!(local.lines[0].kind(), LineKind::Heading { .. }) {
                 let pfx = local.lines[0].prefix_len as usize;
                 if range.is_empty() && cursor <= line_start + pfx && !line[pfx..].trim().is_empty()
                 {
@@ -456,20 +459,16 @@ impl DocumentTab {
         // 0. Table rows: continuation or exit
         {
             let parsed = self.parsed();
-            if let Some(pline) = parsed.line_at_offset(cursor) {
-                if let LineKind::TableRow {
-                    is_header,
-                    ref body,
-                    ..
-                } = pline.kind
-                {
-                    let TableRowBody { cells, .. } = &**body;
-                    let col_count = cells.len().max(2);
-                    let n_cols = cells.len().max(1);
-                    let pline_source_start = pline.source.start;
-                    let is_empty_row = cells.iter().all(|c| {
+            if let Some(pline_idx) = parsed.line_index_at(cursor) {
+                let pline = &parsed.lines[pline_idx];
+                if let LineKind::TableRow { is_header, .. } = pline.kind() {
+                    let row = parsed.table_row_ref(pline).expect("table row");
+                    let col_count = row.col_count().max(2);
+                    let n_cols = row.col_count().max(1);
+                    let pline_source_start = pline.source_start();
+                    let is_empty_row = row.cells().all(|c| {
                         if c.end <= self.content.len() && c.start <= c.end {
-                            self.content[c.clone()].trim().is_empty()
+                            self.content[c].trim().is_empty()
                         } else {
                             true
                         }
@@ -477,20 +476,21 @@ impl DocumentTab {
 
                     if is_header {
                         // Header row: find delimiter line and jump to / create first data row
-                        if let Some(delim_line) = parsed.lines.get(pline.line_index as usize + 1) {
-                            let after_delim = delim_line.source.end;
+                        if let Some(delim_line) = parsed.lines.get(pline_idx + 1) {
+                            let after_delim = delim_line.source_end();
                             // Check if there is already a body row after delimiter
-                            if let Some(first_body) =
-                                parsed.lines.get(pline.line_index as usize + 2)
-                            {
-                                if let LineKind::TableRow {
-                                    is_header: false,
-                                    ref body,
-                                    ..
-                                } = first_body.kind
-                                {
-                                    let TableRowBody { cells, .. } = &**body;
-                                    if let Some(first_cell) = cells.first() {
+                            if let Some(first_body) = parsed.lines.get(pline_idx + 2) {
+                                if matches!(
+                                    first_body.kind(),
+                                    LineKind::TableRow {
+                                        is_header: false,
+                                        ..
+                                    }
+                                ) {
+                                    if let Some(first_cell) = parsed
+                                        .table_row_ref(first_body)
+                                        .and_then(|r| r.cells().next())
+                                    {
                                         self.caret.move_to(first_cell.start);
                                         self.refresh_cursor();
                                         return;
@@ -652,10 +652,11 @@ impl DocumentTab {
         let (list_item, heading_prefix_len, exit_indented_code, quote_info, is_hr) = {
             let parsed = self.parsed();
             let line = &self.content[line_start..line_end_pos];
-            let parsed_line = parsed.line_at_offset(line_start);
+            let parsed_idx = parsed.line_index_at(line_start);
+            let parsed_line = parsed_idx.map(|i| &parsed.lines[i]);
             let quote_info = parsed_line.filter(|l| l.quote_depth > 0).and_then(|l| {
                 crate::markdown::strip_blockquote_markers(line, 64)
-                    .map(|(_, q)| (l.quote_depth, q, l.kind.clone(), l.prefix_len as usize))
+                    .map(|(_, q)| (l.quote_depth, q, l.kind(), l.prefix_len as usize))
             });
             let list_item = if quote_info.is_none() {
                 accepted_list_marker_in(&parsed, &self.content, line_start)
@@ -674,11 +675,11 @@ impl DocumentTab {
             let exit_indented_code = trimmed_start.is_empty()
                 && !indent.is_empty()
                 && range.is_empty()
-                && parsed_line
-                    .and_then(|line| line.line_index.checked_sub(1))
-                    .and_then(|index| parsed.lines.get(index as usize))
+                && parsed_idx
+                    .and_then(|idx| idx.checked_sub(1))
+                    .and_then(|index| parsed.lines.get(index))
                     .is_some_and(|line| is_indented_code(&parsed, line));
-            let is_hr = parsed_line.is_some_and(|l| matches!(l.kind, LineKind::HorizontalRule));
+            let is_hr = parsed_line.is_some_and(|l| matches!(l.kind(), LineKind::HorizontalRule));
             (
                 list_item,
                 heading_prefix_len,

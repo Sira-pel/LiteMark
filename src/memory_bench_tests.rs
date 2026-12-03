@@ -97,58 +97,26 @@ fn bench_note_heap() {
             let doc = tab.parsed();
             let n = doc.lines.len();
             let sz = |b: usize| mib(b as isize);
-            let hidden: usize = doc
+            let (cache_entries, cache_resolved) = doc.inline_cache_stats_for_bench();
+            let triggered = doc
                 .lines
                 .iter()
-                .map(|l| std::mem::size_of_val(&*l.hidden_ranges))
-                .sum();
-            let pairs: usize = doc
-                .lines
-                .iter()
-                .map(|l| std::mem::size_of_val(l.line_inline_pairs()))
-                .sum();
-            let segs: usize = doc
-                .lines
-                .iter()
-                .map(|l| std::mem::size_of_val(l.styled_segments()))
-                .sum();
-            let links: usize = doc
-                .lines
-                .iter()
-                .map(|l| {
-                    l.link_hits_arc()
-                        .map_or(0, |a| 16 + std::mem::size_of_val(&**a))
-                })
-                .sum();
-            let boxed = doc.lines.iter().filter(|l| l.has_inline_for_bench()).count();
-            let maps: usize = doc.lines.iter().filter_map(|l| l.offset_map_for_bench()).map(|m| 64 + m.segments.capacity() * 32).sum();
-            let disp: usize = doc.lines.iter().map(|l| l.display_owned_len_for_bench()).sum();
+                .filter(|l| l.has_inline_triggers())
+                .count();
+            let ckpt_bytes = doc
+                .meta
+                .checkpoints
+                .first()
+                .map_or(0, std::mem::size_of_val);
             eprintln!(
-                "  {n} lines ({boxed} with inline box), ParsedLine {} B inline -> {} | hidden {} | pairs {} | segments {} | links(Arc) {} | offset maps {} | display text {} | checkpoints {} x {} B",
+                "  {n} lines ({triggered} trigger-flagged), ParsedLine {} B inline -> {} | inline_cache {cache_entries} entries ({cache_resolved} resolved) | tables {} rows {} | checkpoints {} x {} B",
                 std::mem::size_of::<crate::markdown::parser::ParsedLine>(),
                 sz(n * std::mem::size_of::<crate::markdown::parser::ParsedLine>()),
-                sz(hidden), sz(pairs), sz(segs), sz(links), sz(maps), sz(disp),
+                doc.tables.len(),
+                doc.table_rows.len(),
                 doc.meta.checkpoints.len(),
-                std::mem::size_of_val(&doc.meta.checkpoints[0]),
+                ckpt_bytes,
             );
-            let mut hist = std::collections::BTreeMap::<String, usize>::new();
-            for l in &doc.lines {
-                let h_count = usize::from(l.prefix_hidden) + l.hidden_ranges.len();
-                let key = format!(
-                    "{:?} h{} p{} s{} l{} m{} d{}",
-                    std::mem::discriminant(&l.kind),
-                    h_count,
-                    l.inline_pairs().len(),
-                    l.styled_segments().len(),
-                    l.link_hits().len(),
-                    l.offset_map_for_bench().is_some() as u8,
-                    (l.display_owned_len_for_bench() > 0) as u8
-                );
-                *hist.entry(key).or_default() += 1;
-            }
-            for (k, v) in hist {
-                eprintln!("    {v:>7} x {k}");
-            }
             drop(doc);
             tab.release_parse_cache();
             let parsed = before - live_bytes();
@@ -296,7 +264,9 @@ fn bench_parse_document_large() {
 #[ignore]
 #[std_test]
 fn bench_raw_edit_with_headings() {
-    use crate::model::outline::{outline_items_and_fences_raw, patch_outline_items_raw};
+    use crate::model::outline::{
+        outline_entries_and_fences_raw, patch_outline_entries_raw, OutlinePatch,
+    };
     let mut text = String::new();
     for i in 0..5_000 {
         text.push_str(&format!("# Heading {i}\n"));
@@ -304,14 +274,14 @@ fn bench_raw_edit_with_headings() {
             text.push_str(&format!("Paragraph line {j} inside section {i}.\n"));
         }
     }
-    let (mut items, mut fences) = outline_items_and_fences_raw(&text);
+    let (mut items, mut fences) = outline_entries_and_fences_raw(&text);
     assert_eq!(items.len(), 5_000);
     let edit_pos = text.find("Paragraph line 5").unwrap() + 10;
     let t0 = std::time::Instant::now();
     for step in 0..100usize {
         let pos = edit_pos + step;
         text.insert(pos, 'x');
-        let ok = patch_outline_items_raw(
+        let outcome = patch_outline_entries_raw(
             &mut items,
             &mut fences,
             &text,
@@ -322,14 +292,14 @@ fn bench_raw_edit_with_headings() {
                 if let Some(prev) = prefix_items.last() {
                     prev.line_index
                         + crate::model::text_ops::count_line_endings(
-                            &text.as_bytes()[prev.offset..win_start],
+                            &text.as_bytes()[prev.offset()..win_start],
                         ) as u32
                 } else {
                     crate::model::text_ops::count_line_endings(&text.as_bytes()[..win_start]) as u32
                 }
             },
         );
-        assert!(ok);
+        assert_ne!(outcome, OutlinePatch::Rebuild);
     }
     let dt = t0.elapsed();
     eprintln!(

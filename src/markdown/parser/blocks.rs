@@ -91,8 +91,8 @@ pub(super) fn leading_spaces(line: &str) -> Option<usize> {
 /// Top-level fence at column 0–3: a run of three or more backticks or tildes.
 /// A backtick fence's info string may not contain a backtick; a tilde
 /// fence's may contain anything (CommonMark examples 119–147).
-/// Returns (marker, run length, indent, info).
-pub(super) fn strict_fence_open(line: &str) -> Option<(u8, usize, usize, Option<String>)> {
+/// Returns `(marker, run length, indent, line-relative language range)`.
+pub(super) fn strict_fence_open(line: &str) -> Option<(u8, usize, usize, LineRange)> {
     let indent = leading_spaces(line)?;
     if indent > 3 {
         return None;
@@ -114,13 +114,20 @@ pub(super) fn strict_fence_open(line: &str) -> Option<(u8, usize, usize, Option<
     if marker == b'`' && rest.contains('`') {
         return None;
     }
-    let info = rest.trim_matches(|ch: char| ch == ' ' || ch == '\t');
-    let info = if info.is_empty() {
-        None
+    let mut info_start = end;
+    while info_start < bytes.len() && matches!(bytes[info_start], b' ' | b'\t') {
+        info_start += 1;
+    }
+    let mut info_end = bytes.len();
+    while info_end > info_start && matches!(bytes[info_end - 1], b' ' | b'\t') {
+        info_end -= 1;
+    }
+    let lang = if info_start < info_end {
+        LineRange::new(info_start as u32, info_end as u32)
     } else {
-        Some(info.to_string())
+        LineRange::new(0, 0)
     };
-    Some((marker, len, indent, info))
+    Some((marker, len, indent, lang))
 }
 
 /// ` ``` aa ``` ` at column 0–3 is not a fence. Callers must not fall through to red's trim rule.
@@ -181,8 +188,8 @@ impl InListOrQuoteTracker {
     }
 
     #[inline]
-    pub(crate) fn push(&mut self, kind: &LineKind) {
-        *self = match (&*self, kind) {
+    pub(crate) fn push(&mut self, kind: LineKind) {
+        *self = match (*self, kind) {
             (_, LineKind::ListItem { .. } | LineKind::Blockquote) => Self::AfterListOrQuote,
             (Self::AfterListOrQuote, LineKind::Empty) => Self::AfterListOrQuoteBlank,
             (Self::AfterListOrQuoteOther, LineKind::Empty) => Self::None,
@@ -202,7 +209,7 @@ impl InListOrQuoteTracker {
 pub(crate) fn in_list_or_quote(lines: &[ParsedLine]) -> bool {
     let mut saw_blank = false;
     for line in lines.iter().rev() {
-        match &line.kind {
+        match line.kind() {
             LineKind::Empty => saw_blank = true,
             LineKind::ListItem { .. } | LineKind::Blockquote => return true,
             LineKind::Paragraph
@@ -308,124 +315,40 @@ pub(crate) fn atx_display_content_range(line: &str) -> Option<(u8, std::ops::Ran
 }
 
 pub(super) fn fence_marker_line(
-    index: usize,
     source: std::ops::Range<usize>,
     line: &str,
-    kind: LineKind,
+    lang: LineRange,
+    opening: bool,
     quote_depth: u8,
 ) -> ParsedLine {
-    ParsedLine {
-        line_index: index as u32,
+    ParsedLine::new(
         source,
-        content_end: line.len() as u32,
-        prefix_len: line.len() as u32,
+        line.len() as u32,
         quote_depth,
-        inner_quote_depth: 0,
-        prefix_hidden: !line.is_empty(),
-        kind,
-        hidden_ranges: Box::default(),
-        inline: None,
-    }
+        0,
+        !line.is_empty(),
+        false,
+        LineKind::CodeFence { lang, opening },
+        line.len() as u32,
+    )
 }
 
 pub(super) fn code_content_line(
-    index: usize,
     source: std::ops::Range<usize>,
     line: &str,
     strip: usize,
     quote_depth: u8,
 ) -> ParsedLine {
-    ParsedLine {
-        line_index: index as u32,
+    ParsedLine::new(
         source,
-        content_end: line.len() as u32,
-        prefix_len: strip as u32,
+        strip as u32,
         quote_depth,
-        inner_quote_depth: 0,
-        prefix_hidden: strip > 0,
-        kind: LineKind::CodeLine,
-        hidden_ranges: Box::default(),
-        inline: None,
-    }
-}
-
-pub(super) fn atx_line(
-    index: usize,
-    source: std::ops::Range<usize>,
-    line: &str,
-    level: u8,
-    content: std::ops::Range<usize>,
-    ref_index: &RefIndex,
-    scratch: &mut InlineScratch,
-) -> ParsedLine {
-    let prefix_len = content.start as u32;
-    if content.is_empty() {
-        scratch.raw_hidden.clear();
-        scratch.styled_segments.clear();
-        if content.start > 0 {
-            scratch.raw_hidden.push(0..content.start);
-        }
-        if content.end < line.len() {
-            scratch.raw_hidden.push(content.end..line.len());
-        }
-        merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-        let display_text_owned = build_display(line, content.start, &scratch.merged_hidden, &[]);
-        let (prefix_hidden, hidden_ranges) = pack_hidden_ranges(prefix_len, &scratch.merged_hidden);
-        return ParsedLine {
-            line_index: index as u32,
-            source,
-            content_end: content.end as u32,
-            prefix_len,
-            quote_depth: 0,
-            inner_quote_depth: 0,
-            prefix_hidden,
-            kind: LineKind::Heading { level },
-            hidden_ranges,
-            inline: LineInline::boxed_slices(
-                &[],
-                &mut scratch.styled_segments,
-                display_text_owned,
-                &mut scratch.substitutions,
-            ),
-        };
-    }
-    parse_inline_syntax(
-        &line[content.start..content.end],
-        content.start,
-        ref_index,
-        scratch,
-    );
-    if content.start > 0 {
-        scratch.raw_hidden.push(0..content.start);
-    }
-    if content.end < line.len() {
-        scratch.raw_hidden.push(content.end..line.len());
-    }
-    merge_line_ranges_into(&mut scratch.raw_hidden, &mut scratch.merged_hidden);
-    let display_text_owned = build_display(
-        line,
-        content.start,
-        &scratch.merged_hidden,
-        &scratch.substitutions,
-    );
-    let (prefix_hidden, hidden_ranges) = pack_hidden_ranges(prefix_len, &scratch.merged_hidden);
-    ParsedLine {
-        line_index: index as u32,
-        source,
-        content_end: content.end as u32,
-        prefix_len,
-        quote_depth: 0,
-        inner_quote_depth: 0,
-        prefix_hidden,
-        kind: LineKind::Heading { level },
-        hidden_ranges,
-        inline: LineInline::boxed_slices(
-            &scratch.inline_pairs,
-            &mut scratch.styled_segments,
-            display_text_owned,
-            &mut scratch.substitutions,
-        ),
-    }
+        0,
+        strip > 0,
+        false,
+        LineKind::CodeLine,
+        line.len() as u32,
+    )
 }
 
 /// Tab, VT, FF, or space. Pulldown `is_ascii_whitespace_no_nl`.
