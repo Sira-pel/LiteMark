@@ -2389,6 +2389,35 @@ impl RawRowIndex {
         }
     }
 
+    /// A rescan can split a block a few rows before the retained tail. Join
+    /// the two blocks if they fit, so repeated edits don't leave a checkpoint
+    /// for every inserted line.
+    fn merge_blocks_at(&mut self, index: usize) {
+        if index == 0 || index >= self.blocks.len() {
+            return;
+        }
+        let before = self.blocks[index - 1];
+        let after = self.blocks[index];
+        // Keep the first line-start checkpoint after a long wrapped line.
+        if before.mid_line && !after.mid_line {
+            return;
+        }
+        let (end_line, end_row) =
+            self.blocks
+                .get(index + 1)
+                .map_or((self.total_lines, self.total_rows), |end| {
+                    (
+                        end.line_start as usize + usize::from(end.mid_line),
+                        end.row_start as usize,
+                    )
+                });
+        if end_line - before.line_start as usize <= RAW_BLOCK_LINES
+            && end_row - before.row_start as usize <= RAW_BLOCK_ROWS
+        {
+            self.blocks.remove(index);
+        }
+    }
+
     /// Incrementally patch this index after `old_range` was replaced with `new_len`
     /// bytes in `content`. Returns `None` if a full rebuild is required.
     pub fn patch(
@@ -2471,6 +2500,7 @@ impl RawRowIndex {
             }
             self.total_rows = ((self.total_rows as isize + row_delta) as usize).max(1);
             self.total_lines = ((self.total_lines as isize + line_delta) as usize).max(1);
+            self.merge_blocks_at(tail);
         } else {
             let (fresh, next_row, next_line) = scan_raw_blocks_range(
                 content,
@@ -2487,6 +2517,7 @@ impl RawRowIndex {
             self.total_rows = next_row.max(1);
             self.total_lines = (next_line as usize).max(1);
         }
+        self.merge_blocks_at(first_blk);
         self.content_len = bytes.len();
         Some(())
     }
@@ -3115,6 +3146,27 @@ mod tests {
             idx = RawRowIndex::build(&edge, 80, 4, &widths);
         }
         verify(&idx, &edge, 80, 4);
+    }
+
+    #[test]
+    fn raw_row_index_keeps_checkpoints_compact_after_repeated_line_inserts() {
+        let widths = CharWidths::uniform();
+        let mut text = "short line\r\n".repeat(4096);
+        let mut index = RawRowIndex::build(&text, 80, 4, &widths);
+        for _ in 0..512 {
+            text.insert_str(0, "\r\n");
+            index.patch(&text, 0..0, 2, &widths).unwrap();
+        }
+        let rebuilt = RawRowIndex::build(&text, 80, 4, &widths);
+        assert!(
+            index.blocks.len() <= rebuilt.blocks.len() + 1,
+            "incremental: {}, full rebuild: {}",
+            index.blocks.len(),
+            rebuilt.blocks.len()
+        );
+        let mut rows = Vec::new();
+        index.for_each_row_in_range(0..index.len(), &text, &widths, |_, row, _| rows.push(row));
+        assert_eq!(rows, raw_rows_measured(&text, 80, 4, &widths));
     }
 
     /// Lines that wrap to far more than one block's rows get checkpoints
