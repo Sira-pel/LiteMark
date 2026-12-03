@@ -207,6 +207,81 @@ fn entity_input_handler_handles_reversed_utf16_ranges() {
 }
 
 #[std_test]
+fn committing_ime_punctuation_replaces_the_preedit_literally() {
+    let content = "🦀 tail";
+    for mode in [ViewMode::Raw, ViewMode::Wysiwyg] {
+        let (view, mut cx) = cx_new_wysiwyg(content, "🦀".len());
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.settings.view_mode = mode;
+                app.replace_and_mark_text_in_range(None, "(", Some(1..1), window, cx);
+                assert_eq!(app.marked_text_range(window, cx), Some(2..3));
+
+                app.replace_text_in_range(None, "(", window, cx);
+                let tab = app.active_tab_mut().unwrap();
+                assert_eq!(tab.content, "🦀( tail");
+                assert_eq!(tab.selection_range(), 5..5);
+                assert!(tab.marked_range.is_none());
+                assert!(tab.undo());
+                assert_eq!(tab.content, content);
+            });
+        });
+    }
+}
+
+#[std_test]
+fn platform_newline_replaces_the_requested_utf16_range() {
+    let (view, mut cx) = cx_new_wysiwyg("🦀 text\r\nsecond", 0);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.replace_text_in_range(Some(3..7), "\n", window, cx);
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.content, "🦀 \r\n\r\nsecond");
+            assert_eq!(tab.selection_range(), 7..7);
+        });
+    });
+}
+
+#[std_test]
+fn modal_prompt_blocks_ime_preedit_in_the_editor() {
+    let (view, mut cx) = cx_new_wysiwyg("# Note", 6);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.prompt = Some(Prompt::CloseWindow);
+            app.replace_and_mark_text_in_range(None, "ខ្មែរ", None, window, cx);
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.content, "# Note");
+            assert!(tab.marked_range.is_none());
+            assert!(!tab.is_modified);
+        });
+    });
+}
+
+#[std_test]
+fn cancelling_ime_before_a_picture_removes_its_temporary_line() {
+    let content = "![cat](cat.png)\r\nnext";
+    let (view, mut cx) = cx_new_wysiwyg(content, 0);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            let preedit = "ខ្មែរ";
+            app.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+            assert_eq!(
+                app.active_tab().unwrap().content,
+                format!("{preedit}\r\n{content}")
+            );
+            let marked = app.marked_text_range(window, cx).unwrap();
+            app.replace_text_in_range(Some(marked), "", window, cx);
+            let tab = app.active_tab_mut().unwrap();
+            assert_eq!(tab.content, content);
+            assert_eq!(tab.selection_range(), 0..0);
+            assert!(tab.marked_range.is_none());
+            assert!(tab.ime_opened_line.is_none());
+            assert!(!tab.undo());
+        });
+    });
+}
+
+#[std_test]
 fn task_checkbox_click_handles_tab_checkbox() {
     assert_eq!(
         crate::markdown::parser::checkbox_click_replacement("[\t]"),
