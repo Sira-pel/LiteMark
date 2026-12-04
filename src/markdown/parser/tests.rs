@@ -3504,6 +3504,20 @@ fn display_of(md: &str, line: usize) -> String {
         .to_string()
 }
 
+#[test]
+fn unmatched_stars_on_a_long_line_keep_valid_emphasis() {
+    let stars = "* ".repeat(300_000);
+    let markdown = format!("text {stars}**bold** and *italic*");
+    let parsed = parse_document(&markdown);
+    let line = parsed.resolve_line(0, &markdown);
+    assert_eq!(
+        line.display_text(&markdown),
+        format!("text {stars}bold and italic")
+    );
+    let pairs: Vec<_> = line.inline_pairs().map(|pair| pair.kind).collect();
+    assert_eq!(pairs, [InlineTagKind::Bold, InlineTagKind::Italic]);
+}
+
 /// Already-parsed pairs must not be re-synthesized when `base > 0`.
 /// Line 2, list items, headings, quotes, and table cells all use a
 /// non-zero base; without adding it, outer underline is overwritten.

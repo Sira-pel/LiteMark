@@ -3662,6 +3662,10 @@ fn find_synth_delim(bytes: &[u8]) -> Option<usize> {
     }
 }
 
+fn is_synth_delim(byte: u8) -> bool {
+    matches!(byte, b'*' | b'~' | b'`' | b'=' | b'_')
+}
+
 /// Delimiter runs that pulldown's emphasis matching rejected (or that pulldown
 /// does not parse natively, like `==highlight==`) can still be what the user
 /// typed. Two rules reject valid-looking pairs: the flanking punctuation
@@ -3684,15 +3688,16 @@ fn synthesize_flanking_pairs(
     let Some(first_delim) = find_synth_delim(bytes) else {
         return;
     };
+    // After the first hit, walk each gap once. Running the two SIMD searches
+    // again for every gap would scan the remaining suffix repeatedly when
+    // it only contains delimiters from one of the two groups.
     // Zero-alloc pre-pass: if fewer than 2 delimiter runs are uncovered by
     // pulldown-cmark, synthesis cannot form a pair.
     let mut uncovered = 0usize;
     let mut scan = first_delim;
     while scan < bytes.len() {
         let b = bytes[scan];
-        if (b == b'*' || b == b'~' || b == b'`' || b == b'=' || b == b'_')
-            && !is_escaped_delim(input, scan)
-        {
+        if is_synth_delim(b) && !is_escaped_delim(input, scan) {
             let start = scan;
             while scan < bytes.len() && bytes[scan] == b && !is_escaped_delim(input, scan) {
                 scan += 1;
@@ -3711,7 +3716,7 @@ fn synthesize_flanking_pairs(
                 }
             }
         } else {
-            match find_synth_delim(&bytes[scan + 1..]) {
+            match bytes[scan + 1..].iter().copied().position(is_synth_delim) {
                 Some(rel) => scan = scan + 1 + rel,
                 None => break,
             }
@@ -3726,9 +3731,7 @@ fn synthesize_flanking_pairs(
     let mut i = first_delim;
     while i < bytes.len() {
         let b = bytes[i];
-        if (b == b'*' || b == b'~' || b == b'`' || b == b'=' || b == b'_')
-            && !is_escaped_delim(input, i)
-        {
+        if is_synth_delim(b) && !is_escaped_delim(input, i) {
             let start = i;
             while i < bytes.len() && bytes[i] == b && !is_escaped_delim(input, i) {
                 i += 1;
@@ -3740,7 +3743,7 @@ fn synthesize_flanking_pairs(
                 continue;
             }
             runs.push((start, i, b));
-        } else if let Some(rel) = find_synth_delim(&bytes[i + 1..]) {
+        } else if let Some(rel) = bytes[i + 1..].iter().copied().position(is_synth_delim) {
             i = i + 1 + rel;
         } else {
             break;
