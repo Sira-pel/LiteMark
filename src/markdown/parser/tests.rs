@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn setext_underline_edits_reparse_the_title_across_a_checkpoint() {
+    let mut text = "\n".repeat(CHECKPOINT_EVERY - 1);
+    text.push_str("Title\n===\n\nTail");
+    let mut doc = parse_document(&text);
+    let title_idx = CHECKPOINT_EVERY - 1;
+    assert!(matches!(
+        doc.lines[title_idx].kind(),
+        LineKind::Heading { level: 1 }
+    ));
+    assert_eq!(
+        doc.visible_text(&text, 0..text.len()),
+        format!("{}Title\n\nTail", "\n".repeat(title_idx))
+    );
+
+    let marker = text.find("===").unwrap();
+    for replacement in ["plain", "---", "==="] {
+        let end = marker + text[marker..].find('\n').unwrap();
+        text.replace_range(marker..end, replacement);
+        doc.apply_edit(&text, marker..end, replacement.len());
+        assert_eq!(doc.lines, parse_document(&text).lines);
+    }
+}
+
+#[test]
 fn plain_inline_shortcut_matches_pulldown() {
     let named = [
         "Plain prose, with commas; colons: and (parens).",
@@ -496,6 +520,7 @@ fn leaf_kind_token(line: &ParsedLine, md: &str) -> String {
         LineKind::Frontmatter { delimiter: true } => "fm-delim".to_string(),
         LineKind::Frontmatter { delimiter: false } => "fm".to_string(),
         LineKind::TableDelimiter => "tdelim".to_string(),
+        LineKind::SetextUnderline => "setext".to_string(),
         LineKind::TableRow { .. } => "row".to_string(),
     }
 }
@@ -1098,13 +1123,13 @@ fn leaf_block_cases() -> Vec<(&'static str, &'static str, Vec<LeafExpect>)> {
             vec![leaf("p", "Foo", "Foo"), leaf("hr", "", "- - -")],
         ),
         (
-            "four-dashes-after-paragraph-stay-text",
+            "four-dashes-after-paragraph-make-setext-headings",
             "Foo\n ----\nFoo\n   ----      ",
             vec![
-                leaf("p", "Foo", "Foo"),
-                leaf("hr", "", " ----"),
-                leaf("p", "Foo", "Foo"),
-                leaf("hr", "", "   ----      "),
+                leaf("h2", "Foo", "Foo"),
+                leaf("setext", "", " ----"),
+                leaf("h2", "Foo", "Foo"),
+                leaf("setext", "", "   ----      "),
             ],
         ),
         (
@@ -1350,6 +1375,7 @@ fn kind_report(md: &str, doc: &ParsedDocument, line: &ParsedLine) -> String {
         LineKind::HorizontalRule => "HorizontalRule".to_string(),
         LineKind::Frontmatter { delimiter } => format!("Frontmatter delimiter={delimiter}"),
         LineKind::TableDelimiter => "TableDelimiter".to_string(),
+        LineKind::SetextUnderline => "SetextUnderline".to_string(),
         LineKind::TableRow { is_header, .. } => {
             let col_count = doc.table_row_ref(line).map_or(0, |r| r.col_count());
             format!("TableRow header={is_header} cells={col_count}")
@@ -2128,6 +2154,7 @@ fn shape_of(markdown: &str) -> String {
             LineKind::HorizontalRule => "HorizontalRule".to_string(),
             LineKind::Frontmatter { delimiter } => format!("Frontmatter delimiter={delimiter}"),
             LineKind::TableDelimiter => "TableDelimiter".to_string(),
+            LineKind::SetextUnderline => "SetextUnderline".to_string(),
             LineKind::TableRow { is_header, .. } => {
                 let row = doc.table_row_ref(&line).expect("table row metadata");
                 let texts = row
@@ -2529,8 +2556,8 @@ fn table_membership_kinds_and_cells() {
         "delim-no-pipe-dash",
         "foo\n---\nbar",
         &[
-            r#"line[0] Paragraph display="foo" code=[]"#,
-            r#"line[1] HorizontalRule display="" code=[]"#,
+            r#"line[0] Heading level=2 display="foo" code=[]"#,
+            r#"line[1] SetextUnderline display="" code=[]"#,
             r#"line[2] Paragraph display="bar" code=[]"#,
         ],
         false,

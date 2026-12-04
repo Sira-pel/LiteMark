@@ -1,7 +1,10 @@
 //! The note outline: the headings of a Markdown document, read from the
 //! parse the editor already keeps, so nothing is parsed again for it.
 
-use crate::markdown::{atx_display_content_range, parse_document, LineKind, ParsedDocument};
+use crate::markdown::{
+    atx_display_content_range, exact_thematic_break, parse_document, setext_underline_level,
+    LineKind, ParsedDocument,
+};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// One heading of the outline.
@@ -50,7 +53,7 @@ pub enum OutlinePatch {
     ShiftedOnly,
     /// One or more headings were added, removed, or edited.
     HeadingsChanged,
-    /// Fence structure may have changed; caller must rebuild from scratch.
+    /// The edit may have changed heading or fence structure outside its line window.
     Rebuild,
 }
 
@@ -64,24 +67,8 @@ pub fn heading_display_text(content: &str, offset: usize) -> std::borrow::Cow<'_
     };
     let line_end = memchr::memchr2(b'\n', b'\r', rest.as_bytes()).unwrap_or(rest.len());
     let line = &rest[..line_end];
-    let Some((_, content_range)) = atx_display_content_range(line) else {
-        return std::borrow::Cow::Borrowed(line.trim());
-    };
-    let raw = &line[content_range];
-    if !raw_heading_needs_inline_parse(raw) {
-        std::borrow::Cow::Borrowed(raw.trim())
-    } else {
-        let parsed = parse_document(line);
-        std::borrow::Cow::Owned(if parsed.lines.is_empty() {
-            String::new()
-        } else {
-            parsed
-                .resolve_line(0, line)
-                .display_text(line)
-                .trim()
-                .to_string()
-        })
-    }
+    let raw = atx_display_content_range(line).map_or(line, |(_, range)| &line[range]);
+    parse_heading_title(line, raw)
 }
 
 /// Extract an [`OutlineEntry`]'s display title, borrowing zero-copy for plain
@@ -99,10 +86,7 @@ pub fn heading_display_text_in<'a>(
     };
     let line_end = memchr::memchr2(b'\n', b'\r', rest.as_bytes()).unwrap_or(rest.len());
     let line = &rest[..line_end];
-    let Some((_, content_range)) = atx_display_content_range(line) else {
-        return std::borrow::Cow::Borrowed(line.trim());
-    };
-    let raw = &line[content_range];
+    let raw = atx_display_content_range(line).map_or(line, |(_, range)| &line[range]);
     if !raw_heading_needs_inline_parse(raw) {
         return std::borrow::Cow::Borrowed(raw.trim());
     }
@@ -115,11 +99,18 @@ pub fn heading_display_text_in<'a>(
             }
         }
     }
-    let single = parse_document(line);
-    std::borrow::Cow::Owned(if single.lines.is_empty() {
+    parse_heading_title(line, raw)
+}
+
+fn parse_heading_title<'a>(line: &'a str, raw: &'a str) -> std::borrow::Cow<'a, str> {
+    if !raw_heading_needs_inline_parse(raw) {
+        return std::borrow::Cow::Borrowed(raw.trim());
+    }
+    let parsed = parse_document(line);
+    std::borrow::Cow::Owned(if parsed.lines.is_empty() {
         String::new()
     } else {
-        single
+        parsed
             .resolve_line(0, line)
             .display_text(line)
             .trim()
@@ -404,10 +395,19 @@ fn sat_u32(v: usize) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
 }
 
-/// Lightweight ATX heading scan for Raw mode that skips building a full AST.
+/// Lightweight heading scan for Raw mode that skips building a full AST.
 #[cfg(test)]
 pub fn outline_items_raw(content: &str) -> Vec<OutlineItem> {
     outline_items_and_fences_raw(content).0
+}
+
+fn raw_line_bounds(bytes: &[u8], start: usize, end: usize) -> (usize, usize) {
+    let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[start..end]) else {
+        return (end, end);
+    };
+    let line_end = start + rel;
+    let crlf = bytes[line_end] == b'\r' && bytes.get(line_end + 1) == Some(&b'\n');
+    (line_end, (line_end + 1 + usize::from(crlf)).min(end))
 }
 
 fn scan_raw_entries_range(
@@ -421,26 +421,20 @@ fn scan_raw_entries_range(
     let bytes = content.as_bytes();
     let mut pos = start;
     let mut open_fence: Option<(u8, usize, usize, usize)> = None;
+    let mut after_block = start == 0;
+    let mut setext_underline = false;
+    let frontmatter_end = if start == 0 {
+        crate::markdown::engine::detect_frontmatter(content).map_or(0, |fm| fm.byte_end)
+    } else {
+        0
+    };
 
     while pos < end {
         let line_start = pos;
-        let line_end = match memchr::memchr2(b'\n', b'\r', &bytes[pos..end]) {
-            Some(rel) => pos + rel,
-            None => end,
-        };
-        let line_next = if line_end < end {
-            if bytes[line_end] == b'\r'
-                && bytes.get(line_end + 1) == Some(&b'\n')
-                && line_end + 1 < end
-            {
-                line_end + 2
-            } else {
-                line_end + 1
-            }
-        } else {
-            end
-        };
+        let (line_end, line_next) = raw_line_bounds(bytes, pos, end);
         let line = &content[line_start..line_end];
+        let can_start_setext = after_block && line_start >= frontmatter_end;
+        after_block = std::mem::take(&mut setext_underline);
 
         if let Some((marker, open_len, open_start, open_end)) = open_fence {
             if let Some((ch, len, rest)) = leading_fence_info(line) {
@@ -453,41 +447,55 @@ fn scan_raw_entries_range(
                         close_end: sat_u32(line_next),
                     });
                     open_fence = None;
+                    after_block = true;
                 }
             }
         } else {
-            // Fast-skip lines that cannot start a fence or an ATX heading.
             let first_non_ws = line.bytes().find(|&b| b != b' ' && b != b'\t');
+            let mut heading = None;
             if matches!(first_non_ws, Some(b'#' | b'`' | b'~')) {
                 if let Some((ch, len, rest)) = leading_fence_info(line) {
                     if ch == b'~' || !rest.as_bytes().contains(&b'`') {
                         open_fence = Some((ch, len, line_start, line_next));
                     }
-                } else if let Some((level, content_range)) = atx_display_content_range(line) {
-                    let raw = &line[content_range];
-                    let char_len = if !raw_heading_needs_inline_parse(raw) {
-                        raw.trim().chars().count()
-                    } else {
-                        let parsed = parse_document(line);
-                        if parsed.lines.is_empty() {
-                            0
-                        } else {
-                            parsed
-                                .resolve_line(0, line)
-                                .display_text(line)
-                                .trim()
-                                .chars()
-                                .count()
-                        }
-                    };
-                    items.push(OutlineEntry {
-                        offset: sat_u32(line_start),
-                        line_index,
-                        char_len: char_len.min(u16::MAX as usize) as u16,
-                        level,
-                    });
+                } else if let Some((level, range)) = atx_display_content_range(line) {
+                    heading = Some((level, &line[range]));
                 }
             }
+            if heading.is_none()
+                && open_fence.is_none()
+                && can_start_setext
+                && first_non_ws.is_some()
+                && !after_block
+                && line_next < end
+            {
+                let (next_end, _) = raw_line_bounds(bytes, line_next, end);
+                if let Some(level) = setext_underline_level(&content[line_next..next_end]) {
+                    let candidate = parse_document(&content[line_start..next_end]);
+                    if candidate
+                        .lines
+                        .get(1)
+                        .is_some_and(|line| matches!(line.kind(), LineKind::SetextUnderline))
+                    {
+                        heading = Some((level, line));
+                        setext_underline = true;
+                    }
+                }
+            }
+            if let Some((level, raw)) = heading {
+                let char_len = parse_heading_title(line, raw).chars().count();
+                items.push(OutlineEntry {
+                    offset: sat_u32(line_start),
+                    line_index,
+                    char_len: char_len.min(u16::MAX as usize) as u16,
+                    level,
+                });
+            }
+            after_block |= heading.is_some()
+                || first_non_ws.is_none()
+                || (matches!(first_non_ws, Some(b'-' | b'*' | b'_'))
+                    && exact_thematic_break(line, 0))
+                || (line_start < frontmatter_end && line_next == frontmatter_end);
         }
 
         line_index += 1;
@@ -509,7 +517,7 @@ fn scan_raw_entries_range(
     (items, fences)
 }
 
-/// Lightweight compact ATX heading + fence scan for Raw mode (zero per-heading
+/// Lightweight compact heading + fence scan for Raw mode (zero per-heading
 /// `String` allocations).
 pub fn outline_entries_and_fences_raw(content: &str) -> (Vec<OutlineEntry>, Vec<RawFence>) {
     let (mut items, mut fences) = scan_raw_entries_range(content, 0, content.len(), 0);
@@ -651,6 +659,28 @@ pub fn patch_outline_entries_raw(
 
     let first_ix = items.partition_point(|it| it.offset() < win_start);
     let end_ix = items.partition_point(|it| it.offset() < old_win_end);
+    // A Setext heading depends on the two lines around its title. Rebuild if
+    // the edit can affect a nearby underline or removed an old one entirely.
+    let prev_end = win_start - crate::model::text_ops::line_ending_len_before(content, win_start);
+    if first_ix > 0 && win_start > 0 {
+        let prev = items[first_ix - 1].offset();
+        if prev == crate::model::text_ops::line_start_at(content, prev_end)
+            && atx_display_content_range(&content[prev..prev_end]).is_none()
+        {
+            return OutlinePatch::Rebuild;
+        }
+    }
+    let mut probe = win_start;
+    let (_, following) = raw_line_bounds(bytes, new_win_end, bytes.len());
+    let (_, probe_end) = raw_line_bounds(bytes, following, bytes.len());
+    while probe < probe_end {
+        let (end, next) = raw_line_bounds(bytes, probe, probe_end);
+        if setext_underline_level(&content[probe..end]).is_some() {
+            return OutlinePatch::Rebuild;
+        }
+        probe = next;
+    }
+
     let base_line = line_index_at(&items[..first_ix], win_start);
     let (new_items, _) = scan_raw_entries_range(content, win_start, new_win_end, base_line);
 
@@ -900,10 +930,46 @@ mod tests {
     }
 
     #[test]
-    fn setext_underlines_are_not_headings() {
-        // The editor's parser only knows `#` headings, so the outline
-        // matches what the editor itself shows as a heading.
-        assert!(items("Title\n=====\n").is_empty());
+    fn setext_headings_appear_in_both_outlines() {
+        let text = "**First**\r\n===\r\nSecond\n---\n\n---\n\n```\nCode\n===\n```\n";
+        let rendered = items(text);
+        assert_eq!(rendered, outline_items_raw(text));
+        assert_eq!(rendered.len(), 2);
+        assert_eq!((rendered[0].level, rendered[0].text.as_str()), (1, "First"));
+        assert_eq!(
+            (rendered[1].level, rendered[1].text.as_str()),
+            (2, "Second")
+        );
+    }
+
+    #[test]
+    fn raw_outline_rebuilds_when_an_edited_underline_changes_a_heading() {
+        let (mut entries, mut fences) = outline_entries_and_fences_raw("Title\n---\nnext");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            patch_outline_entries_raw(
+                &mut entries,
+                &mut fences,
+                "Title\nnext",
+                6..10,
+                0,
+                -1,
+                |_, _| 1,
+            ),
+            OutlinePatch::Rebuild
+        );
+        assert_eq!(
+            patch_outline_entries_raw(
+                &mut Vec::new(),
+                &mut fences,
+                "Title\n---\nnext",
+                6..6,
+                4,
+                1,
+                |_, _| 1,
+            ),
+            OutlinePatch::Rebuild
+        );
     }
 
     #[test]

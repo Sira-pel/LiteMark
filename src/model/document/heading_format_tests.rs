@@ -25,6 +25,28 @@ fn inline_formats_work_on_headings_in_both_modes() {
 }
 
 #[test]
+fn block_formats_toggle_or_convert_setext_headings_without_leftover_markers() {
+    for mode in [ViewMode::Raw, ViewMode::Wysiwyg] {
+        assert_eq!(run("Title\n===", 0..5, &["h1"], mode), "Title");
+        assert_eq!(
+            run("Title\r\n---\r\nBody", 0..5, &["h1"], mode),
+            "# Title\r\nBody"
+        );
+        assert_eq!(
+            run("Title\r\n===\r\nBody", 0..16, &["ul"], mode),
+            "- Title\r\n- Body"
+        );
+    }
+}
+
+#[test]
+fn divider_command_inserts_a_rule_after_selected_text() {
+    assert_eq!(run("Title", 0..5, &["hr"], ViewMode::Wysiwyg), "Title\n***");
+    let parsed = parse_document("Title\n***");
+    assert!(matches!(parsed.lines[1].kind(), LineKind::HorizontalRule));
+}
+
+#[test]
 fn heading_format_toggles_off_and_can_be_unformatted_in_parts() {
     for mode in [ViewMode::Raw, ViewMode::Wysiwyg] {
         assert_eq!(

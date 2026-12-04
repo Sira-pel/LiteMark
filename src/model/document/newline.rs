@@ -62,13 +62,18 @@ impl DocumentTab {
             return None;
         }
         let parsed = self.parsed();
-        let line = parsed.resolve_line_at_offset(range.start, &self.content)?;
+        let idx = parsed.line_index_at(range.start)?;
+        let line = parsed.resolve_line(idx, &self.content);
         let vend = visible_line_end(&line, self.view_mode);
-        if range.start == vend && vend < line.source_end() {
-            Some(line.source_end())
-        } else {
-            None
+        if range.start != vend {
+            return None;
         }
+        if let Some(underline) = parsed.lines.get(idx + 1) {
+            if matches!(underline.kind(), LineKind::SetextUnderline) {
+                return Some(underline.source_end());
+            }
+        }
+        (vend < line.source_end()).then(|| line.source_end())
     }
 
     /// Enter at the end of an opening code fence that has no closing fence:

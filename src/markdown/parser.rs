@@ -331,6 +331,7 @@ pub enum LineKind {
     Heading {
         level: u8,
     }, // 1..=6
+    SetextUnderline,
     Blockquote,
     ListItem {
         ordered: bool,
@@ -1123,6 +1124,7 @@ const KIND_HORIZONTAL_RULE: u8 = 7;
 const KIND_FRONTMATTER: u8 = 8;
 const KIND_TABLE_DELIMITER: u8 = 9;
 const KIND_TABLE_ROW: u8 = 10;
+const KIND_SETEXT_UNDERLINE: u8 = 11;
 
 const FLAG_PREFIX_HIDDEN: u8 = 1 << 0;
 const FLAG_HAS_INLINE_TRIGGERS: u8 = 1 << 1;
@@ -1201,6 +1203,7 @@ impl ParsedLine {
             LineKind::Empty => (KIND_EMPTY, [0, 0]),
             LineKind::Paragraph => (KIND_PARAGRAPH, [0, 0]),
             LineKind::Heading { level } => (KIND_HEADING, [level as u32, heading_content_end]),
+            LineKind::SetextUnderline => (KIND_SETEXT_UNDERLINE, [0, 0]),
             LineKind::Blockquote => (KIND_BLOCKQUOTE, [0, 0]),
             LineKind::ListItem {
                 ordered,
@@ -1302,6 +1305,7 @@ impl ParsedLine {
             KIND_HEADING => LineKind::Heading {
                 level: self.kind_data[0] as u8,
             },
+            KIND_SETEXT_UNDERLINE => LineKind::SetextUnderline,
             KIND_BLOCKQUOTE => LineKind::Blockquote,
             KIND_LIST_ITEM => {
                 let ordered = (self.flags & FLAG_KIND_B0) != 0;
@@ -2559,7 +2563,9 @@ impl ParsedDocument {
             let ending = &content
                 [range.start.clamp(line_end, next_start)..range.end.clamp(line_end, next_start)];
             match line.kind() {
-                LineKind::CodeFence { .. } | LineKind::HorizontalRule => continue,
+                LineKind::CodeFence { .. }
+                | LineKind::HorizontalRule
+                | LineKind::SetextUnderline => continue,
                 LineKind::TableRow { .. } | LineKind::TableDelimiter => {
                     out.push_str(&content[clip]);
                 }
@@ -5077,6 +5083,8 @@ pub struct ParseState {
     /// The previous line ends a block (or there is none): indented code may
     /// start here.
     prev_ends_block: bool,
+    /// The previous line was recognized as a Setext heading with this underline.
+    setext_underline: bool,
     /// The last non-blank line is code, so an indented line continues it.
     last_content_is_code: bool,
 }
@@ -5093,6 +5101,7 @@ impl Default for ParseState {
             frontmatter_close: u32::MAX,
             tracker: InListOrQuoteTracker::default(),
             prev_ends_block: true,
+            setext_underline: false,
             last_content_is_code: false,
         }
     }
@@ -5302,6 +5311,7 @@ fn parse_lines(
             quote_list_walk,
             frontmatter_close,
             prev_ends_block,
+            setext_underline,
             last_content_is_code,
         } = &mut *state;
         macro_rules! push_line {
@@ -5318,6 +5328,7 @@ fn parse_lines(
                     k,
                     LineKind::Empty
                         | LineKind::Heading { .. }
+                        | LineKind::SetextUnderline
                         | LineKind::HorizontalRule
                         | LineKind::Frontmatter { .. }
                         | LineKind::CodeLine
@@ -5335,6 +5346,21 @@ fn parse_lines(
         let line_source = line_start..line_end;
         let trimmed = line.trim();
         let (_, indent_cols) = split_indent(line);
+
+        if std::mem::take(setext_underline) {
+            list_walk.note_block(line);
+            push_line!(ParsedLine::new(
+                line_source,
+                line.len() as u32,
+                0,
+                0,
+                true,
+                false,
+                LineKind::SetextUnderline,
+                line.len() as u32,
+            ));
+            continue;
+        }
 
         // YAML frontmatter at line 0 (`---\n...\n---`).
         if i == 0 && *frontmatter_close == u32::MAX {
@@ -5786,7 +5812,27 @@ fn parse_lines(
                 }
             }
         } else {
-            list_walk.note_paragraph();
+            // A single paragraph line followed by an underline is a heading.
+            // Fences, tables, lists, and quotes were handled above.
+            let setext = (after_block
+                && indent_cols <= 3
+                && list_walk.thematic_parent_col(line) == 0
+                && !is_html_block_start(line.trim_start_matches([' ', '\t']))
+                && !rich::is_ref_def_candidate(line))
+            .then(|| {
+                raw_lines
+                    .get(local + 1)
+                    .and_then(|next| setext_underline_level(next.text))
+            })
+            .flatten();
+            if let Some(level) = setext {
+                kind = LineKind::Heading { level };
+                prefix_len = split_indent(line).0;
+                *setext_underline = true;
+                list_walk.note_block(line);
+            } else {
+                list_walk.note_paragraph();
+            }
         }
 
         let body = &line[prefix_len..content_end];

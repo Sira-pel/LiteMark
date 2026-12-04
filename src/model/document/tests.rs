@@ -4093,6 +4093,23 @@ fn heading_tab(text: &str) -> DocumentTab {
     DocumentTab::new("t".into(), "t.md".into(), text.into(), None, None)
 }
 
+#[test]
+fn wysiwyg_setext_navigation_and_enter_skip_the_underline() {
+    let mut doc = heading_tab("Title\r\n===\r\nBody");
+    doc.set_view_mode(ViewMode::Wysiwyg);
+    doc.place(5, false);
+    doc.move_right_in_mode(false, ViewMode::Wysiwyg);
+    assert_eq!(doc.cursor_offset(), 12);
+    doc.move_left_in_mode(false, ViewMode::Wysiwyg);
+    assert_eq!(doc.cursor_offset(), 5);
+    doc.smart_newline(false);
+    assert_eq!(doc.content, "Title\r\n===\r\n\r\nBody");
+    assert!(matches!(
+        doc.parsed().lines[0].kind(),
+        LineKind::Heading { level: 1 }
+    ));
+}
+
 /// `active_tab_mut` and `editor_surface` call `set_view_mode` with the
 /// mode the tab already has, before a paint or an edit.
 fn app_touch(doc: &mut DocumentTab) {

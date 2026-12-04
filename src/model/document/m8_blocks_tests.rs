@@ -153,7 +153,7 @@ fn w9_backspace_below_divider_removes_divider_not_merges() {
 
 #[test]
 fn w9_backspace_on_divider_line_removes_it() {
-    let src = "a\n---\nb";
+    let src = "a\n***\nb";
     let mut d = wys(src);
     d.place(5, false);
     d.smart_backspace_in_mode(ViewMode::Wysiwyg);
@@ -182,7 +182,7 @@ fn w9_backspace_at_first_code_line_never_joins_opening_fence() {
 
 #[test]
 fn w9_delete_before_divider_removes_divider_not_merges() {
-    let src = "a\n---\nb";
+    let src = "a\n***\nb";
     let mut d = wys(src);
     d.place(1, false);
     d.delete_forward_in_mode(ViewMode::Wysiwyg);
