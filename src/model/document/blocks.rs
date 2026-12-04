@@ -340,24 +340,33 @@ impl DocumentTab {
     pub(super) fn toggle_block_lines(&mut self, target: BlockFormatTarget) {
         let range = self.selection_range();
         let start_line = home_offset(&self.content, range.start);
+        let parsed = self.parsed();
         let end_line = line_end(&self.content, range.end);
+        let end_line = parsed
+            .line_index_at(end_line)
+            .and_then(|i| parsed.lines.get(i + 1))
+            .filter(|line| matches!(line.kind(), LineKind::SetextUnderline))
+            .map_or(end_line, ParsedLine::source_end);
         let lines_owned = self.content[start_line..end_line].to_string();
-        let split_lines: Vec<&str> = lines_owned.split('\n').collect();
+        let mut split_lines = Vec::new();
+        let mut endings = Vec::new();
+        let mut line_at = Vec::new();
+        let mut local = 0;
+        loop {
+            let end = line_end(&lines_owned, local);
+            let next = end + line_ending_len(&lines_owned, end);
+            line_at.push(start_line + local);
+            split_lines.push(&lines_owned[local..end]);
+            endings.push(&lines_owned[end..next]);
+            if end == lines_owned.len() {
+                break;
+            }
+            local = next;
+        }
 
         // Check if all non-empty lines (or the single line) already match `target`.
         // An ordered task is a checklist too: the button is on, and turning it
         // off must keep the ordered marker instead of writing `- [ ] `.
-        let mut line_at = Vec::with_capacity(split_lines.len());
-        let mut abs = start_line;
-        for (idx, line) in split_lines.iter().enumerate() {
-            line_at.push(abs);
-            abs += line.len();
-            if idx + 1 < split_lines.len() {
-                abs += 1;
-            }
-        }
-
-        let parsed = self.parsed();
         let is_table_line = |at: usize| -> bool {
             parsed.line_at_offset(at).is_some_and(|l| {
                 matches!(
@@ -366,9 +375,15 @@ impl DocumentTab {
                 )
             })
         };
+        let is_selected_underline = |i: usize| {
+            i > 0
+                && parsed
+                    .line_at_offset(line_at[i])
+                    .is_some_and(|line| matches!(line.kind(), LineKind::SetextUnderline))
+        };
 
         let non_table_indices: Vec<usize> = (0..split_lines.len())
-            .filter(|&i| !is_table_line(line_at[i]))
+            .filter(|&i| !is_table_line(line_at[i]) && !is_selected_underline(i))
             .collect();
 
         if non_table_indices.is_empty() {
@@ -415,7 +430,8 @@ impl DocumentTab {
             }
         }
 
-        let mut transformed = Vec::with_capacity(split_lines.len());
+        let mut replacement = String::with_capacity(lines_owned.len());
+        let mut ending = "";
         let mut first_delta: isize = 0;
         let mut total_delta: isize = 0;
 
@@ -423,12 +439,21 @@ impl DocumentTab {
         // selection skips do not take a number.
         let mut sequence = 0usize;
         for (idx, line) in split_lines.iter().enumerate() {
+            if is_selected_underline(idx) {
+                let title_end = line_at[idx] - ending.len();
+                let marker_end = line_at[idx] + line.len();
+                total_delta -= range.end.min(marker_end).saturating_sub(title_end) as isize;
+                ending = endings[idx];
+                continue;
+            }
+            replacement.push_str(ending);
+            ending = endings[idx];
             if is_table_line(line_at[idx]) {
-                transformed.push(line.to_string());
+                replacement.push_str(line);
                 continue;
             }
             if line.trim().is_empty() && split_lines.len() > 1 {
-                transformed.push(line.to_string());
+                replacement.push_str(line);
                 continue;
             }
             sequence += 1;
@@ -485,10 +510,9 @@ impl DocumentTab {
                 first_delta = delta;
             }
             total_delta += delta;
-            transformed.push(new_line);
+            replacement.push_str(&new_line);
         }
 
-        let replacement = transformed.join("\n");
         if target == BlockFormatTarget::OrderedList && !all_match {
             let next = first_number.saturating_add(sequence);
             tail_patches = self.joined_list_patches(end_line, list_level, b'.', next);
@@ -769,6 +793,18 @@ pub(super) fn parse_line_block_prefix(
     let line = &content[line_start..line_end_pos];
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
+    if let Some(idx) = parsed.line_index_at(line_start) {
+        if let LineKind::Heading { level } = parsed.lines[idx].kind() {
+            if parsed
+                .lines
+                .get(idx + 1)
+                .is_some_and(|line| matches!(line.kind(), LineKind::SetextUnderline))
+            {
+                let indent = parsed.lines[idx].prefix_end() - line_start;
+                return (indent, Some(BlockFormatTarget::Heading(level)), indent);
+            }
+        }
+    }
     if indent <= 3 {
         for (lvl, pfx) in [
             (6u8, "###### "),

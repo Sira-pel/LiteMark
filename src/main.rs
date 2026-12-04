@@ -110,11 +110,15 @@ const COMPRESSED_FONTS: &[&[u8]] = &[
     include_bytes!(concat!(env!("OUT_DIR"), "/UbuntuMono-RI.ttf.deflate")),
     include_bytes!(concat!(env!("OUT_DIR"), "/UbuntuMono-B.ttf.deflate")),
     include_bytes!(concat!(env!("OUT_DIR"), "/UbuntuMono-BI.ttf.deflate")),
+    include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/NotoSansKhmer-Regular.ttf.deflate"
+    )),
 ];
 
 include!(concat!(env!("OUT_DIR"), "/font_lengths.rs"));
 
-/// Index into [`COMPRESSED_FONTS`] for the bundled Ubuntu / Ubuntu Mono faces.
+/// Index into [`COMPRESSED_FONTS`] for the bundled faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BundledFont {
     Regular = 0,
@@ -127,6 +131,7 @@ pub(crate) enum BundledFont {
     MonoItalic = 6,
     MonoBold = 7,
     MonoBoldItalic = 8,
+    Khmer = 9,
 }
 
 /// Decompress one bundled TrueType font on demand (used by PDF export).
@@ -149,14 +154,15 @@ fn decompress_bundled_font(
 }
 
 fn load_bundled_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
-    let total = COMPRESSED_FONTS.len();
+    // Khmer is a PDF fallback. Leave it compressed until an export needs it.
+    let total = BundledFont::Khmer as usize;
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
         .clamp(1, 4)
         .min(total.max(1));
     if workers <= 1 {
-        return COMPRESSED_FONTS
+        return COMPRESSED_FONTS[..total]
             .iter()
             .zip(BUNDLED_FONT_LENS)
             .filter_map(|(compressed, len)| decompress_bundled_font(compressed, len))

@@ -21,6 +21,7 @@ cargo build --release
 rm -rf "$APP" "$OUT/dmg-staging" "$OUT/LiteMark.iconset"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OUT/LiteMark.iconset"
 cp target/release/litemark "$APP/Contents/MacOS/litemark"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 
 # icns from the hicolor PNGs
 H="$ROOT_DIR/assets/icons/hicolor"

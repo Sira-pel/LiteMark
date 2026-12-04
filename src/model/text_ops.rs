@@ -1004,9 +1004,9 @@ pub fn format_replacement(cmd: &str, selected: &str, at_line_starts: &[bool]) ->
         }
         "hr" => {
             if empty {
-                "---".to_string()
+                "***".to_string()
             } else {
-                format!("{selected}\n---")
+                format!("{selected}\n***")
             }
         }
         "link" => {

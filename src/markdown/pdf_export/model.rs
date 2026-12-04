@@ -3,7 +3,7 @@
 //! Built from Markdown (via `pulldown-cmark` + LiteMark's `==highlight==`,
 //! `<u>` underline, and `![alt|WxH]` image-sizing rules), plain text, or code.
 
-use crate::markdown::engine::parse_export_events;
+use crate::markdown::engine::parse_text_export_events;
 use crate::markdown::exporter::{written_size, MAX_EMBED_BYTES, MAX_EMBED_TOTAL};
 use crate::markdown::image::{resolve_image_target, size_suffix, ImageTarget};
 use crate::model::FileType;
@@ -306,7 +306,7 @@ fn build_markdown_model(
     base_dir: Option<&Path>,
     scope: Option<&Path>,
 ) -> PdfDocumentModel {
-    let (markdown, events) = parse_export_events(markdown, true, true);
+    let (markdown, events) = parse_text_export_events(markdown, true, true);
 
     let mut containers: Vec<Container> = vec![Container::Root(Vec::new())];
     let mut footnotes: Vec<FootnoteEntry> = Vec::new();

@@ -2518,7 +2518,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             estimate.fill_stale(|i| {
                 let line = &self.parsed.lines[i];
                 let kind = line.kind();
-                if matches!(kind, LineKind::TableDelimiter) {
+                if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
                     return 0.0;
                 }
                 let (row_fs, line_h, top_gap, indent_x) =
@@ -3056,7 +3056,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             estimate.fill_stale(|i| {
                 let line = &self.parsed.lines[i];
                 let kind = line.kind();
-                if matches!(kind, LineKind::TableDelimiter) {
+                if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
                     return 0.0;
                 }
                 let (row_fs, line_h, top_gap, indent_x) =
@@ -3364,7 +3364,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 let parsed_line = &self.parsed.lines[line_idx];
                 'line: {
                     let line_kind = parsed_line.kind();
-                    if matches!(line_kind, LineKind::TableDelimiter) {
+                    if matches!(
+                        line_kind,
+                        LineKind::TableDelimiter | LineKind::SetextUnderline
+                    ) {
                         break 'line;
                     }
                     let (row_font_size, row_line_height, top_gap, indent_x) =
@@ -5699,7 +5702,9 @@ fn wysiwyg_line_metrics(
             let fs = base_font_size * 0.88;
             (fs, base_font_size * 1.45, px(0.0), px(14.0))
         }
-        LineKind::TableDelimiter => (px(0.0), px(0.0), px(0.0), px(0.0)),
+        LineKind::TableDelimiter | LineKind::SetextUnderline => {
+            (px(0.0), px(0.0), px(0.0), px(0.0))
+        }
         LineKind::TableRow { is_header, .. } => {
             let fs = base_font_size * 0.95;
             let row_h = (base_font_size * 1.95).max(px(34.0));

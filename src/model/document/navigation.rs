@@ -106,7 +106,8 @@ impl DocumentTab {
                     let prev = pline.source_start()
                         - line_ending_len_before(&self.content, pline.source_start());
                     let snapped = skip_hidden_left(&parsed, &self.content, prev);
-                    self.place(if extend { prev } else { snapped }, extend);
+                    let in_setext = setext_title_end(&parsed, prev).is_some();
+                    self.place(if extend && !in_setext { prev } else { snapped }, extend);
                 } else {
                     self.place(0, extend);
                 }
@@ -267,6 +268,7 @@ impl DocumentTab {
         self.pending_formats = ActiveFormats::default();
         self.history.seal();
         move_vertical_collapsed(&self.content, &mut self.caret, -1, extend);
+        self.skip_setext_vertical(-1, extend);
         self.snap_caret_to_visible_line_end();
         self.refresh_cursor();
     }
@@ -275,8 +277,18 @@ impl DocumentTab {
         self.pending_formats = ActiveFormats::default();
         self.history.seal();
         move_vertical_collapsed(&self.content, &mut self.caret, 1, extend);
+        self.skip_setext_vertical(1, extend);
         self.snap_caret_to_visible_line_end();
         self.refresh_cursor();
+    }
+
+    fn skip_setext_vertical(&mut self, delta: i32, extend: bool) {
+        if self.view_mode == ViewMode::Wysiwyg && self.file_type.supports_markdown_features() {
+            let offset = self.cursor_offset();
+            if setext_title_end(&self.parsed(), offset).is_some() {
+                move_vertical_collapsed(&self.content, &mut self.caret, delta, extend);
+            }
+        }
     }
 
     pub fn set_view_mode(&mut self, mode: ViewMode) {
@@ -315,6 +327,11 @@ impl DocumentTab {
             }
         }
         let parsed = self.parsed();
+        if let Some(title_end) = setext_title_end(&parsed, offset) {
+            self.caret.range = title_end..title_end;
+            self.caret.reversed = false;
+            return;
+        }
         let Some(line) = parsed.resolve_line_at_offset(offset, &self.content) else {
             return;
         };
@@ -681,7 +698,18 @@ impl DocumentTab {
     }
 }
 
+fn setext_title_end(parsed: &ParsedDocument, pos: usize) -> Option<usize> {
+    let i = parsed.line_index_at(pos)?;
+    if matches!(parsed.lines[i].kind(), LineKind::SetextUnderline) {
+        return i.checked_sub(1).map(|prev| parsed.lines[prev].source_end());
+    }
+    None
+}
+
 pub(super) fn skip_hidden_left(parsed: &ParsedDocument, content: &str, mut pos: usize) -> usize {
+    if let Some(title_end) = setext_title_end(parsed, pos) {
+        return title_end;
+    }
     while let Some(h) = hidden_range_at(parsed, content, pos, |r| pos > r.start && pos <= r.end) {
         pos = h.start;
     }
@@ -693,6 +721,9 @@ pub(super) fn skip_hidden_interior_left(
     content: &str,
     mut pos: usize,
 ) -> usize {
+    if let Some(title_end) = setext_title_end(parsed, pos) {
+        return title_end;
+    }
     while let Some(h) = hidden_range_at(parsed, content, pos, |r| pos > r.start && pos < r.end) {
         pos = h.start;
     }
@@ -719,6 +750,15 @@ pub(crate) fn visible_line_end(line: &ResolvedLine, mode: ViewMode) -> usize {
 }
 
 pub(super) fn skip_hidden_right(parsed: &ParsedDocument, content: &str, mut pos: usize) -> usize {
+    if let Some(title_end) = setext_title_end(parsed, pos) {
+        let next = parsed
+            .line_index_at(pos)
+            .and_then(|i| parsed.lines.get(i + 1));
+        let Some(next) = next else {
+            return title_end;
+        };
+        pos = next.prefix_end();
+    }
     if let Some(line) = parsed.resolve_line_at_offset(pos, content) {
         let vend = visible_line_end(&line, ViewMode::Wysiwyg);
         if pos == vend && vend < line.source_end() {

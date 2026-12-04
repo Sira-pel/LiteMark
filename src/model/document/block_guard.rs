@@ -1,4 +1,4 @@
-//! Dividers (`---`) and code fences are hidden markers in the WYSIWYG view.
+//! Dividers, Setext underlines, and code fences are hidden markers in WYSIWYG.
 //! Typing on one opens a paragraph line instead, Enter opens a line after
 //! it, and Backspace or Delete never merge prose into the hidden marker.
 //! Pictures are guarded the same way in `picture.rs`.
@@ -8,7 +8,7 @@ use super::*;
 /// What kind of hidden marker line the caret is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MarkerKind {
-    Rule,
+    Removable,
     ClosingFence,
     OpeningFence,
 }
@@ -159,11 +159,11 @@ impl DocumentTab {
         if let Some(marker) = self.marker_line_at(at) {
             let line = marker.source;
             match marker.kind {
-                MarkerKind::Rule if at > line.start => {
+                MarkerKind::Removable if at > line.start => {
                     self.remove_marker_line(&line, line.start);
                     return true;
                 }
-                MarkerKind::Rule | MarkerKind::ClosingFence | MarkerKind::OpeningFence => {
+                MarkerKind::Removable | MarkerKind::ClosingFence | MarkerKind::OpeningFence => {
                     let before = line_ending_len_before(&self.content, line.start);
                     let prev_end = line.start - before;
                     let prev_blank =
@@ -189,7 +189,7 @@ impl DocumentTab {
         };
         let line = marker.source;
         match marker.kind {
-            MarkerKind::Rule => {
+            MarkerKind::Removable => {
                 self.remove_marker_line(&line, line.start);
             }
             MarkerKind::ClosingFence | MarkerKind::OpeningFence => {
@@ -215,7 +215,7 @@ impl DocumentTab {
         let at = sel.start;
         if let Some(marker) = self.marker_line_at(at) {
             let line = marker.source;
-            if marker.kind == MarkerKind::Rule {
+            if marker.kind == MarkerKind::Removable {
                 self.remove_marker_line(&line, line.start);
             }
             return true;
@@ -227,7 +227,7 @@ impl DocumentTab {
             return false;
         };
         match marker.kind {
-            MarkerKind::Rule => {
+            MarkerKind::Removable => {
                 let line = marker.source;
                 self.remove_marker_line(&line, at);
                 true
@@ -242,7 +242,7 @@ impl DocumentTab {
 
 fn marker_of(line: &ParsedLine) -> Option<MarkerLine> {
     let kind = match line.kind() {
-        LineKind::HorizontalRule => MarkerKind::Rule,
+        LineKind::HorizontalRule | LineKind::SetextUnderline => MarkerKind::Removable,
         LineKind::CodeFence { opening: false, .. } => MarkerKind::ClosingFence,
         LineKind::CodeFence { opening: true, .. } => MarkerKind::OpeningFence,
         _ => return None,

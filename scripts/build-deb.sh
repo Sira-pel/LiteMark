@@ -57,6 +57,11 @@ Files: usr/share/doc/litemark/THIRD_PARTY_NOTICES.md
 Copyright: 2011 Canonical Ltd. (bundled Ubuntu fonts)
 License: Ubuntu-font-1.0
  See /usr/share/doc/litemark/THIRD_PARTY_NOTICES.md.
+
+Files: assets/fonts/NotoSansKhmer-Regular.ttf
+Copyright: 2018 The Noto Project Authors
+License: OFL-1.1
+ See /usr/share/doc/litemark/THIRD_PARTY_NOTICES.md.
 EOF
 cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$STAGING_DIR/usr/share/doc/$PACKAGE_NAME/"
 chmod 644 "$STAGING_DIR/usr/share/doc/$PACKAGE_NAME/"*

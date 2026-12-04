@@ -23,7 +23,7 @@ pub(super) struct OpenFence {
 /// list the same 0–3 columns are counted past the item's content column, and
 /// a tab stops at the next multiple of 4, so `- item` followed by `\t---` is
 /// a rule.
-pub(super) fn exact_thematic_break(line: &str, parent_col: usize) -> bool {
+pub(crate) fn exact_thematic_break(line: &str, parent_col: usize) -> bool {
     let (start, column) = split_indent(line);
     if !is_thematic_break(&line[start..]) {
         return false;
@@ -217,6 +217,7 @@ pub(crate) fn in_list_or_quote(lines: &[ParsedLine]) -> bool {
             | LineKind::CodeFence { .. }
             | LineKind::CodeLine
             | LineKind::HorizontalRule
+            | LineKind::SetextUnderline
             | LineKind::Frontmatter { .. }
             | LineKind::TableDelimiter
             | LineKind::TableRow { .. } => {
@@ -312,6 +313,26 @@ pub(crate) fn atx_display_content_range(line: &str) -> Option<(u8, std::ops::Ran
             (level, content)
         }
     })
+}
+
+/// A Setext underline is a run of `=` or `-` with up to three columns of
+/// indentation. Leave a single `-` available for typing an empty bullet.
+pub(crate) fn setext_underline_level(line: &str) -> Option<u8> {
+    let (indent, columns) = split_indent(line);
+    if columns > 3 {
+        return None;
+    }
+    let underline = line[indent..].trim_end_matches([' ', '\t']).as_bytes();
+    let marker = *underline.first()?;
+    let level = match marker {
+        b'=' => 1,
+        b'-' if underline.len() >= 2 => 2,
+        _ => return None,
+    };
+    underline
+        .iter()
+        .all(|&byte| byte == marker)
+        .then_some(level)
 }
 
 pub(super) fn fence_marker_line(

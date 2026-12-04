@@ -31,6 +31,9 @@ pub fn render_tree(markdown: &str, wrap_cols: usize) -> String {
             range_token(&line.source()),
             quote_token(disp),
         ));
+        if matches!(line.kind(), LineKind::SetextUnderline) {
+            continue;
+        }
 
         if let Some(table_row) = doc.table_row_ref(&line) {
             for (cell_index, cell) in table_row.cells().enumerate() {
@@ -106,6 +109,7 @@ fn kind_token(doc: &ParsedDocument, markdown: &str, line: &ResolvedLine) -> Stri
         LineKind::HorizontalRule => "kind=HorizontalRule".to_string(),
         LineKind::Frontmatter { delimiter } => format!("kind=Frontmatter delimiter={delimiter}"),
         LineKind::TableDelimiter => "kind=TableDelimiter".to_string(),
+        LineKind::SetextUnderline => "kind=SetextUnderline".to_string(),
         LineKind::TableRow { is_header, .. } => format!(
             "kind=TableRow header={is_header} cells={}",
             doc.table_row_ref(line).map_or(0, |r| r.col_count())

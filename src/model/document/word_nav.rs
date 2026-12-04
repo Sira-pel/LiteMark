@@ -79,6 +79,7 @@ impl DocumentTab {
                         row.cell(i)
                     }
                     LineKind::TableDelimiter
+                    | LineKind::SetextUnderline
                     | LineKind::HorizontalRule
                     | LineKind::CodeFence { .. } => line.source_start()..line.source_start(),
                     _ => {
