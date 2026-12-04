@@ -68,6 +68,23 @@ mod tests {
     }
 
     #[test]
+    fn pdf_exports_visible_html_block_text() {
+        let out = export_to_pdf(
+            "HTML block",
+            "<div>Visible &amp; <em>nested</em><br>next line<script>internal()</script></div>",
+            FileType::Markdown,
+            PdfExportSettings::default(),
+            None,
+            None,
+        )
+        .expect("PDF export should succeed");
+        let text = load_lopdf(&out.bytes).extract_text(&[1]).unwrap();
+        assert!(text.contains("Visible & nested"), "{text}");
+        assert!(text.contains("next line"), "{text}");
+        assert!(!text.contains("internal"), "{text}");
+    }
+
+    #[test]
     fn exports_rich_markdown_with_outline_links_and_metadata() {
         let md = "\
 # Main Title

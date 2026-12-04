@@ -1,4 +1,4 @@
-use crate::markdown::engine::parse_export_events;
+use crate::markdown::engine::{parse_export_events, parse_text_export_events};
 use crate::markdown::image::{parse_image_line, size_suffix};
 use pulldown_cmark::{html, CowStr, Event, Tag, TagEnd};
 use std::ops::Range;
@@ -322,7 +322,7 @@ pub fn render_export(
 }
 
 pub fn export_to_plaintext(markdown: &str) -> String {
-    let (markdown, parser) = parse_export_events(markdown, false, false);
+    let (markdown, parser) = parse_text_export_events(markdown, false, false);
     let mut text_output = String::new();
     let mut list_stack: Vec<Option<u64>> = Vec::new();
     let mut first_cell_in_row = false;
@@ -471,6 +471,15 @@ mod tests {
         assert!(plain.contains("Paragraph text with bold."));
         assert!(!plain.contains("<h1>"));
         assert!(!plain.contains("**"));
+    }
+
+    #[test]
+    fn plaintext_exports_visible_html_block_text() {
+        let markdown = "before\n\n<div>Visible &amp; <em>nested</em><br>next line<!-- hidden -->\n<script>internal()</script><style>private</style></div>\n\nafter";
+        assert_eq!(
+            export_to_plaintext(markdown).trim_end(),
+            "before\n\nVisible & nested\nnext line\n\nafter"
+        );
     }
 
     #[test]

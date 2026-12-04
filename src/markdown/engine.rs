@@ -410,6 +410,139 @@ pub(crate) fn parse_export_events<'a>(
     (body, events)
 }
 
+/// Plain text and PDF can't render raw HTML blocks. Convert their text nodes
+/// into paragraph events while leaving normal inline Markdown events intact.
+pub(crate) fn parse_text_export_events(
+    markdown: &str,
+    footnotes: bool,
+    emit_highlight_html: bool,
+) -> (&str, Vec<(Event<'_>, Range<usize>)>) {
+    let (body, events) = parse_export_events(markdown, footnotes, emit_highlight_html);
+    if !events
+        .iter()
+        .any(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock)))
+    {
+        return (body, events);
+    }
+    let mut out = Vec::with_capacity(events.len());
+    let mut block = None;
+    for (event, range) in events {
+        match event {
+            Event::Start(Tag::HtmlBlock) => block = Some(String::new()),
+            Event::Html(html) if block.is_some() => {
+                if let Some(block) = block.as_mut() {
+                    block.push_str(&html);
+                }
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                if let Some(html) = block.take() {
+                    let text = html_block_text(&html);
+                    if !text.trim().is_empty() {
+                        out.push((Event::Start(Tag::Paragraph), range.clone()));
+                        for (i, line) in text.trim_end_matches('\n').split('\n').enumerate() {
+                            if i != 0 {
+                                out.push((Event::HardBreak, range.clone()));
+                            }
+                            out.push((Event::Text(CowStr::from(line.to_owned())), range.clone()));
+                        }
+                        out.push((Event::End(TagEnd::Paragraph), range));
+                    }
+                }
+            }
+            event => out.push((event, range)),
+        }
+    }
+    (body, out)
+}
+
+fn html_block_text(html: &str) -> String {
+    use html5gum::{DefaultEmitter, Token, Tokenizer};
+
+    let mut emitter = DefaultEmitter::default();
+    emitter.naively_switch_states(true);
+    let mut text = String::new();
+    let mut suppressed = Vec::new();
+    let mut space = false;
+    let mut preformatted = false;
+    let block_tag = |name: &[u8]| {
+        matches!(
+            name,
+            b"address"
+                | b"article"
+                | b"aside"
+                | b"blockquote"
+                | b"br"
+                | b"dd"
+                | b"div"
+                | b"dt"
+                | b"figcaption"
+                | b"footer"
+                | b"h1"
+                | b"h2"
+                | b"h3"
+                | b"h4"
+                | b"h5"
+                | b"h6"
+                | b"header"
+                | b"hr"
+                | b"li"
+                | b"main"
+                | b"p"
+                | b"pre"
+                | b"section"
+                | b"tr"
+        )
+    };
+    let non_text_tag = |name: &[u8]| {
+        matches!(
+            name,
+            b"script" | b"style" | b"head" | b"title" | b"template"
+        )
+    };
+    for token in Tokenizer::new_with_emitter(html, emitter).flatten() {
+        match token {
+            Token::StartTag(tag) if non_text_tag(tag.name.as_ref()) => suppressed.push(tag.name),
+            Token::EndTag(tag) if suppressed.last() == Some(&tag.name) => {
+                suppressed.pop();
+            }
+            _ if !suppressed.is_empty() => {}
+            Token::StartTag(tag) if block_tag(tag.name.as_ref()) => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                space = false;
+                preformatted |= tag.name.as_ref() == b"pre";
+            }
+            Token::EndTag(tag) if block_tag(tag.name.as_ref()) => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                space = false;
+                preformatted &= tag.name.as_ref() != b"pre";
+            }
+            Token::String(value) => {
+                let value = String::from_utf8_lossy(value.value.as_ref());
+                if preformatted {
+                    text.push_str(&value);
+                } else {
+                    for ch in value.chars() {
+                        if ch.is_ascii_whitespace() {
+                            space = !text.is_empty() && !text.ends_with('\n');
+                        } else {
+                            if std::mem::take(&mut space) {
+                                text.push(' ');
+                            }
+                            text.push(ch);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
