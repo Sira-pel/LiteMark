@@ -686,9 +686,7 @@ where
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn render_pdf_export_modal<FUpdate, FConfirm, FClose>(
-    note_title: String,
     options: PdfExportSettings,
     focus_handle: FocusHandle,
     on_update: FUpdate,
@@ -1133,29 +1131,14 @@ where
                             div()
                                 .flex()
                                 .items_center()
-                                .min_w_0()
                                 .gap(px(8.0))
                                 .child(render_icon("printer", 16.0, theme.text_muted))
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_size(px(14.0))
-                                                .text_color(theme.text_primary)
-                                                .child("Export as PDF"),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(11.0))
-                                                .text_color(theme.text_muted)
-                                                .child(note_title),
-                                        ),
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(14.0))
+                                        .text_color(theme.text_primary)
+                                        .child("Export as PDF"),
                                 ),
                         )
                         .child(

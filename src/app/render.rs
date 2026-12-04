@@ -2046,7 +2046,6 @@ impl Render for LiteMarkApp {
             })
             .when(self.show_pdf_export_modal, |s| {
                 s.child(render_pdf_export_modal(
-                    active_tab_title.clone(),
                     self.settings.pdf_export,
                     self.prompt_focus_handle.clone(),
                     on_update_pdf_export.clone(),
