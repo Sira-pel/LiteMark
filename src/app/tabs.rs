@@ -298,14 +298,19 @@ impl LiteMarkApp {
                     .find(|tab| tab.id == id)
                     .map(|tab| tab.title.clone())
                     .unwrap_or_default();
-                let what = if change == DiskChange::Deleted {
-                    "deleted"
+                let (what, next_step) = if change == DiskChange::Deleted {
+                    (
+                        "deleted",
+                        "Use File → Save on that note to save your version again.",
+                    )
                 } else {
-                    "changed"
+                    (
+                        "changed",
+                        "Use File → Save on that note, then choose Overwrite or Reload in the prompt.",
+                    )
                 };
                 return Err(format!(
-                    "Didn't save {name}: another program {what} it on disk. \
-                     Open the note and save it to choose which version to keep."
+                    "Didn't save {name}: another program {what} it on disk. {next_step}"
                 ));
             }
         }
