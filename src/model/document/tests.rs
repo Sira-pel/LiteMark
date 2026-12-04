@@ -2880,6 +2880,38 @@ fn unclosed_fence_toggle_unwraps_to_eof() {
 }
 
 #[test]
+fn code_block_toggle_wraps_only_the_touched_lines() {
+    let line = "alpha beta gamma";
+    for nl in ["\n", "\r\n"] {
+        let source = format!("{line}{nl}outside");
+        let wrapped = format!("```{nl}{line}{nl}```{nl}outside");
+        for selection in [6..10, 6..line.len() + nl.len()] {
+            let mut doc =
+                DocumentTab::new("tab".into(), "note.md".into(), source.clone(), None, None);
+            doc.caret.range = selection;
+            doc.apply_format_in_mode("codeblock", ViewMode::Wysiwyg);
+            assert_eq!(doc.content, wrapped);
+            assert_eq!(&doc.content[doc.selection_range()], line);
+            doc.apply_format_in_mode("codeblock", ViewMode::Wysiwyg);
+            assert_eq!(doc.content, source);
+        }
+    }
+}
+
+#[test]
+fn bullet_toggle_removes_an_empty_marker_after_a_paragraph() {
+    for prefix in ["", "text\n", "text\r\n", "text\n\n"] {
+        let mut doc = DocumentTab::new("tab".into(), "note.md".into(), prefix.into(), None, None);
+        doc.place(prefix.len(), false);
+        doc.apply_format_in_mode("ul", ViewMode::Wysiwyg);
+        assert_eq!(doc.content, format!("{prefix}- "));
+        doc.apply_format_in_mode("ul", ViewMode::Wysiwyg);
+        assert_eq!(doc.content, prefix);
+        assert_eq!(doc.cursor_offset(), prefix.len());
+    }
+}
+
+#[test]
 fn crlf_and_bare_cr_carets_stay_out_of_the_line_ending() {
     let crlf = "Foo\r\nbar\r\nbaz";
     let mut doc = DocumentTab::new("s".into(), "carets.md".into(), crlf.into(), None, None);
