@@ -13,6 +13,7 @@ const FONT_FILES: &[&str] = &[
     "UbuntuMono-RI.ttf",
     "UbuntuMono-B.ttf",
     "UbuntuMono-BI.ttf",
+    "NotoSansKhmer-Regular.ttf",
 ];
 
 fn main() {

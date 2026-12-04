@@ -133,6 +133,8 @@ pub(crate) struct ShapedFontRun {
 pub(crate) struct FontBook {
     faces: Vec<LoadedFace>,
     bundled_map: HashMap<FontRole, usize>,
+    /// Lazily loaded PDF fallback. The inner `None` records a failed load.
+    khmer_face: Option<Option<usize>>,
     system_db: Option<fontdb::Database>,
     /// System face IDs already loaded into `self.faces` (`None` = unloadable).
     system_loaded: HashMap<fontdb::ID, Option<usize>>,
@@ -172,6 +174,7 @@ impl FontBook {
         Ok(Self {
             faces,
             bundled_map,
+            khmer_face: None,
             system_db: None,
             system_loaded: HashMap::new(),
             char_fallback: HashMap::new(),
@@ -324,6 +327,24 @@ impl FontBook {
         let regular = self.primary_face_idx(FontRole::Regular);
         if regular != primary && self.faces[regular].has_glyph(ch) {
             return regular;
+        }
+        if matches!(ch, '\u{1780}'..='\u{17ff}' | '\u{19e0}'..='\u{19ff}') {
+            let khmer = if let Some(face) = self.khmer_face {
+                face
+            } else {
+                let loaded = load_bundled_font_bytes(BundledFont::Khmer)
+                    .and_then(|bytes| LoadedFace::from_bytes(Arc::new(bytes), 0))
+                    .map(|face| {
+                        let idx = self.faces.len();
+                        self.faces.push(face);
+                        idx
+                    });
+                self.khmer_face = Some(loaded);
+                loaded
+            };
+            if let Some(idx) = khmer.filter(|&idx| self.faces[idx].has_glyph(ch)) {
+                return idx;
+            }
         }
 
         let key = (role.is_mono(), role.is_bold(), role.is_italic(), ch);
@@ -601,6 +622,18 @@ fn is_preferred_fallback_family(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn khmer_shapes_without_system_fonts() {
+        let mut book = FontBook::new().unwrap();
+        book.system_db = Some(fontdb::Database::new());
+        assert!(book.khmer_face.is_none());
+        let runs = book.shape_text("សួស្តី កម្ពុជា", FontRole::Regular, 12.0);
+        assert!(book.khmer_face.flatten().is_some());
+        let glyphs: Vec<_> = runs.iter().flat_map(|run| &run.glyphs).collect();
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|glyph| glyph.glyph_id != GlyphId::new(0)));
+    }
 
     #[test]
     fn font_book_loads_only_regular_eagerly_and_others_lazily() {
