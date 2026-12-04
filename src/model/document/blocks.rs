@@ -386,7 +386,8 @@ impl DocumentTab {
                     accepted_list_marker_in(&parsed, &self.content, at)
                         .is_some_and(|item| item.task.is_some())
                 } else {
-                    let (_, existing, _) = parse_line_block_prefix(&parsed, &self.content, at);
+                    let (_, existing, _) =
+                        parse_line_block_prefix(&parsed, &self.content, at, target);
                     existing == Some(target)
                 }
             });
@@ -432,7 +433,7 @@ impl DocumentTab {
             }
             sequence += 1;
             let (indent, _existing, prefix_end) =
-                parse_line_block_prefix(&parsed, &self.content, line_at[idx]);
+                parse_line_block_prefix(&parsed, &self.content, line_at[idx], target);
             let leading_spaces = if matches!(target, BlockFormatTarget::Heading(_)) {
                 // A heading keeps at most 3 bytes of indent. `indent` also
                 // counts multi-byte whitespace (U+00A0, U+3000), so round
@@ -583,7 +584,7 @@ impl DocumentTab {
         }
 
         // Also check if `selected` itself starts and ends with ```
-        let selected = self.content[range.clone()].to_string();
+        let selected = &self.content[range.clone()];
         let wrapped_inner = ["\r\n", "\n"].iter().find_map(|nl| {
             selected
                 .strip_prefix("```")?
@@ -634,9 +635,15 @@ impl DocumentTab {
             self.refresh_cursor();
         } else {
             let start_line = home_offset(&self.content, range.start);
-            let end_line = line_end(&self.content, range.end);
-            let lines_owned = self.content[start_line..end_line].to_string();
-            let split_lines: Vec<&str> = lines_owned.split('\n').collect();
+            // The selection is end-exclusive. A trailing line break does not
+            // select the following line.
+            let end_line = if home_offset(&self.content, range.end) == range.end {
+                range.end - line_ending_len_before(&self.content, range.end)
+            } else {
+                line_end(&self.content, range.end)
+            };
+            let lines = &self.content[start_line..end_line];
+            let split_lines: Vec<&str> = lines.split('\n').collect();
 
             let mut line_at = Vec::with_capacity(split_lines.len());
             let mut abs = start_line;
@@ -658,11 +665,10 @@ impl DocumentTab {
 
             let has_table_lines = non_table_count < split_lines.len();
             if !has_table_lines {
-                // Pure non-table selection: wrap the selection directly
-                let wrapped = format!("```{nl}{selected}{nl}```");
-                let inner_start = range.start + fence_open;
-                let inner_end = inner_start + selected.len();
-                self.edit(range, &wrapped);
+                let wrapped = format!("```{nl}{lines}{nl}```");
+                let inner_start = start_line + fence_open;
+                let inner_end = inner_start + lines.len();
+                self.edit(start_line..end_line, &wrapped);
                 self.caret.range = inner_start..inner_end;
                 self.caret.reversed = false;
                 self.refresh_cursor();
@@ -757,6 +763,7 @@ pub(super) fn parse_line_block_prefix(
     parsed: &ParsedDocument,
     content: &str,
     line_start: usize,
+    requested: BlockFormatTarget,
 ) -> (usize, Option<BlockFormatTarget>, usize) {
     let line_end_pos = line_end(content, line_start);
     let line = &content[line_start..line_end_pos];
@@ -789,6 +796,21 @@ pub(super) fn parse_line_block_prefix(
             BlockFormatTarget::BulletList
         };
         return (item.indent_bytes, Some(target), item.prefix_end());
+    }
+    // An empty bullet cannot interrupt a paragraph in CommonMark. The
+    // bullet button can still remove the marker it put on that line.
+    if requested == BlockFormatTarget::BulletList
+        && indent <= 3
+        && line[..indent].bytes().all(|byte| byte == b' ')
+        && matches!(trimmed.as_bytes(), [b'-' | b'+' | b'*', b' ' | b'\t', ..])
+        && trimmed[1..]
+            .bytes()
+            .all(|byte| matches!(byte, b' ' | b'\t'))
+        && parsed
+            .line_at_offset(line_start)
+            .is_some_and(|line| line.kind() == LineKind::Paragraph && line.quote_depth == 0)
+    {
+        return (indent, Some(BlockFormatTarget::BulletList), line.len());
     }
     if let Some(prefix_len) = blockquote_prefix_in(parsed, line, line_start) {
         let quote_indent = crate::markdown::parser::split_indent(line).0;

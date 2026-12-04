@@ -1082,6 +1082,11 @@ impl DocumentTab {
         {
             return;
         }
+        // An ordinary edit interrupts any active composition. The input
+        // handler temporarily takes the picture line when updating preedit.
+        if self.marked_range.take().is_some() && self.ime_opened_line.take().is_some() {
+            self.history.seal();
+        }
         // Staged tail patches ride along: the edit grows to cover them, while
         // the carets stay where the plain edit would have put them.
         let folded = self.fold_tail_patches(staged_patches, &range, new_text);
@@ -1095,7 +1100,6 @@ impl DocumentTab {
         if deleted == new_text {
             let cursor = range.start + new_text.len();
             self.caret.move_to(cursor.min(self.content.len()));
-            self.marked_range = None;
             if refresh {
                 self.refresh_cursor();
             }
@@ -1127,7 +1131,6 @@ impl DocumentTab {
         let cursor = snap_off_ending_interior(&self.content, cursor_at);
         self.revision = self.revision.wrapping_add(1);
         self.caret.move_to(cursor.min(self.content.len()));
-        self.marked_range = None;
         self.pending_table_col = None;
         self.is_modified = true;
         if refresh {
@@ -1560,6 +1563,7 @@ impl DocumentTab {
 
     fn place_after_history(&mut self, restore: HistoryRestore) {
         self.marked_range = None;
+        self.ime_opened_line = None;
         self.is_modified = true;
         if let Some(sel) = restore.selection {
             self.restore_selection(sel);

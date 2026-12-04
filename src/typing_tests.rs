@@ -207,6 +207,206 @@ fn entity_input_handler_handles_reversed_utf16_ranges() {
 }
 
 #[std_test]
+fn committing_ime_punctuation_replaces_the_preedit_literally() {
+    let content = "🦀 tail";
+    for mode in [ViewMode::Raw, ViewMode::Wysiwyg] {
+        let (view, mut cx) = cx_new_wysiwyg(content, "🦀".len());
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.settings.view_mode = mode;
+                app.replace_and_mark_text_in_range(None, "(", Some(1..1), window, cx);
+                assert_eq!(app.marked_text_range(window, cx), Some(2..3));
+
+                app.replace_text_in_range(None, "(", window, cx);
+                let tab = app.active_tab_mut().unwrap();
+                assert_eq!(tab.content, "🦀( tail");
+                assert_eq!(tab.selection_range(), 5..5);
+                assert!(tab.marked_range.is_none());
+                assert!(tab.undo());
+                assert_eq!(tab.content, content);
+            });
+        });
+    }
+}
+
+#[std_test]
+fn committing_ime_bracket_preserves_wysiwyg_link_labels() {
+    let url = "https://example.com";
+    for content in [
+        "[label](https://example.com)",
+        "**[label](https://example.com)**",
+        "[label][dest]\n\n[dest]: https://example.com",
+    ] {
+        let cursor = content.find("label").unwrap() + 2;
+        let (view, mut cx) = cx_new_wysiwyg(content, cursor);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.replace_and_mark_text_in_range(None, "x", None, window, cx);
+                let marked = app.marked_text_range(window, cx).unwrap();
+                app.replace_text_in_range(Some(marked), "]", window, cx);
+
+                let tab = app.active_tab().unwrap();
+                let parsed = crate::markdown::parse_document(&tab.content);
+                let line = parsed.resolve_line(0, &tab.content);
+                assert_eq!(line.display_text(&tab.content), "la]bel", "{content}");
+                assert!(line
+                    .link_hits()
+                    .iter()
+                    .any(|(_, target)| target.as_ref() == url));
+                assert!(tab.marked_range.is_none());
+            });
+        });
+    }
+}
+
+#[std_test]
+fn unchanged_ime_punctuation_preserves_enclosing_markdown() {
+    for (source, at, text, expected) in [
+        ("==highlight==", 6, "=", "==high\\=light=="),
+        ("**bold**", 4, "a*", "**boa\\*ld**"),
+        ("**bold**", 4, "*", "**bo\\*ld**"),
+        ("~~strike~~", 5, "a~", "~~stra\\~ike~~"),
+        (
+            "[label](https://example.com)",
+            3,
+            "]",
+            "[la\\]bel](https://example.com)",
+        ),
+        (
+            "[label](https://example.com)",
+            3,
+            "\\",
+            "[la\\\\bel](https://example.com)",
+        ),
+        (
+            "[label](https://example.com)",
+            6,
+            "a\\",
+            "[labela\\\\](https://example.com)",
+        ),
+    ] {
+        let (view, mut cx) = cx_new_wysiwyg(source, at);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                let end = text.encode_utf16().count();
+                app.replace_and_mark_text_in_range(None, text, Some(0..end), window, cx);
+                let marked = app.marked_text_range(window, cx).unwrap();
+                assert_eq!(
+                    app.selected_text_range(false, window, cx).unwrap().range,
+                    marked
+                );
+                app.replace_text_in_range(Some(marked), text, window, cx);
+                let tab = app.active_tab().unwrap();
+                assert_eq!(tab.content, expected, "preedit {text:?} in {source:?}");
+                assert!(tab.marked_range.is_none());
+            });
+        });
+    }
+}
+
+#[std_test]
+fn platform_replacements_clear_armed_formats() {
+    for ime in [false, true] {
+        let (view, mut cx) = cx_new_wysiwyg("", 0);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.active_tab_mut().unwrap().pending_formats.bold = true;
+                if ime {
+                    app.replace_and_mark_text_in_range(None, "한", None, window, cx);
+                    app.replace_text_in_range(None, "한", window, cx);
+                } else {
+                    app.replace_text_in_range(Some(0..0), "\n", window, cx);
+                }
+                assert!(!app.active_tab().unwrap().pending_formats.bold);
+                app.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(
+                    app.active_tab().unwrap().content,
+                    if ime { "한x" } else { "\nx" }
+                );
+            });
+        });
+    }
+}
+
+#[std_test]
+fn interrupting_picture_ime_keeps_normal_auto_pairing() {
+    for undo in [false, true] {
+        let (view, mut cx) = cx_new_wysiwyg("![cat](cat.png)\ntail", 0);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.replace_and_mark_text_in_range(None, "あ", None, window, cx);
+                let tab = app.active_tab_mut().unwrap();
+                assert!(tab.ime_opened_line.is_some());
+                if undo {
+                    assert!(tab.undo());
+                } else {
+                    let end = tab.content.len();
+                    tab.edit(end..end, "!");
+                }
+                assert!(tab.marked_range.is_none());
+                tab.caret.move_to(tab.content.len());
+                app.replace_text_in_range(None, "(", window, cx);
+                let tab = app.active_tab().unwrap();
+                assert!(tab.content.ends_with("()"), "{}", tab.content);
+                assert!(tab.ime_opened_line.is_none());
+            });
+        });
+    }
+}
+
+#[std_test]
+fn platform_newline_replaces_the_requested_utf16_range() {
+    let (view, mut cx) = cx_new_wysiwyg("🦀 text\r\nsecond", 0);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.replace_text_in_range(Some(3..7), "\n", window, cx);
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.content, "🦀 \r\n\r\nsecond");
+            assert_eq!(tab.selection_range(), 7..7);
+        });
+    });
+}
+
+#[std_test]
+fn modal_prompt_blocks_ime_preedit_in_the_editor() {
+    let (view, mut cx) = cx_new_wysiwyg("# Note", 6);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.prompt = Some(Prompt::CloseWindow);
+            app.replace_and_mark_text_in_range(None, "ខ្មែរ", None, window, cx);
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.content, "# Note");
+            assert!(tab.marked_range.is_none());
+            assert!(!tab.is_modified);
+        });
+    });
+}
+
+#[std_test]
+fn cancelling_ime_before_a_picture_removes_its_temporary_line() {
+    let content = "![cat](cat.png)\r\nnext";
+    let (view, mut cx) = cx_new_wysiwyg(content, 0);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            let preedit = "ខ្មែរ";
+            app.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+            assert_eq!(
+                app.active_tab().unwrap().content,
+                format!("{preedit}\r\n{content}")
+            );
+            let marked = app.marked_text_range(window, cx).unwrap();
+            app.replace_text_in_range(Some(marked), "", window, cx);
+            let tab = app.active_tab_mut().unwrap();
+            assert_eq!(tab.content, content);
+            assert_eq!(tab.selection_range(), 0..0);
+            assert!(tab.marked_range.is_none());
+            assert!(tab.ime_opened_line.is_none());
+            assert!(!tab.undo());
+        });
+    });
+}
+
+#[std_test]
 fn task_checkbox_click_handles_tab_checkbox() {
     assert_eq!(
         crate::markdown::parser::checkbox_click_replacement("[\t]"),

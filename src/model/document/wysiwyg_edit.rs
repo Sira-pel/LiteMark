@@ -633,6 +633,64 @@ pub struct EditableLink {
 }
 
 impl DocumentTab {
+    /// Protect the enclosing Markdown before writing a composition update.
+    /// Otherwise a preedit can break the span before the commit can find it.
+    /// `selection` is relative to the unescaped preedit in UTF-8 bytes.
+    pub(crate) fn escape_ime_text<'a>(
+        &mut self,
+        range: &Range<usize>,
+        text: &'a str,
+        selection: &mut Option<Range<usize>>,
+        mode: ViewMode,
+    ) -> Cow<'a, str> {
+        if mode != ViewMode::Wysiwyg
+            || !self.file_type.supports_markdown_features()
+            || !text.contains(['*', '_', '~', '=', '[', ']', '\\'])
+            || text.contains(['\r', '\n'])
+        {
+            return Cow::Borrowed(text);
+        }
+
+        let parsed = self.parsed();
+        let mut flags = FormatFlags::default();
+        let mut in_link = false;
+        for pair in pairs_for_wysiwyg_edit(&self.content, &parsed, range.start)
+            .filter(|pair| range.start >= pair.inner.start && range.end <= pair.inner.end)
+        {
+            in_link |= is_bracket_link(&self.content, &pair);
+            apply_toggle(&mut flags, pair.kind, true);
+        }
+        if flags.code {
+            return Cow::Borrowed(text);
+        }
+        let emphasis = flags.bold || flags.italic;
+        let needs_escape = |ch| match ch {
+            '*' | '_' => emphasis,
+            '~' => flags.strike,
+            '=' => flags.highlight,
+            '[' | ']' => in_link,
+            '\\' => in_link || emphasis || flags.strike || flags.highlight,
+            _ => false,
+        };
+        if !text.contains(needs_escape) {
+            return Cow::Borrowed(text);
+        }
+
+        let original_selection = selection.clone();
+        let mut escaped = String::with_capacity(text.len() + 1);
+        for (offset, ch) in text.char_indices() {
+            if needs_escape(ch) {
+                escaped.push('\\');
+                if let (Some(original), Some(mapped)) = (&original_selection, &mut *selection) {
+                    mapped.start += usize::from(offset < original.start);
+                    mapped.end += usize::from(offset < original.end);
+                }
+            }
+            escaped.push(ch);
+        }
+        Cow::Owned(escaped)
+    }
+
     /// Edit the visible text and carry an implicit reference's original key
     /// as a trailing patch in the same undo step. Returns any extra suffix bytes.
     pub(super) fn edit_text_in_mode(
@@ -723,7 +781,7 @@ impl DocumentTab {
     /// Replace a WYSIWYG selection that overlaps inline markers or links by
     /// rewriting the surrounding spans so unselected text keeps its formats
     /// (`**He**Xld`, `[hel](url)rld`, etc.).
-    pub(super) fn replace_wysiwyg_selection(&mut self, range: Range<usize>, text: &str) -> bool {
+    pub(crate) fn replace_wysiwyg_selection(&mut self, range: Range<usize>, text: &str) -> bool {
         self.replace_wysiwyg_selection_impl(range, text, false, text.is_empty())
     }
 
