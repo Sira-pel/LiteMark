@@ -686,9 +686,7 @@ where
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn render_pdf_export_modal<FUpdate, FConfirm, FClose>(
-    note_title: String,
     options: PdfExportSettings,
     focus_handle: FocusHandle,
     on_update: FUpdate,
@@ -1063,6 +1061,18 @@ where
         theme,
     );
 
+    let heading_dividers_row = make_check_row(
+        "pdf-opt-heading-dividers",
+        "Show heading dividers",
+        options.heading_dividers,
+        PdfExportSettings {
+            heading_dividers: !options.heading_dividers,
+            ..options
+        },
+        on_update.clone(),
+        theme,
+    );
+
     let open_after_row = make_check_row(
         "pdf-opt-open-after",
         "Open PDF after export",
@@ -1096,6 +1106,7 @@ where
                 .flex_col()
                 .w(px(450.0))
                 .max_w_full()
+                .max_h_full()
                 .rounded(px(12.0))
                 .bg(theme.bg_modal)
                 .border_1()
@@ -1108,6 +1119,7 @@ where
                 .child(
                     div()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_between()
                         .px(px(20.0))
@@ -1119,29 +1131,14 @@ where
                             div()
                                 .flex()
                                 .items_center()
-                                .min_w_0()
                                 .gap(px(8.0))
                                 .child(render_icon("printer", 16.0, theme.text_muted))
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_size(px(14.0))
-                                                .text_color(theme.text_primary)
-                                                .child("Export as PDF"),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(11.0))
-                                                .text_color(theme.text_muted)
-                                                .child(note_title),
-                                        ),
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(14.0))
+                                        .text_color(theme.text_primary)
+                                        .child("Export as PDF"),
                                 ),
                         )
                         .child(
@@ -1157,23 +1154,31 @@ where
                 )
                 .child(
                     div()
-                        .px(px(20.0))
-                        .py(px(16.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(page_size_row)
-                        .child(orientation_row)
-                        .child(margins_row)
-                        .child(theme_row)
-                        .child(font_size_row)
-                        .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border_subtle))
-                        .child(page_numbers_row)
-                        .child(open_after_row),
+                        .id("pdf-export-options")
+                        .flex_initial()
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .px(px(20.0))
+                                .py(px(16.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(page_size_row)
+                                .child(orientation_row)
+                                .child(margins_row)
+                                .child(theme_row)
+                                .child(font_size_row)
+                                .child(div().h(px(1.0)).my(px(4.0)).bg(theme.border_subtle))
+                                .child(heading_dividers_row)
+                                .child(page_numbers_row)
+                                .child(open_after_row),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))

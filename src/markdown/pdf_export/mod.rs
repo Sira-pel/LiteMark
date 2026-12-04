@@ -150,6 +150,32 @@ Footnote ref[^1].
     }
 
     #[test]
+    fn heading_dividers_can_be_hidden_while_markdown_rules_are_preserved() {
+        let md = "# Title\n\n## Section\n\n### Subsection\n\n---\n\nBody text";
+        for (heading_dividers, strokes) in [(true, 3), (false, 1)] {
+            let settings = PdfExportSettings {
+                heading_dividers,
+                ..Default::default()
+            };
+            let out = export_to_pdf("Dividers", md, FileType::Markdown, settings, None, None)
+                .expect("PDF export should succeed");
+            let doc = load_lopdf(&out.bytes);
+            let page_id = doc.get_pages()[&1];
+            let content = doc.get_and_decode_page_content(page_id).unwrap();
+            assert_eq!(
+                content
+                    .operations
+                    .iter()
+                    .filter(|op| op.operator == "S")
+                    .count(),
+                strokes,
+                "unexpected number of lines with heading_dividers={heading_dividers}"
+            );
+            assert!(doc.catalog().unwrap().get(b"Outlines").is_ok());
+        }
+    }
+
+    #[test]
     fn respects_page_size_orientation_and_page_numbers_toggle() {
         let settings = PdfExportSettings {
             page_size: PdfPageSize::Letter,
@@ -158,7 +184,7 @@ Footnote ref[^1].
             theme: PdfTheme::Dark,
             font_size: PdfFontSize::Large,
             page_numbers: false,
-            open_after_export: false,
+            ..Default::default()
         };
         let out = export_to_pdf(
             "Dark Landscape",
@@ -536,7 +562,7 @@ Before ![para-icon|16](assets/icon.png) after, and [![linked-icon|16](assets/ico
             theme: PdfTheme::Light,
             font_size: PdfFontSize::Large,
             page_numbers: false,
-            open_after_export: false,
+            ..Default::default()
         };
         let out = export_to_pdf("Very Long", &md, FileType::Markdown, settings, None, None)
             .expect("long export should stop cleanly at page cap");

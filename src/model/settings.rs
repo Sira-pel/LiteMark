@@ -137,6 +137,8 @@ pub struct PdfExportSettings {
     #[serde(default = "default_pdf_page_numbers")]
     pub page_numbers: bool,
     #[serde(default)]
+    pub heading_dividers: bool,
+    #[serde(default)]
     pub open_after_export: bool,
 }
 
@@ -149,6 +151,7 @@ impl Default for PdfExportSettings {
             theme: PdfTheme::Light,
             font_size: PdfFontSize::Normal,
             page_numbers: true,
+            heading_dividers: false,
             open_after_export: false,
         }
     }
@@ -793,7 +796,16 @@ mod tests {
         assert!(!parsed.show_sidebar);
         assert_eq!(parsed.pdf_export, PdfExportSettings::default());
         assert!(parsed.pdf_export.page_numbers);
+        assert!(!parsed.pdf_export.heading_dividers);
         assert!(!parsed.pdf_export.open_after_export);
+    }
+
+    #[test]
+    fn older_pdf_export_settings_hide_heading_dividers_by_default() {
+        let parsed: EditorSettings =
+            serde_json::from_str(r#"{"pdf_export":{"page_numbers":false}}"#).unwrap();
+        assert!(!parsed.pdf_export.heading_dividers);
+        assert!(!parsed.pdf_export.page_numbers);
     }
 
     #[test]
@@ -805,6 +817,7 @@ mod tests {
             theme: PdfTheme::Sepia,
             font_size: PdfFontSize::Large,
             page_numbers: false,
+            heading_dividers: true,
             open_after_export: true,
         };
         let s = EditorSettings {

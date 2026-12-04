@@ -243,6 +243,7 @@ pub(crate) fn layout_document(
         content_top: margin,
         content_bottom: (page_h - bottom_reserve).max(margin + 72.0),
         body_pt,
+        heading_dividers: settings.heading_dividers,
         palette,
         pages: vec![LayoutPage::default()],
         page_idx: 0,
@@ -272,6 +273,7 @@ struct LayoutEngine {
     content_top: f32,
     content_bottom: f32,
     body_pt: f32,
+    heading_dividers: bool,
     palette: ThemePalette,
     pages: Vec<LayoutPage>,
     page_idx: usize,
@@ -450,6 +452,14 @@ impl LayoutEngine {
         self.body_pt * scale
     }
 
+    fn heading_divider_height(&self, level: u8) -> f32 {
+        if self.heading_dividers && level <= 2 {
+            6.0
+        } else {
+            0.0
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_heading(
         &mut self,
@@ -480,26 +490,13 @@ impl LayoutEngine {
             self.palette.heading
         };
 
-        let bold_spans: Vec<InlineSpan> = spans
-            .iter()
-            .map(|s| {
-                let mut st = s.style.clone();
-                st.bold = true;
-                InlineSpan {
-                    text: s.text.clone(),
-                    style: st,
-                    image: s.image.clone(),
-                }
-            })
-            .collect();
-
-        let lines = self.wrap_inline_spans(&bold_spans, width, font_size, 1.32, color, fonts);
+        let lines = self.wrap_inline_spans(spans, width, font_size, 1.32, color, fonts);
         let text_h: f32 = lines.iter().map(|l| l.height).sum();
-        let underline_extra = if level <= 2 { 6.0 } else { 0.0 };
+        let divider_height = self.heading_divider_height(level);
         let after_gap = self.body_pt * 0.45;
         // Keep heading attached to the start of the following block (no orphan headings).
         let follow_reserve = if has_next { self.body_pt * 3.2 } else { 0.0 };
-        let total_needed = top_gap + text_h + underline_extra + after_gap + follow_reserve;
+        let total_needed = top_gap + text_h + divider_height + after_gap + follow_reserve;
 
         if !self.at_page_top() && self.y + total_needed > self.content_bottom {
             if !self.new_page() {
@@ -527,17 +524,17 @@ impl LayoutEngine {
             self.y += line.height;
         }
 
-        if level <= 2 {
-            self.y += 2.5;
+        if divider_height > 0.0 {
+            let divider_y = self.y + 2.5;
             self.push_cmd(DrawCmd::Line(DrawLine {
                 x1: left,
-                y1: self.y,
+                y1: divider_y,
                 x2: left + width,
-                y2: self.y,
+                y2: divider_y,
                 color: self.palette.rule,
                 width: if level == 1 { 0.85 } else { 0.55 },
             }));
-            self.y += 3.5;
+            self.y += divider_height;
         }
 
         self.add_gap(after_gap);
@@ -827,30 +824,17 @@ impl LayoutEngine {
                     } else {
                         self.palette.heading
                     };
-                    let bold_spans: Vec<InlineSpan> = spans
-                        .iter()
-                        .map(|s| {
-                            let mut st = s.style.clone();
-                            st.bold = true;
-                            InlineSpan {
-                                text: s.text.clone(),
-                                style: st,
-                                image: s.image.clone(),
-                            }
-                        })
-                        .collect();
                     let h_lines =
-                        self.wrap_inline_spans(&bold_spans, inner_w, h_sz, 1.32, h_color, fonts);
+                        self.wrap_inline_spans(spans, inner_w, h_sz, 1.32, h_color, fonts);
                     let text_h: f32 = h_lines.iter().map(|l| l.height).sum();
-                    let underline_extra = if *level <= 2 { 6.0 } else { 0.0 };
+                    let divider_height = self.heading_divider_height(*level);
                     let after_gap = self.body_pt * 0.45;
                     let follow_reserve = if item.blocks.len() > 1 {
                         self.body_pt * 3.2
                     } else {
                         0.0
                     };
-                    let needed =
-                        (text_h + underline_extra + after_gap + follow_reserve).max(line_h);
+                    let needed = (text_h + divider_height + after_gap + follow_reserve).max(line_h);
                     let first_offset = h_lines.first().map_or(
                         ascent
                             + (line_h - ascent - fonts.descent(FontRole::Regular, self.body_pt))
@@ -2248,6 +2232,40 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn headings_use_the_fonts_requested_by_their_inline_formatting() {
+        let doc = build_document_model(
+            "# Regular **Bold** *Italic*\n\n- ## Nested **Emphasized**\n",
+            FileType::Markdown,
+            None,
+            None,
+        );
+        let mut fonts = FontBook::new().unwrap();
+        let out = layout_document(&doc, PdfExportSettings::default(), &mut fonts);
+        let commands = &out.pages[0].cmds;
+        for (text, role) in [
+            ("Regular", FontRole::Regular),
+            ("Bold", FontRole::Bold),
+            ("Italic", FontRole::Italic),
+            ("Nested", FontRole::Regular),
+            ("Emphasized", FontRole::Bold),
+        ] {
+            let heading_run = commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    DrawCmd::Text(run) if run.run.text.trim() == text => Some(run),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing heading text {text:?}"));
+            assert_eq!(
+                heading_run.run.face_idx,
+                fonts.primary_face_idx(role),
+                "{text}"
+            );
+            assert!(heading_run.font_size > out.body_pt, "{text}");
+        }
     }
 
     #[test]

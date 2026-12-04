@@ -41,7 +41,7 @@ unsafe extern "C" {
 
 pub const INITIAL_MARKDOWN: &str = r#"# Welcome to LiteMark
 
-LiteMark is a native Markdown and text editor. Notes start in `~/Documents/Notes`. Press `Ctrl+\` (`Cmd+\` on Mac) to show or hide the sidebar.
+LiteMark is a native Markdown and text editor. The default notes folder is `~/Documents/LiteMark`. Press `Ctrl+\` (`Cmd+\` on Mac) to show or hide the sidebar.
 
 ## Formatting
 
@@ -792,7 +792,7 @@ pub fn read_note_with_limit(path: &Path, max_bytes: u64) -> Result<String, Strin
     if bytes.len() as u64 > max_bytes {
         return Err(fail(&"file is too large"));
     }
-    String::from_utf8(bytes).map_err(|err| fail(&err))
+    String::from_utf8(bytes).map_err(|_| "This file isn't UTF-8 text.".into())
 }
 
 /// Quick metadata-only check that `path` exists, is a regular file, and fits
