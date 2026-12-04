@@ -409,11 +409,15 @@ fn rename_would_split(meta: &fs::Metadata) -> bool {
 /// split a hard link, lose its owner, or isn't possible in its folder. The
 /// text is written before the length is cut, so the file is never empty
 /// while the write runs.
-fn write_in_place_bytes(mut file: fs::File, content: &[u8]) -> io::Result<()> {
+fn write_in_place_with(
+    mut file: fs::File,
+    fill: &mut dyn FnMut(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     use std::io::{Seek, SeekFrom};
     file.seek(SeekFrom::Start(0))?;
-    file.write_all(content)?;
-    file.set_len(content.len() as u64)?;
+    fill(&mut file)?;
+    let written = file.stream_position()?;
+    file.set_len(written)?;
     file.sync_all()
 }
 
@@ -429,6 +433,15 @@ pub fn atomic_save(path: &Path, content: &str) -> io::Result<()> {
 
 /// Binary counterpart of [`atomic_save`], used for exports such as PDF.
 pub fn atomic_save_bytes(path: &Path, content: &[u8]) -> io::Result<()> {
+    atomic_save_with(path, &mut |file| file.write_all(content))
+}
+
+/// Streaming counterpart of [`atomic_save`], letting callers write directly to
+/// the temp (or in-place) file without first buffering the full payload in RAM.
+pub fn atomic_save_with(
+    path: &Path,
+    fill: &mut dyn FnMut(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let target = resolve_symlink_chain(path)?;
     let existing = match fs::metadata(&target) {
         Ok(meta) => Some(meta),
@@ -444,14 +457,14 @@ pub fn atomic_save_bytes(path: &Path, content: &[u8]) -> io::Result<()> {
     if let (Some(meta), Some(file)) = (&existing, in_place.as_ref()) {
         if rename_would_split(meta) {
             let file = file.try_clone()?;
-            return write_in_place_bytes(file, content);
+            return write_in_place_with(file, fill);
         }
     }
-    let temp_path = match write_temp_bytes(&target, content) {
+    let temp_path = match write_temp_with(&target, fill) {
         Ok(temp_path) => temp_path,
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             return match in_place {
-                Some(file) => write_in_place_bytes(file, content),
+                Some(file) => write_in_place_with(file, fill),
                 None => Err(err),
             };
         }
@@ -703,8 +716,8 @@ const O_NONBLOCK: i32 = 0o4000;
 #[cfg(target_os = "macos")]
 const O_NONBLOCK: i32 = 0x0004;
 
-/// Why `meta` can't be opened as a note, if it can't.
-fn note_open_block(meta: &fs::Metadata) -> Option<String> {
+/// Why `meta` can't be opened as a note under `max_bytes`, if it can't.
+fn note_open_block_with_limit(meta: &fs::Metadata, max_bytes: u64) -> Option<String> {
     if meta.is_dir() {
         return Some("it's a folder".into());
     }
@@ -712,23 +725,33 @@ fn note_open_block(meta: &fs::Metadata) -> Option<String> {
         // FIFOs, sockets and devices: reading them can block forever.
         return Some("not a regular file".into());
     }
-    if meta.len() > MAX_NOTE_BYTES {
+    if meta.len() > max_bytes {
         return Some(format!(
             "file is too large ({} MB, limit {} MB)",
             meta.len() / (1024 * 1024),
-            MAX_NOTE_BYTES / (1024 * 1024)
+            max_bytes / (1024 * 1024)
         ));
     }
     None
 }
 
+/// Why `meta` can't be opened as a note, if it can't.
+fn note_open_block(meta: &fs::Metadata) -> Option<String> {
+    note_open_block_with_limit(meta, MAX_NOTE_BYTES)
+}
+
 /// Read a note. Failure is an error — callers must not substitute an empty document.
 /// Never blocks on a FIFO or device, and refuses files over `MAX_NOTE_BYTES`.
 pub fn read_note(path: &Path) -> Result<String, String> {
+    read_note_with_limit(path, MAX_NOTE_BYTES)
+}
+
+/// Like [`read_note`], enforcing a custom `max_bytes` size limit.
+pub fn read_note_with_limit(path: &Path, max_bytes: u64) -> Result<String, String> {
     use std::io::Read;
     let fail = |err: &dyn std::fmt::Display| format!("Couldn't open {}: {err}", path.display());
     let meta = fs::metadata(path).map_err(|err| fail(&err))?;
-    if let Some(reason) = note_open_block(&meta) {
+    if let Some(reason) = note_open_block_with_limit(&meta, max_bytes) {
         return Err(fail(&reason));
     }
     // The path may be swapped for a FIFO after the check above, so open
@@ -739,13 +762,15 @@ pub fn read_note(path: &Path) -> Result<String, String> {
     options.custom_flags(O_NONBLOCK);
     let file = options.open(path).map_err(|err| fail(&err))?;
     let meta = file.metadata().map_err(|err| fail(&err))?;
-    if let Some(reason) = note_open_block(&meta) {
+    if let Some(reason) = note_open_block_with_limit(&meta, max_bytes) {
         return Err(fail(&reason));
     }
     // Check the head for binary content before reading the rest, so a large
     // binary file costs 8 KiB, not its whole size.
-    let mut reader = file.take(MAX_NOTE_BYTES + 1);
-    let mut bytes = Vec::with_capacity(BINARY_SNIFF_BYTES);
+    let file_len = meta.len() as usize;
+    let sniff_cap = file_len.min(BINARY_SNIFF_BYTES).saturating_add(1);
+    let mut reader = file.take(max_bytes.saturating_add(1));
+    let mut bytes = Vec::with_capacity(sniff_cap);
     (&mut reader)
         .take(BINARY_SNIFF_BYTES as u64)
         .read_to_end(&mut bytes)
@@ -753,10 +778,18 @@ pub fn read_note(path: &Path) -> Result<String, String> {
     if looks_binary(&bytes) {
         return Err(fail(&"binary file, can't open"));
     }
-    bytes.reserve((meta.len() as usize).saturating_sub(bytes.len()));
-    // The outer take is +1 so a file that grew past the limit is caught.
-    reader.read_to_end(&mut bytes).map_err(|err| fail(&err))?;
-    if bytes.len() as u64 > MAX_NOTE_BYTES {
+    if bytes.len() >= BINARY_SNIFF_BYTES {
+        // Reserve exact remaining + 1 so `read_to_end`'s trailing EOF probe
+        // does not hit `len == capacity` and double the buffer to 2x file size.
+        let max_cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+        let remaining = file_len
+            .saturating_sub(bytes.len())
+            .min(max_cap.saturating_sub(bytes.len()));
+        bytes.reserve_exact(remaining.saturating_add(1));
+        // The outer take is +1 so a file that grew past the limit is caught.
+        reader.read_to_end(&mut bytes).map_err(|err| fail(&err))?;
+    }
+    if bytes.len() as u64 > max_bytes {
         return Err(fail(&"file is too large"));
     }
     String::from_utf8(bytes).map_err(|err| fail(&err))
@@ -2740,6 +2773,40 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(names.len(), 2, "no temp files left");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_note_with_limit_avoids_doubling_and_enforces_limit() {
+        let dir = scratch_dir("read-limit-cap");
+        let path = dir.join("big.md");
+        let payload = "hello world line\n".repeat(4096); // 69,632 bytes (> 8 KiB sniff)
+        fs::write(&path, &payload).unwrap();
+
+        let text = read_note_with_limit(&path, payload.len() as u64).unwrap();
+        assert_eq!(text, payload);
+        assert!(
+            text.capacity() <= text.len() + 16,
+            "unexpected capacity overshoot: len={} cap={}",
+            text.len(),
+            text.capacity()
+        );
+
+        let err = read_note_with_limit(&path, (payload.len() - 1) as u64).unwrap_err();
+        assert!(err.contains("too large"), "unexpected err: {err}");
+
+        // Streaming save with BOM matches atomic_save byte-for-byte.
+        let bom_path = dir.join("bom.md");
+        atomic_save_with(&bom_path, &mut |file| {
+            file.write_all("\u{feff}".as_bytes())?;
+            file.write_all(payload.as_bytes())
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&bom_path).unwrap(),
+            format!("\u{feff}{payload}")
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

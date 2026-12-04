@@ -310,7 +310,7 @@ fn w11_tab_indents_to_preceding_marker_width() {
         assert_eq!(d.content, expect, "{src:?}");
         let parsed = d.parsed();
         let last = parsed.lines.last().unwrap();
-        assert!(matches!(last.kind, LineKind::ListItem { .. }));
+        assert!(matches!(last.kind(), LineKind::ListItem { .. }));
     }
 }
 
@@ -358,7 +358,7 @@ fn w11_tab_renumbers_a_nested_numbered_item_from_one() {
         assert_eq!(d.content, expect, "{src:?}");
         let parsed = d.parsed();
         assert!(
-            matches!(parsed.lines[line].kind, LineKind::ListItem { .. }),
+            matches!(parsed.lines[line].kind(), LineKind::ListItem { .. }),
             "{src:?}: line {line} should still be a list item"
         );
     }

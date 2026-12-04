@@ -419,15 +419,17 @@ mod tests {
     fn double_tilde_strikethrough_parity_across_wysiwyg_and_exports() {
         let approx = "takes ~10 to ~20 minutes and ~single~ stays plain";
         let doc = parse_document(approx);
-        assert_eq!(doc.lines[0].display_text(approx), approx);
-        assert!(doc.lines[0].styled_segments().is_empty());
+        let l0 = doc.resolve_line(0, approx);
+        assert_eq!(l0.display_text(approx), approx);
+        assert!(l0.styled_segments().is_empty());
         assert!(!markdown_to_html_body(approx).contains("<del>"));
         assert_eq!(export_to_plaintext(approx), approx);
 
         let real = "keep ~~gone~~ and ~approx~";
         let doc = parse_document(real);
-        assert_eq!(doc.lines[0].display_text(real), "keep gone and ~approx~");
-        let strikes: Vec<&str> = doc.lines[0]
+        let l0 = doc.resolve_line(0, real);
+        assert_eq!(l0.display_text(real), "keep gone and ~approx~");
+        let strikes: Vec<&str> = l0
             .abs_styled_segments()
             .filter(|s| s.strike)
             .map(|s| &real[s.source])
@@ -448,18 +450,18 @@ mod tests {
 
         let parsed = parse_document(md);
         assert_eq!(
-            parsed.lines[0].kind,
+            parsed.lines[0].kind(),
             LineKind::Frontmatter { delimiter: true }
         );
         assert_eq!(
-            parsed.lines[1].kind,
+            parsed.lines[1].kind(),
             LineKind::Frontmatter { delimiter: false }
         );
         assert_eq!(
-            parsed.lines[5].kind,
+            parsed.lines[5].kind(),
             LineKind::Frontmatter { delimiter: true }
         );
-        assert_eq!(parsed.lines[6].kind, LineKind::Heading { level: 1 });
+        assert_eq!(parsed.lines[6].kind(), LineKind::Heading { level: 1 });
 
         // HTML and plain-text export strip frontmatter cleanly.
         let html = markdown_to_html_body(md);
@@ -479,7 +481,7 @@ mod tests {
         ] {
             assert_eq!(detect_frontmatter(not_fm), None, "{not_fm:?}");
             let p = parse_document(not_fm);
-            assert_eq!(p.lines[0].kind, LineKind::HorizontalRule, "{not_fm:?}");
+            assert_eq!(p.lines[0].kind(), LineKind::HorizontalRule, "{not_fm:?}");
         }
 
         // Incremental edits opening, editing, and breaking frontmatter match full parse.
@@ -489,22 +491,26 @@ mod tests {
         edited.replace_range(close_pos..close_pos + 3, "--");
         inc.apply_edit(&edited, close_pos..close_pos + 3, 2);
         assert_eq!(inc, parse_document(&edited));
-        assert_eq!(inc.lines[0].kind, LineKind::HorizontalRule);
+        assert_eq!(inc.lines[0].kind(), LineKind::HorizontalRule);
 
         // Restoring the closing `---` turns it back into frontmatter incrementally.
         let mut restored = edited.clone();
         restored.replace_range(close_pos..close_pos + 2, "---");
         inc.apply_edit(&restored, close_pos..close_pos + 2, 3);
         assert_eq!(inc, parse_document(&restored));
-        assert_eq!(inc.lines[0].kind, LineKind::Frontmatter { delimiter: true });
+        assert_eq!(
+            inc.lines[0].kind(),
+            LineKind::Frontmatter { delimiter: true }
+        );
     }
 
     #[test]
     fn code_span_padding_spaces_match_commonmark() {
         let md = "`` `foo` `` and ` a ` and `   `";
         let doc = parse_document(md);
-        assert_eq!(doc.lines[0].display_text(md), "`foo` and a and    ");
-        let codes: Vec<&str> = doc.lines[0]
+        let l0 = doc.resolve_line(0, md);
+        assert_eq!(l0.display_text(md), "`foo` and a and    ");
+        let codes: Vec<&str> = l0
             .abs_styled_segments()
             .filter(|s| s.code)
             .map(|s| &md[s.source])
@@ -516,13 +522,15 @@ mod tests {
     fn underscore_synthesis_respects_non_intraword_rule() {
         let plain = "keep foo_bar_baz and a__b__c literal";
         let doc = parse_document(plain);
-        assert_eq!(doc.lines[0].display_text(plain), plain);
-        assert!(doc.lines[0].styled_segments().is_empty());
+        let l0 = doc.resolve_line(0, plain);
+        assert_eq!(l0.display_text(plain), plain);
+        assert!(l0.styled_segments().is_empty());
 
         let styled = "**bold**_italic_ and ==_hi_==";
         let doc = parse_document(styled);
-        assert_eq!(doc.lines[0].display_text(styled), "bolditalic and hi");
-        let segs: Vec<(&str, bool, bool, bool)> = doc.lines[0]
+        let l0 = doc.resolve_line(0, styled);
+        assert_eq!(l0.display_text(styled), "bolditalic and hi");
+        let segs: Vec<(&str, bool, bool, bool)> = l0
             .abs_styled_segments()
             .map(|s| (&styled[s.source], s.bold, s.italic, s.highlight))
             .collect();

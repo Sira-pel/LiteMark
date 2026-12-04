@@ -15,15 +15,15 @@ use crate::markdown::image::{
     is_image_block, parse_image_line, parse_image_row, resolve_image_target, ImageLine, ImageTarget,
 };
 use crate::markdown::{
-    LineKind, LineRange, ParsedDocument, ParsedLine, RowOffsetMap, StyledSegment, TableColumnAlign,
-    TableRowBody,
+    LineKind, LineRange, ParsedDocument, ResolvedLine, RowOffsetMap, StyledSegment,
+    TableColumnAlign,
 };
 use crate::model::document::visible_line_end;
 use crate::model::text_ops::{
-    count_line_endings, patch_raw_rows_measured, raw_rows_measured, visual_row_count_measured,
-    visual_rows_measured, Caret, CharWidths, RawRow,
+    count_line_endings, visual_row_count_measured, visual_rows_measured, Caret, CharWidths,
+    RawRowIndex,
 };
-use crate::model::ViewMode;
+use crate::model::{TabText, ViewMode};
 use crate::theme::sz;
 
 use super::note_images::{
@@ -268,7 +268,7 @@ fn table_wrapped_env_hash(
 fn table_wrapped_cell_key(
     raw: &str,
     cell_range: &Range<usize>,
-    parsed_line: &ParsedLine,
+    parsed_line: &ResolvedLine,
     is_header: bool,
     row_font_size: Pixels,
     avail_inner: Pixels,
@@ -281,7 +281,7 @@ fn table_wrapped_cell_key(
     f32::from(row_font_size).to_bits().hash(&mut hasher);
     f32::from(avail_inner).to_bits().hash(&mut hasher);
     raw.hash(&mut hasher);
-    let line_start = parsed_line.source.start;
+    let line_start = parsed_line.source_start();
     let cell_start = cell_range.start;
     let cell_end = cell_range.end;
     let mut hidden_scratch = [LineRange::new(0, 0); 1];
@@ -349,23 +349,24 @@ pub struct LineRows {
 
 /// Cached visual-row split for a single parsed line. Single-row lines (the
 /// common case) store only the wrap budget with zero heap allocations.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 enum CachedRows {
-    #[default]
-    Uncached,
-    Single {
-        wrap_cols: u32,
-    },
+    Single { wrap_cols: u32 },
     Wrapped(Rc<LineRows>),
 }
 
 /// Per-line height index with chunked prefix sums (`BLOCK_SIZE = 128`), so
 /// `request_layout` and `prepaint` cost `O(log N)` for visible-range lookup
-/// and `O(edit)` on splices. Slots are quantized to 1/64 px (`i32`, 4 B/line).
+/// and `O(edit)` on splices. Slots are quantized to 1/64 px (`u16`, 2 B/line,
+/// exact up to `1023.95 px`), with rare taller lines stored in `overflow`.
 #[derive(Clone, Default)]
 struct HeightEstimates {
-    /// Estimated height per parsed line in 1/64 px (`UNSET` = not computed yet).
-    slots: Vec<i32>,
+    /// Estimated height per parsed line in 1/64 px (`UNSET` = not computed yet,
+    /// `OVERFLOW` = exact `i32` value lives in `overflow`).
+    slots: Vec<u16>,
+    /// Rare lines whose quantized height does not fit in `0..OVERFLOW`
+    /// (`>= 1023.95 px` or negative). Empty (zero allocation) for normal notes.
+    overflow: std::collections::HashMap<usize, i32>,
     /// Sum of computed slots per `BLOCK_SIZE` chunk, in 1/64 px.
     block_sums: Vec<i64>,
     /// Exclusive prefix sum of `block_sums`, in 1/64 px.
@@ -380,13 +381,36 @@ struct HeightEstimates {
 
 impl HeightEstimates {
     const SCALE: f32 = 64.0;
-    const UNSET: i32 = i32::MIN;
+    const UNSET: u16 = u16::MAX;
+    const OVERFLOW: u16 = u16::MAX - 1;
     const BLOCK_SIZE: usize = 128;
 
     fn quantize(px: f32) -> i32 {
         (px * Self::SCALE)
             .round()
             .clamp((i32::MIN + 1) as f32, i32::MAX as f32) as i32
+    }
+
+    #[inline]
+    fn slot_q(&self, i: usize) -> Option<i32> {
+        match self.slots.get(i).copied()? {
+            Self::UNSET => None,
+            Self::OVERFLOW => self.overflow.get(&i).copied(),
+            v => Some(i32::from(v)),
+        }
+    }
+
+    #[inline]
+    fn write_slot(&mut self, i: usize, q: i32) {
+        if (0..i32::from(Self::OVERFLOW)).contains(&q) {
+            if self.slots[i] == Self::OVERFLOW {
+                self.overflow.remove(&i);
+            }
+            self.slots[i] = q as u16;
+        } else {
+            self.slots[i] = Self::OVERFLOW;
+            self.overflow.insert(i, q);
+        }
     }
 
     fn len(&self) -> usize {
@@ -396,11 +420,18 @@ impl HeightEstimates {
     /// Forget everything and size for `n` lines.
     fn reset(&mut self, n: usize) {
         self.slots.clear();
+        self.overflow.clear();
+        if self.overflow.capacity() > 64 {
+            self.overflow.shrink_to_fit();
+        }
         // A far smaller document should not keep the old, larger buffers.
         if self.slots.capacity() > n.saturating_mul(2).max(1024) {
             self.slots.shrink_to(n);
             self.block_sums.shrink_to(n / Self::BLOCK_SIZE + 1);
             self.block_prefix.shrink_to(n / Self::BLOCK_SIZE + 2);
+        }
+        if self.slots.capacity() < n {
+            self.slots.reserve_exact(n);
         }
         self.slots.resize(n, Self::UNSET);
         self.block_sums.clear();
@@ -414,13 +445,32 @@ impl HeightEstimates {
     /// Mirror a parse splice: drop `removed` slots at `start`, add `inserted`
     /// uncomputed ones.
     fn splice(&mut self, start: usize, removed: usize, inserted: usize) {
-        for (offset, &slot) in self.slots[start..start + removed].iter().enumerate() {
-            if slot != Self::UNSET {
-                let q = i64::from(slot);
+        for offset in 0..removed {
+            let idx = start + offset;
+            if let Some(q32) = self.slot_q(idx) {
+                let q = i64::from(q32);
                 self.sum_q -= q;
                 if removed == inserted && !self.blocks_dirty {
-                    if let Some(bs) = self.block_sums.get_mut((start + offset) / Self::BLOCK_SIZE) {
+                    if let Some(bs) = self.block_sums.get_mut(idx / Self::BLOCK_SIZE) {
                         *bs -= q;
+                    }
+                }
+            }
+        }
+        if !self.overflow.is_empty() {
+            let end = start + removed;
+            if removed == inserted {
+                for idx in start..end {
+                    self.overflow.remove(&idx);
+                }
+            } else {
+                let delta = inserted as isize - removed as isize;
+                let prev = std::mem::take(&mut self.overflow);
+                for (idx, val) in prev {
+                    if idx < start {
+                        self.overflow.insert(idx, val);
+                    } else if idx >= end {
+                        self.overflow.insert((idx as isize + delta) as usize, val);
                     }
                 }
             }
@@ -455,7 +505,7 @@ impl HeightEstimates {
         for i in range.start..end {
             if self.slots[i] == Self::UNSET {
                 let q = Self::quantize(estimate(i));
-                self.slots[i] = q;
+                self.write_slot(i, q);
                 let q64 = i64::from(q);
                 self.sum_q += q64;
                 if !self.blocks_dirty {
@@ -477,17 +527,12 @@ impl HeightEstimates {
             return;
         }
         let q = Self::quantize(height_px);
-        let old = self.slots[i];
-        if old == q {
+        let old = self.slot_q(i);
+        if old == Some(q) {
             return;
         }
-        let delta = i64::from(q)
-            - if old == Self::UNSET {
-                0
-            } else {
-                i64::from(old)
-            };
-        self.slots[i] = q;
+        let delta = i64::from(q) - i64::from(old.unwrap_or(0));
+        self.write_slot(i, q);
         self.sum_q += delta;
         if !self.blocks_dirty {
             if let Some(bs) = self.block_sums.get_mut(i / Self::BLOCK_SIZE) {
@@ -498,10 +543,7 @@ impl HeightEstimates {
     }
 
     fn slot_height(&self, i: usize) -> f32 {
-        match self.slots.get(i).copied() {
-            Some(v) if v != Self::UNSET => v as f32 / Self::SCALE,
-            _ => 0.0,
-        }
+        self.slot_q(i).map_or(0.0, |v| v as f32 / Self::SCALE)
     }
 
     fn ensure_prefix(&mut self) {
@@ -509,12 +551,29 @@ impl HeightEstimates {
         if self.blocks_dirty {
             self.block_sums.clear();
             self.block_sums.reserve(num_blocks);
-            for chunk in self.slots.chunks(Self::BLOCK_SIZE) {
-                let sum: i64 = chunk
-                    .iter()
-                    .filter(|&&v| v != Self::UNSET)
-                    .map(|&v| i64::from(v))
-                    .sum();
+            let has_overflow = !self.overflow.is_empty();
+            for (blk_idx, chunk) in self.slots.chunks(Self::BLOCK_SIZE).enumerate() {
+                let base = blk_idx * Self::BLOCK_SIZE;
+                let mut sum = 0i64;
+                if !has_overflow {
+                    for &v in chunk {
+                        if v != Self::UNSET {
+                            sum += i64::from(v);
+                        }
+                    }
+                } else {
+                    for (off, &v) in chunk.iter().enumerate() {
+                        match v {
+                            Self::UNSET => {}
+                            Self::OVERFLOW => {
+                                if let Some(&q) = self.overflow.get(&(base + off)) {
+                                    sum += i64::from(q);
+                                }
+                            }
+                            _ => sum += i64::from(v),
+                        }
+                    }
+                }
                 self.block_sums.push(sum);
             }
             self.blocks_dirty = false;
@@ -545,9 +604,15 @@ impl HeightEstimates {
         let b = clamped / Self::BLOCK_SIZE;
         let mut acc = self.block_prefix[b];
         let start = b * Self::BLOCK_SIZE;
-        for &v in &self.slots[start..clamped] {
-            if v != Self::UNSET {
-                acc += i64::from(v);
+        for (off, &v) in self.slots[start..clamped].iter().enumerate() {
+            match v {
+                Self::UNSET => {}
+                Self::OVERFLOW => {
+                    if let Some(&q) = self.overflow.get(&(start + off)) {
+                        acc += i64::from(q);
+                    }
+                }
+                _ => acc += i64::from(v),
             }
         }
         acc as f32 / Self::SCALE
@@ -572,9 +637,13 @@ impl HeightEstimates {
         let mut acc = self.block_prefix[b];
         let start = b * Self::BLOCK_SIZE;
         let end = (start + Self::BLOCK_SIZE).min(self.slots.len());
-        for (i, &v) in self.slots[start..end].iter().enumerate() {
-            let i = start + i;
-            let h = if v == Self::UNSET { 0 } else { i64::from(v) };
+        for (off, &v) in self.slots[start..end].iter().enumerate() {
+            let i = start + off;
+            let h = match v {
+                Self::UNSET => 0,
+                Self::OVERFLOW => i64::from(self.overflow.get(&i).copied().unwrap_or(0)),
+                _ => i64::from(v),
+            };
             if acc + h > target_q {
                 return Some((i, acc as f32 / Self::SCALE));
             }
@@ -684,7 +753,7 @@ fn wysiwyg_kind_tag(kind: &LineKind) -> u16 {
 }
 
 fn wysiwyg_shaped_key(
-    parsed_line: &ParsedLine,
+    parsed_line: &ResolvedLine,
     slice: &str,
     disp_range: Range<usize>,
     row_font_size: Pixels,
@@ -693,10 +762,10 @@ fn wysiwyg_shaped_key(
     let mut h = std::collections::hash_map::DefaultHasher::new();
     2u8.hash(&mut h);
     (disp_range.end == disp_range.start).hash(&mut h);
-    wysiwyg_kind_tag(&parsed_line.kind).hash(&mut h);
+    wysiwyg_kind_tag(&parsed_line.kind()).hash(&mut h);
     f32::from(row_font_size).to_bits().hash(&mut h);
     slice.hash(&mut h);
-    let line_start = parsed_line.source.start;
+    let line_start = parsed_line.source_start();
     for seg in parsed_line.styled_segments() {
         let seg_src = seg.source(line_start);
         let seg_disp_start = parsed_line.source_to_display(seg_src.start);
@@ -711,6 +780,8 @@ fn wysiwyg_shaped_key(
     h.finish()
 }
 
+pub const LINE_ROWS_CACHE_MAX: usize = 1024;
+
 /// Layout work that depends only on the parse and the wrap width, kept
 /// between frames so an idle redraw doesn't re-wrap every line of the
 /// document, and kept across an edit for every line the edit didn't touch.
@@ -718,8 +789,9 @@ fn wysiwyg_shaped_key(
 pub struct LayoutCache {
     /// `ParseMeta::generation` of the parse these entries belong to.
     generation: u64,
-    /// WYSIWYG: per parsed line, its rows at the last wrap width used.
-    lines: Vec<CachedRows>,
+    /// WYSIWYG: bounded per-line cache of wrapped visual rows for recently
+    /// painted lines (`<= LINE_ROWS_CACHE_MAX` entries instead of an O(N) Vec).
+    lines: std::collections::HashMap<usize, CachedRows>,
     /// Per parsed line, its share of `request_layout`'s height estimate in px,
     /// for `(content_width_bits, font_size_bits, word_wrap)` in `estimate_key`.
     estimate: HeightEstimates,
@@ -729,7 +801,7 @@ pub struct LayoutCache {
     /// The height an extra redraw was last asked for, so each new height
     /// gets one redraw and never a loop.
     redrawn_for: Option<Pixels>,
-    /// Raw mode: `(tab_id, revision)`, wrap columns, tab width, and every row's byte range.
+    /// Raw mode: `(tab_id, revision)`, wrap columns, tab width, and chunked row index.
     raw_rows: Option<CachedRawRows>,
     /// How wide each char is, so wrapping packs rows by real text width. The
     /// wrap budget is in these units (`WIDTH_UNITS_PER_PX` to a pixel).
@@ -750,39 +822,49 @@ pub struct LayoutCache {
 /// Each table's width-cache key, by the table's source range.
 type TableKeys = std::collections::HashMap<Range<usize>, u64>;
 
-/// Raw mode rows: compact `RawRow` (`12 B`) for each visual row.
-type RawRows = Vec<RawRow>;
-/// Cached raw-mode rows keyed by `((tab_id, revision), wrap_cols, tab_width)`.
-type CachedRawRows = ((String, u64), usize, usize, Rc<RawRows>);
+/// Cached raw-mode chunked row index keyed by `((tab_id, revision), wrap_cols, tab_width)`.
+type CachedRawRows = ((String, u64), usize, usize, Rc<RawRowIndex>);
 
 impl LayoutCache {
     /// Line up the cache with `doc`: keep it for the same parse, follow an
     /// incremental update from the cached one (entries for replaced lines
-    /// are dropped, the rest kept), otherwise start over.
+    /// are dropped, the rest shifted), otherwise start over.
     fn keep_for(&mut self, doc: &ParsedDocument) {
         let meta = &doc.meta;
-        if self.generation == meta.generation && self.lines.len() == doc.lines.len() {
+        if self.generation == meta.generation && self.estimate.len() == doc.lines.len() {
             return;
         }
         match meta.last_splice {
             Some((from, start, removed, inserted))
                 if from == self.generation
-                    && start + removed <= self.lines.len()
-                    && self.lines.len() - removed + inserted == doc.lines.len() =>
+                    && start + removed <= self.estimate.len()
+                    && self.estimate.len() - removed + inserted == doc.lines.len() =>
             {
-                self.lines.splice(
-                    start..start + removed,
-                    std::iter::repeat_n(CachedRows::Uncached, inserted),
-                );
-                if self.estimate.len() == self.lines.len() - inserted + removed {
-                    self.estimate.splice(start, removed, inserted);
-                } else {
-                    self.estimate.reset(doc.lines.len());
+                if !self.lines.is_empty() {
+                    let end = start + removed;
+                    if removed == inserted {
+                        for idx in start..end {
+                            self.lines.remove(&idx);
+                        }
+                    } else {
+                        let delta = inserted as isize - removed as isize;
+                        let prev = std::mem::take(&mut self.lines);
+                        for (idx, val) in prev {
+                            if idx < start {
+                                self.lines.insert(idx, val);
+                            } else if idx >= end {
+                                self.lines.insert((idx as isize + delta) as usize, val);
+                            }
+                        }
+                    }
                 }
+                self.estimate.splice(start, removed, inserted);
             }
             _ => {
-                self.lines = Vec::new();
-                self.lines = vec![CachedRows::Uncached; doc.lines.len()];
+                self.lines.clear();
+                if self.lines.capacity() > LINE_ROWS_CACHE_MAX {
+                    self.lines.shrink_to_fit();
+                }
                 self.estimate.reset(doc.lines.len());
             }
         }
@@ -796,7 +878,7 @@ impl LayoutCache {
         if self.lines.capacity() == 0 && self.estimate.slots.capacity() == 0 {
             return;
         }
-        self.lines = Vec::new();
+        self.lines = std::collections::HashMap::new();
         self.estimate = HeightEstimates::default();
         // No parse has this generation, so `keep_for` starts over.
         self.generation = u64::MAX;
@@ -816,15 +898,13 @@ impl LayoutCache {
         self.widths = Rc::new(text);
         self.mono_widths = Rc::new(mono);
         self.widths_key = Some(key);
-        self.lines
-            .iter_mut()
-            .for_each(|line| *line = CachedRows::Uncached);
+        self.lines.clear();
         self.estimate.reset(self.estimate.len());
         self.raw_rows = None;
     }
 
-    /// Raw mode rows of `content`, from the cache when it was built for the
-    /// same `(tab_id, revision)`, wrap columns and tab width.
+    /// Raw mode chunked row index of `content`, from the cache when built for
+    /// the same `(tab_id, revision)`, wrap columns and tab width.
     fn raw_rows_for(
         &mut self,
         content_key: &(String, u64),
@@ -832,13 +912,13 @@ impl LayoutCache {
         content: &str,
         wrap_cols: usize,
         tab_width: usize,
-    ) -> Rc<RawRows> {
+    ) -> Rc<RawRowIndex> {
         if let Some((key, cols, tab, rows)) = &self.raw_rows {
             if *cols == wrap_cols && *tab == tab_width && key == content_key {
                 return rows.clone();
             }
         }
-        // One known edit since the cached rows: wrap only the lines around it.
+        // One known edit since the cached index: re-scan only the blocks around it.
         if let (Some((key, cols, tab, _)), Some((edit_rev, range, new_len))) =
             (&self.raw_rows, last_edit)
         {
@@ -848,30 +928,23 @@ impl LayoutCache {
                 && key.1 == *edit_rev
                 && edit_rev.wrapping_add(1) == content_key.1
             {
-                let (_, cols, tab, mut rows) = self.raw_rows.take().expect("raw rows");
-                let patched = patch_raw_rows_measured(
-                    Rc::make_mut(&mut rows),
-                    content,
-                    range.clone(),
-                    *new_len,
-                    wrap_cols,
-                    tab_width,
-                    &self.widths,
-                );
+                let (_, cols, tab, mut index) = self.raw_rows.take().expect("raw rows");
+                let patched =
+                    Rc::make_mut(&mut index).patch(content, range.clone(), *new_len, &self.widths);
                 if patched.is_some() {
-                    self.raw_rows = Some((content_key.clone(), cols, tab, rows.clone()));
-                    return rows;
+                    self.raw_rows = Some((content_key.clone(), cols, tab, index.clone()));
+                    return index;
                 }
             }
         }
-        let rows = Rc::new(raw_rows_measured(
+        let index = Rc::new(RawRowIndex::build(
             content,
             wrap_cols,
             tab_width,
             &self.widths,
         ));
-        self.raw_rows = Some((content_key.clone(), wrap_cols, tab_width, rows.clone()));
-        rows
+        self.raw_rows = Some((content_key.clone(), wrap_cols, tab_width, index.clone()));
+        index
     }
 }
 
@@ -959,6 +1032,21 @@ impl Default for EditorPaint {
 }
 
 impl EditorPaint {
+    /// The Raw row index from the last paint, with `content`'s text, when that
+    /// index was built for exactly this tab and revision. Hit tests and
+    /// scrolls can run before the next paint (after an edit, or right after
+    /// switching tabs); an index for other text must not be used then, even
+    /// if the lengths match.
+    fn raw_rows_for_text<'a>(
+        &'a self,
+        content: Option<TabText<'a>>,
+    ) -> Option<(&'a RawRowIndex, &'a str)> {
+        let ((tab_id, revision), _, _, rows) = self.layout_cache.raw_rows.as_ref()?;
+        let content = content?;
+        (tab_id == content.tab_id && *revision == content.revision)
+            .then_some((&**rows, content.text))
+    }
+
     /// Window-space `(origin.y, line_height)` for the row holding `offset`,
     /// falling back to `raw_rows` / `HeightEstimates` when `offset` is outside
     /// the materialized `paint.rows` band.
@@ -966,6 +1054,7 @@ impl EditorPaint {
         &mut self,
         offset: usize,
         parsed: Option<&ParsedDocument>,
+        content: Option<TabText<'_>>,
     ) -> Option<(Pixels, Pixels)> {
         if let Some(row) = row_at_or_before(&self.rows, offset) {
             if (offset >= row.byte_start() && offset <= row.byte_end()) || self.doc_line_count == 0
@@ -974,10 +1063,8 @@ impl EditorPaint {
             }
         }
         if self.painted_view_mode == ViewMode::Raw {
-            let (_, _, _, ref raw_rows) = self.layout_cache.raw_rows.as_ref()?;
-            let ix = raw_rows
-                .partition_point(|r| r.byte_start() <= offset)
-                .saturating_sub(1);
+            let (raw_rows, text) = self.raw_rows_for_text(content)?;
+            let ix = raw_rows.row_index_for_offset(offset, Some(text), &self.layout_cache.widths);
             return Some((
                 self.content_top + self.line_height * ix as f32,
                 self.line_height,
@@ -987,7 +1074,7 @@ impl EditorPaint {
             if !parsed.lines.is_empty() && self.layout_cache.estimate.len() == parsed.lines.len() {
                 let line_idx = parsed
                     .lines
-                    .partition_point(|l| l.source.start <= offset)
+                    .partition_point(|l| l.source_start() <= offset)
                     .saturating_sub(1);
                 let y = self.content_top + px(self.layout_cache.estimate.y_before(line_idx));
                 let h = px(self.layout_cache.estimate.slot_height(line_idx));
@@ -1133,22 +1220,22 @@ const TABLE_FIT_SLACK: Pixels = px(0.5);
 
 /// `measure` returns the real drawn text width of one cell of `line`.
 pub fn compute_table_column_widths(
-    table_lines: &[&ParsedLine],
+    parsed: &ParsedDocument,
+    table_lines: &[usize],
     content_width: Pixels,
-    measure: &mut dyn FnMut(&ParsedLine, &Range<usize>) -> Pixels,
+    measure: &mut dyn FnMut(usize, &Range<usize>) -> Pixels,
 ) -> Vec<Pixels> {
     if table_lines.is_empty() {
         return Vec::new();
     }
     let num_cols = table_lines
         .iter()
-        .find_map(|line| {
-            if let LineKind::TableRow { ref body, .. } = line.kind {
-                let TableRowBody { cells, .. } = &**body;
-                Some(cells.len())
-            } else {
-                None
-            }
+        .find_map(|&idx| {
+            parsed
+                .lines
+                .get(idx)
+                .and_then(|line| parsed.table_row_ref(line))
+                .map(|row| row.col_count())
         })
         .unwrap_or(0);
     if num_cols == 0 {
@@ -1165,11 +1252,14 @@ pub fn compute_table_column_widths(
 
     // Measure natural content width for each column (minimum needed to avoid wrapping)
     let mut natural_w = vec![min_col_w; num_cols];
-    for pline in table_lines {
-        if let LineKind::TableRow { ref body, .. } = pline.kind {
-            let TableRowBody { cells, .. } = &**body;
-            for (col_idx, cell_range) in cells.iter().enumerate().take(num_cols) {
-                let text_w = measure(pline, cell_range);
+    for &idx in table_lines {
+        if let Some(row) = parsed
+            .lines
+            .get(idx)
+            .and_then(|line| parsed.table_row_ref(line))
+        {
+            for (col_idx, cell_range) in row.cells().enumerate().take(num_cols) {
+                let text_w = measure(idx, &cell_range);
                 let needed = (text_w + pad_x * 2.0 + TABLE_FIT_SLACK).max(min_col_w);
                 if needed > natural_w[col_idx] {
                     natural_w[col_idx] = needed;
@@ -1277,19 +1367,20 @@ pub fn compute_table_column_widths(
 
 #[cfg(test)]
 pub fn index_for_position(paint: &EditorPaint, position: Point<Pixels>) -> Option<usize> {
-    index_for_position_in(paint, None, position)
+    index_for_position_in(paint, None, None, position)
 }
 
 pub fn index_for_position_in(
     paint: &EditorPaint,
     parsed: Option<&ParsedDocument>,
+    content: Option<TabText<'_>>,
     position: Point<Pixels>,
 ) -> Option<usize> {
     let bounds = paint.bounds?;
     if !bounds.contains(&position) || paint.rows.is_empty() {
         return None;
     }
-    Some(index_in_rows(paint, parsed, position))
+    Some(index_in_rows(paint, parsed, content, position))
 }
 
 pub fn checkbox_for_position(paint: &EditorPaint, position: Point<Pixels>) -> Option<Range<usize>> {
@@ -1624,8 +1715,8 @@ fn snap_off_picture(
     let Some(line) = parsed.line_at_offset(at) else {
         return;
     };
-    let src = line.source.clone();
-    if !matches!(line.kind, LineKind::Paragraph)
+    let src = line.source();
+    if !matches!(line.kind(), LineKind::Paragraph)
         || at <= src.start
         || at >= src.end
         || (src.start..=src.end).contains(&from)
@@ -1654,11 +1745,14 @@ fn move_vertical_rows(
         return false;
     }
     let snap = |offset: usize| -> usize {
-        let Some(line) = parsed.line_at_offset(offset).filter(|_| !extend) else {
+        let Some(line) = (!extend)
+            .then(|| parsed.resolve_line_at_offset(offset, content))
+            .flatten()
+        else {
             return offset;
         };
-        let vend = visible_line_end(line, mode);
-        if offset > vend && offset <= line.source.end {
+        let vend = visible_line_end(&line, mode);
+        if offset > vend && offset <= line.source_end() {
             vend
         } else {
             offset
@@ -1921,15 +2015,16 @@ fn wysiwyg_offset_at_y(
     }
     let line = &parsed.lines[line_idx];
     Some(if want_end {
-        line.source.end
+        line.source_end()
     } else {
-        line.source.start
+        line.source_start()
     })
 }
 
 fn index_in_rows(
     paint: &EditorPaint,
     parsed: Option<&ParsedDocument>,
+    content: Option<TabText<'_>>,
     position: Point<Pixels>,
 ) -> usize {
     if paint.rows.is_empty() {
@@ -1939,14 +2034,18 @@ fn index_in_rows(
         let first = &paint.rows[0];
         if first.byte_start() > 0 && paint.doc_line_count > 0 {
             if paint.painted_view_mode == ViewMode::Raw {
-                if let Some((_, _, _, ref raw_rows)) = paint.layout_cache.raw_rows {
+                if let Some((raw_rows, text)) = paint.raw_rows_for_text(content) {
                     let row_ix = if position.y <= paint.content_top {
                         0
                     } else {
                         ((position.y - paint.content_top) / paint.line_height.max(px(1.0))).floor()
                             as usize
                     };
-                    if let Some(r) = raw_rows.get(row_ix.min(raw_rows.len().saturating_sub(1))) {
+                    if let Some(r) = raw_rows.row_at(
+                        row_ix.min(raw_rows.len().saturating_sub(1)),
+                        Some(text),
+                        &paint.layout_cache.widths,
+                    ) {
                         return r.byte_start();
                     }
                 }
@@ -1967,14 +2066,20 @@ fn index_in_rows(
             && last.byte_end() < paint.last_row_byte_end
         {
             if paint.painted_view_mode == ViewMode::Raw {
-                if let Some((_, _, _, ref raw_rows)) = paint.layout_cache.raw_rows {
+                if let Some((raw_rows, text)) = paint.raw_rows_for_text(content) {
                     let row_ix = ((position.y - paint.content_top) / paint.line_height.max(px(1.0)))
                         .floor() as usize;
-                    if let Some(r) = raw_rows.get(row_ix.min(raw_rows.len().saturating_sub(1))) {
+                    if let Some(r) = raw_rows.row_at(
+                        row_ix.min(raw_rows.len().saturating_sub(1)),
+                        Some(text),
+                        &paint.layout_cache.widths,
+                    ) {
                         return r.byte_end();
                     }
                 }
-                return paint.last_row_byte_end;
+                // No index for this text (it changed since the last paint):
+                // stay at the last painted row instead of jumping to the end.
+                return last.byte_end();
             }
             if let Some(off) = wysiwyg_offset_at_y(paint, parsed, position.y, true) {
                 return off;
@@ -1993,12 +2098,15 @@ fn index_in_rows(
         if let Some(next) = paint.rows.get(chosen + 1) {
             if next.line_index > row.line_index + 1 {
                 if paint.painted_view_mode == ViewMode::Raw {
-                    if let Some((_, _, _, ref raw_rows)) = paint.layout_cache.raw_rows {
+                    if let Some((raw_rows, text)) = paint.raw_rows_for_text(content) {
                         let row_ix = ((position.y - paint.content_top)
                             / paint.line_height.max(px(1.0)))
                         .floor() as usize;
-                        if let Some(r) = raw_rows.get(row_ix.min(raw_rows.len().saturating_sub(1)))
-                        {
+                        if let Some(r) = raw_rows.row_at(
+                            row_ix.min(raw_rows.len().saturating_sub(1)),
+                            Some(text),
+                            &paint.layout_cache.widths,
+                        ) {
                             return r.byte_start();
                         }
                     }
@@ -2409,25 +2517,26 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             } = cache;
             estimate.fill_stale(|i| {
                 let line = &self.parsed.lines[i];
-                if matches!(line.kind, LineKind::TableDelimiter) {
+                let kind = line.kind();
+                if matches!(kind, LineKind::TableDelimiter) {
                     return 0.0;
                 }
                 let (row_fs, line_h, top_gap, indent_x) =
-                    wysiwyg_line_metrics(&line.kind, line.quote_depth, font_size);
+                    wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
                 let row_wrap_cols =
                     wysiwyg_line_wrap_cols(word_wrap, est_content_w, indent_x, row_fs, font_size);
-                let disp = line.display_text(content);
-                let wrapped = if disp.is_empty() {
-                    1
+                let widths = if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
+                    &*mono_widths
                 } else {
-                    let widths =
-                        if matches!(line.kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
-                            &*mono_widths
-                        } else {
-                            &*widths
-                        };
-                    visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
+                    &*widths
                 };
+                let wrapped = self.parsed.with_display_text_fast(i, content, |disp| {
+                    if disp.is_empty() {
+                        1
+                    } else {
+                        visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
+                    }
+                });
                 f32::from(top_gap + line_h * wrapped as f32)
             });
             (px(16.0 + estimate.total()) + px(32.0)).max(px(64.0))
@@ -2645,14 +2754,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 wrap_cols,
                 self.tab_width,
             );
+            let raw_widths = layout_cache.widths.clone();
             let total_raw_rows = raw_rows.len();
             let anchor_rows: Vec<usize> = anchors
                 .iter()
-                .map(|&offset| {
-                    raw_rows
-                        .partition_point(|r| r.byte_start() <= offset)
-                        .saturating_sub(1)
-                })
+                .map(|&offset| raw_rows.row_index_for_offset(offset, Some(content), &raw_widths))
                 .collect();
             let top_y = bounds.top() + px(12.0);
             let vis_start = if band.top <= top_y || total_raw_rows == 0 {
@@ -2696,77 +2802,62 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             };
 
             for interval in intervals {
-                for index in interval {
-                    let raw_row = raw_rows[index];
-                    let start = raw_row.byte_start();
-                    let end = raw_row.byte_end();
-                    let line_number = raw_row.line_index as usize + 1;
-                    let at_line_start =
-                        index == 0 || raw_rows[index - 1].line_index != raw_row.line_index;
-                    let is_current_line = caret_line == Some(line_number);
-                    let origin = point(
-                        bounds.left() + gutter + x_offset,
-                        top_y + base_line_height * index as f32,
-                    );
-                    let row_text = &content[start..end];
-                    let tabbed = RowOffsetMap::expand_tabs(row_text, start, self.tab_width);
-                    let (slice_owned, slice_ref, offset_map) = match tabbed {
-                        Some((display, map)) => (Some(display), "", map),
-                        None if start == end => (None, " ", RowOffsetMap::identity(start, end)),
-                        None => (None, row_text, RowOffsetMap::identity(start, end)),
-                    };
-                    let slice_str = slice_owned.as_deref().unwrap_or(slice_ref);
-                    let display_len = if start == end { 0 } else { slice_str.len() };
-                    let marked =
-                        raw_line_marked_range(self.marked.as_ref(), &offset_map, start, end);
-                    let shaped = if marked.is_some() {
-                        let slice: SharedString = slice_str.to_string().into();
-                        let runs = raw_line_runs(
-                            display_len.max(slice.len()),
-                            start,
-                            marked,
-                            base_font.clone(),
-                            self.text_color,
+                raw_rows.for_each_row_in_range(
+                    interval,
+                    content,
+                    &raw_widths,
+                    |index, raw_row, at_line_start| {
+                        let start = raw_row.byte_start();
+                        let end = raw_row.byte_end();
+                        let line_number = raw_row.line_index as usize + 1;
+                        let is_current_line = caret_line == Some(line_number);
+                        let origin = point(
+                            bounds.left() + gutter + x_offset,
+                            top_y + base_line_height * index as f32,
                         );
-                        Rc::new(
-                            window
-                                .text_system()
-                                .shape_line(slice, self.font_size, &runs, None),
-                        )
-                    } else {
-                        let key = raw_shaped_key(slice_str, start == end, self.font_size);
-                        layout_cache.shaped_lines.get_or_shape(key, || {
+                        let row_text = &content[start..end];
+                        let tabbed = RowOffsetMap::expand_tabs(row_text, start, self.tab_width);
+                        let (slice_owned, slice_ref, offset_map) = match tabbed {
+                            Some((display, map)) => (Some(display), "", map),
+                            None if start == end => (None, " ", RowOffsetMap::identity(start, end)),
+                            None => (None, row_text, RowOffsetMap::identity(start, end)),
+                        };
+                        let slice_str = slice_owned.as_deref().unwrap_or(slice_ref);
+                        let display_len = if start == end { 0 } else { slice_str.len() };
+                        let marked =
+                            raw_line_marked_range(self.marked.as_ref(), &offset_map, start, end);
+                        let shaped = if marked.is_some() {
                             let slice: SharedString = slice_str.to_string().into();
                             let runs = raw_line_runs(
                                 display_len.max(slice.len()),
                                 start,
-                                None,
+                                marked,
                                 base_font.clone(),
                                 self.text_color,
                             );
-                            window
-                                .text_system()
-                                .shape_line(slice, self.font_size, &runs, None)
-                        })
-                    };
-
-                    paint_ranges_mapped(
-                        &mut quads,
-                        origin,
-                        base_line_height,
-                        start,
-                        end,
-                        &offset_map,
-                        &shaped,
-                        &self.selection,
-                        self.selection_color,
-                    );
-                    for (hit_index, hit) in hits_near(&self.find_hits, start, end) {
-                        let color = if self.active_find == Some(hit_index) {
-                            self.active_find_color
+                            Rc::new(window.text_system().shape_line(
+                                slice,
+                                self.font_size,
+                                &runs,
+                                None,
+                            ))
                         } else {
-                            self.find_color
+                            let key = raw_shaped_key(slice_str, start == end, self.font_size);
+                            layout_cache.shaped_lines.get_or_shape(key, || {
+                                let slice: SharedString = slice_str.to_string().into();
+                                let runs = raw_line_runs(
+                                    display_len.max(slice.len()),
+                                    start,
+                                    None,
+                                    base_font.clone(),
+                                    self.text_color,
+                                );
+                                window
+                                    .text_system()
+                                    .shape_line(slice, self.font_size, &runs, None)
+                            })
                         };
+
                         paint_ranges_mapped(
                             &mut quads,
                             origin,
@@ -2775,91 +2866,114 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             end,
                             &offset_map,
                             &shaped,
-                            hit,
-                            color,
+                            &self.selection,
+                            self.selection_color,
                         );
-                    }
-                    let is_last_row = index + 1 == total_raw_rows;
-                    let next_is_newline =
-                        matches!(content.as_bytes().get(end), Some(b'\n' | b'\r'));
-                    let caret_matches = if is_last_row || next_is_newline {
-                        self.selection.start >= start && self.selection.start <= end
-                    } else {
-                        self.selection.start >= start && self.selection.start < end
-                    };
-                    if focused && self.selection.is_empty() && caret_matches {
-                        let local = offset_map
-                            .source_to_display(self.selection.start.clamp(start, end))
-                            .min(display_len);
-                        let x = if start == end {
-                            px(0.0)
-                        } else {
-                            shaped.x_for_index(local)
-                        };
-                        let pad =
-                            (base_line_height - shaped.ascent - shaped.descent).max(px(0.0)) / 2.0;
-                        let caret_y = origin.y + pad;
-                        let caret_h = shaped.ascent + shaped.descent;
-                        cursor = Some(fill(
-                            Bounds::new(point(origin.x + x, caret_y), size(px(2.0), caret_h)),
-                            self.cursor_color,
-                        ));
-                    }
-                    if is_current_line {
-                        bg_quads.push(fill(
-                            Bounds::new(
-                                point(bounds.left() + x_offset, origin.y),
-                                size(
-                                    if self.centered {
-                                        gutter + content_width
-                                    } else {
-                                        bounds.size.width - x_offset
-                                    },
-                                    base_line_height,
-                                ),
-                            ),
-                            current_line_color,
-                        ));
-                    }
-                    // Wrapped continuation rows get no number.
-                    if self.numbered() && at_line_start {
-                        let num_key =
-                            gutter_shaped_key(line_number, is_current_line, self.font_size);
-                        let shaped_num = layout_cache.shaped_lines.get_or_shape(num_key, || {
-                            let label: SharedString = format!("{line_number}").into();
-                            let num_run = TextRun {
-                                len: label.len(),
-                                font: base_font.clone(),
-                                color: if is_current_line {
-                                    self.text_color
-                                } else {
-                                    self.gutter_color
-                                },
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
+                        for (hit_index, hit) in hits_near(&self.find_hits, start, end) {
+                            let color = if self.active_find == Some(hit_index) {
+                                self.active_find_color
+                            } else {
+                                self.find_color
                             };
-                            window
-                                .text_system()
-                                .shape_line(label, self.font_size, &[num_run], None)
+                            paint_ranges_mapped(
+                                &mut quads,
+                                origin,
+                                base_line_height,
+                                start,
+                                end,
+                                &offset_map,
+                                &shaped,
+                                hit,
+                                color,
+                            );
+                        }
+                        let is_last_row = index + 1 == total_raw_rows;
+                        let next_is_newline =
+                            matches!(content.as_bytes().get(end), Some(b'\n' | b'\r'));
+                        let caret_matches = if is_last_row || next_is_newline {
+                            self.selection.start >= start && self.selection.start <= end
+                        } else {
+                            self.selection.start >= start && self.selection.start < end
+                        };
+                        if focused && self.selection.is_empty() && caret_matches {
+                            let local = offset_map
+                                .source_to_display(self.selection.start.clamp(start, end))
+                                .min(display_len);
+                            let x = if start == end {
+                                px(0.0)
+                            } else {
+                                shaped.x_for_index(local)
+                            };
+                            let pad = (base_line_height - shaped.ascent - shaped.descent)
+                                .max(px(0.0))
+                                / 2.0;
+                            let caret_y = origin.y + pad;
+                            let caret_h = shaped.ascent + shaped.descent;
+                            cursor = Some(fill(
+                                Bounds::new(point(origin.x + x, caret_y), size(px(2.0), caret_h)),
+                                self.cursor_color,
+                            ));
+                        }
+                        if is_current_line {
+                            bg_quads.push(fill(
+                                Bounds::new(
+                                    point(bounds.left() + x_offset, origin.y),
+                                    size(
+                                        if self.centered {
+                                            gutter + content_width
+                                        } else {
+                                            bounds.size.width - x_offset
+                                        },
+                                        base_line_height,
+                                    ),
+                                ),
+                                current_line_color,
+                            ));
+                        }
+                        // Wrapped continuation rows get no number.
+                        if self.numbered() && at_line_start {
+                            let num_key =
+                                gutter_shaped_key(line_number, is_current_line, self.font_size);
+                            let shaped_num =
+                                layout_cache.shaped_lines.get_or_shape(num_key, || {
+                                    let label: SharedString = format!("{line_number}").into();
+                                    let num_run = TextRun {
+                                        len: label.len(),
+                                        font: base_font.clone(),
+                                        color: if is_current_line {
+                                            self.text_color
+                                        } else {
+                                            self.gutter_color
+                                        },
+                                        background_color: None,
+                                        underline: None,
+                                        strikethrough: None,
+                                    };
+                                    window.text_system().shape_line(
+                                        label,
+                                        self.font_size,
+                                        &[num_run],
+                                        None,
+                                    )
+                                });
+                            // Right-aligned against the gutter's inner edge.
+                            let number_x =
+                                bounds.left() + x_offset + gutter_box - inset - shaped_num.width;
+                            numbers.push((point(number_x, origin.y), base_line_height, shaped_num));
+                        }
+                        rows.push(PaintRow {
+                            line_index: raw_row.line_index,
+                            byte_start: raw_row.start,
+                            byte_end: raw_row.end,
+                            origin,
+                            line_height: base_line_height,
+                            shaped,
+                            offset_map: Some(Arc::new(offset_map)),
+                            link_hits: None,
+                            cells: Box::default(),
                         });
-                        // Right-aligned against the gutter's inner edge.
-                        let number_x =
-                            bounds.left() + x_offset + gutter_box - inset - shaped_num.width;
-                        numbers.push((point(number_x, origin.y), base_line_height, shaped_num));
-                    }
-                    rows.push(PaintRow {
-                        line_index: raw_row.line_index,
-                        byte_start: raw_row.start,
-                        byte_end: raw_row.end,
-                        origin,
-                        line_height: base_line_height,
-                        shaped,
-                        offset_map: Some(Arc::new(offset_map)),
-                        link_hits: None,
-                        cells: Box::default(),
-                    });
-                }
+                    },
+                );
             }
 
             let total_height = base_line_height * total_raw_rows as f32 + px(32.0);
@@ -2941,25 +3055,26 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             } = &mut layout_cache;
             estimate.fill_stale(|i| {
                 let line = &self.parsed.lines[i];
-                if matches!(line.kind, LineKind::TableDelimiter) {
+                let kind = line.kind();
+                if matches!(kind, LineKind::TableDelimiter) {
                     return 0.0;
                 }
                 let (row_fs, line_h, top_gap, indent_x) =
-                    wysiwyg_line_metrics(&line.kind, line.quote_depth, font_size);
+                    wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
                 let row_wrap_cols =
                     wysiwyg_line_wrap_cols(word_wrap, content_width, indent_x, row_fs, font_size);
-                let disp = line.display_text(content);
-                let wrapped = if disp.is_empty() {
-                    1
+                let widths = if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
+                    &*mono_widths
                 } else {
-                    let widths =
-                        if matches!(line.kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
-                            &*mono_widths
-                        } else {
-                            &*widths
-                        };
-                    visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
+                    &*widths
                 };
+                let wrapped = self.parsed.with_display_text_fast(i, content, |disp| {
+                    if disp.is_empty() {
+                        1
+                    } else {
+                        visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
+                    }
+                });
                 f32::from(top_gap + line_h * wrapped as f32)
             });
         }
@@ -2982,7 +3097,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 let idx = img_line_idx as usize;
                 let showing_raw = self.raw_picture_line == Some(idx);
                 if let Some(pline) = self.parsed.lines.get(idx) {
-                    if let Some(line_text) = content.get(pline.source.clone()) {
+                    if let Some(line_text) = content.get(pline.source()) {
                         if let Some(image) = parse_image_line(line_text) {
                             let target =
                                 resolve_image_target(&image.target, self.base_dir.as_deref());
@@ -3065,7 +3180,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             .map(|&offset| {
                 self.parsed
                     .lines
-                    .partition_point(|l| l.source.start <= offset)
+                    .partition_point(|l| l.source_start() <= offset)
                     .saturating_sub(1)
             })
             .collect();
@@ -3125,19 +3240,16 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         let base_x = bounds.left() + gutter + x_offset;
         let mut cur_y;
         // Collect table rows only for tables intersecting materialized intervals.
-        let mut table_rows: std::collections::HashMap<Range<usize>, Vec<&ParsedLine>> =
+        let mut table_rows: std::collections::HashMap<Range<usize>, Vec<usize>> =
             std::collections::HashMap::new();
         for tbl_range in &self.parsed.meta.table_ranges {
             if intervals
                 .iter()
                 .any(|iv| iv.start < tbl_range.end && tbl_range.start < iv.end)
             {
-                for line in &self.parsed.lines[tbl_range.clone()] {
-                    if let LineKind::TableRow { ref body, .. } = line.kind {
-                        table_rows
-                            .entry(body.table_source.clone())
-                            .or_default()
-                            .push(line);
+                for idx in tbl_range.clone() {
+                    if let Some(row) = self.parsed.table_row_ref(&self.parsed.lines[idx]) {
+                        table_rows.entry(row.table_source).or_default().push(idx);
                     }
                 }
             }
@@ -3202,9 +3314,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             .map(|lines| {
                 lines
                     .iter()
-                    .map(|line| match &line.kind {
-                        LineKind::TableRow { body, .. } => body.cells.len(),
-                        _ => 0,
+                    .map(|&idx| {
+                        self.parsed
+                            .table_row_ref(&self.parsed.lines[idx])
+                            .map_or(0, |r| r.col_count())
                     })
                     .sum::<usize>()
             })
@@ -3250,29 +3363,20 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 let line_y_start = cur_y;
                 let parsed_line = &self.parsed.lines[line_idx];
                 'line: {
-                    if matches!(parsed_line.kind, LineKind::TableDelimiter) {
+                    let line_kind = parsed_line.kind();
+                    if matches!(line_kind, LineKind::TableDelimiter) {
                         break 'line;
                     }
-                    let (row_font_size, row_line_height, top_gap, indent_x) = wysiwyg_line_metrics(
-                        &parsed_line.kind,
-                        parsed_line.quote_depth,
-                        self.font_size,
-                    );
+                    let (row_font_size, row_line_height, top_gap, indent_x) =
+                        wysiwyg_line_metrics(&line_kind, parsed_line.quote_depth, self.font_size);
                     cur_y += top_gap;
 
-                    if let LineKind::TableRow {
-                        is_header,
-                        ref body,
-                        ..
-                    } = parsed_line.kind
-                    {
-                        let TableRowBody {
-                            cells,
-                            raw_cells,
-                            alignments,
-                            table_source,
-                            ..
-                        } = &**body;
+                    if let LineKind::TableRow { is_header, .. } = line_kind {
+                        let Some(row) = self.parsed.table_row_ref(parsed_line) else {
+                            break 'line;
+                        };
+                        let table_source = &row.table_source;
+                        let alignments: &[TableColumnAlign] = row.alignments;
                         // Every table has a key by now. If one is somehow missing,
                         // derive its own instead of sharing key 0 with other tables.
                         let table_key =
@@ -3305,17 +3409,17 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     return true;
                                 };
                                 let extent =
-                                    lines.iter().zip(heights).fold(px(0.0), |acc, (line, h)| {
+                                    lines.iter().zip(heights).fold(px(0.0), |acc, (&idx, h)| {
+                                        let l = &self.parsed.lines[idx];
                                         acc + wysiwyg_line_metrics(
-                                            &line.kind,
-                                            line.quote_depth,
+                                            &l.kind(),
+                                            l.quote_depth,
                                             self.font_size,
                                         )
                                         .2 + *h
                                     });
-                                let first =
-                                    lines.first().map_or(line_idx, |l| l.line_index as usize);
-                                let last = lines.last().map_or(line_idx, |l| l.line_index as usize);
+                                let first = lines.first().copied().unwrap_or(line_idx);
+                                let last = lines.last().copied().unwrap_or(line_idx);
                                 band.contains(cur_y, extent)
                                     || anchor_lines
                                         .iter()
@@ -3331,8 +3435,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             *row_ix += 1;
                             rows.push(PaintRow {
                                 line_index: row_u32(line_idx),
-                                byte_start: row_u32(parsed_line.source.start),
-                                byte_end: row_u32(parsed_line.source.end),
+                                byte_start: row_u32(parsed_line.source_start()),
+                                byte_end: row_u32(parsed_line.source_end()),
                                 origin: point(base_x, cur_y),
                                 line_height: row_height,
                                 shaped: unshaped.clone(),
@@ -3356,27 +3460,24 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 let empty_lines = Vec::new();
                                 let lines = table_rows.get(table_source).unwrap_or(&empty_lines);
                                 let cell_widths = &mut table_width_cache.cell_widths;
-                                let mut measure = |pline: &ParsedLine,
+                                let mut measure = |idx: usize,
                                                    cell_range: &Range<usize>|
                                  -> Pixels {
+                                    let content = self.entity.read(cx).editor_content();
+                                    let pline = self.parsed.resolve_line(idx, content);
                                     let (row_fs, _, _, _) = wysiwyg_line_metrics(
-                                        &pline.kind,
+                                        &pline.kind(),
                                         pline.quote_depth,
                                         self.font_size,
                                     );
-                                    let raw = self
-                                        .entity
-                                        .read(cx)
-                                        .editor_content()
-                                        .get(cell_range.clone())
-                                        .unwrap_or("");
+                                    let raw = content.get(cell_range.clone()).unwrap_or("");
                                     let mut hidden_scratch = [LineRange::new(0, 0); 1];
                                     let pline_hidden =
                                         pline.hidden_ranges_slice(&mut hidden_scratch);
                                     let key = table_cell_key(
                                         raw,
                                         cell_range.start,
-                                        pline.source.start,
+                                        pline.source_start(),
                                         pline_hidden,
                                         &self.font_family,
                                         &self.mono_font_family,
@@ -3390,7 +3491,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                             raw,
                                             cell_range.start,
                                             cell_range.start,
-                                            pline.source.start,
+                                            pline.source_start(),
                                             pline_hidden,
                                             pline.substitutions(),
                                         );
@@ -3399,7 +3500,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                         }
                                         let slice = SharedString::from(display.clone());
                                         let runs = wysiwyg_cell_runs(
-                                            pline,
+                                            &pline,
                                             display.len(),
                                             slice.len(),
                                             &map,
@@ -3416,8 +3517,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     cell_widths.insert(key, width);
                                     width
                                 };
-                                let widths =
-                                    compute_table_column_widths(lines, content_width, &mut measure);
+                                let widths = compute_table_column_widths(
+                                    &self.parsed,
+                                    lines,
+                                    content_width,
+                                    &mut measure,
+                                );
                                 table_width_cache
                                     .entries
                                     .insert(table_key, (content_width, widths.clone(), Vec::new()));
@@ -3442,13 +3547,14 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         // and not next to the caret, keeps only its geometry. Before,
                         // a caret anywhere in a table shaped every row of it.
                         let content = self.entity.read(cx).editor_content();
+                        let resolved_line = self.parsed.resolve_line(line_idx, content);
                         let row_ix_in_table = table_heights.get(table_source).map_or(0, Vec::len);
                         let mut row_hidden_scratch = [LineRange::new(0, 0); 1];
-                        let row_hidden = parsed_line.hidden_ranges_slice(&mut row_hidden_scratch);
+                        let row_hidden = resolved_line.hidden_ranges_slice(&mut row_hidden_scratch);
                         let row_key = table_row_key(
-                            content.get(parsed_line.source.clone()).unwrap_or(""),
-                            parsed_line.source.start,
-                            parsed_line.source.start,
+                            content.get(parsed_line.source()).unwrap_or(""),
+                            parsed_line.source_start(),
+                            parsed_line.source_start(),
                             row_hidden,
                             col_widths,
                             &self.font_family,
@@ -3460,12 +3566,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         // shaping, even when an edit elsewhere moved a column width.
                         let fits_one_line = || -> Option<Pixels> {
                             for col_idx in 0..num_cols {
-                                let cell_range = cells.get(col_idx)?;
+                                let cell_range = row.cells_rel.get(col_idx)?.to_abs(row.line_start);
                                 let raw = content.get(cell_range.clone()).unwrap_or("");
                                 let key = table_cell_key(
                                     raw,
                                     cell_range.start,
-                                    parsed_line.source.start,
+                                    parsed_line.source_start(),
                                     row_hidden,
                                     &self.font_family,
                                     &self.mono_font_family,
@@ -3507,10 +3613,13 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     .push(height);
                                 let cell_geoms: Vec<(usize, Bounds<Pixels>)> = (0..num_cols)
                                     .map(|col_idx| {
-                                        let anchor = raw_cells
+                                        let anchor = row
+                                            .raw_cells_rel
                                             .get(col_idx)
-                                            .or_else(|| cells.get(col_idx))
-                                            .map_or(parsed_line.source.start, |r| r.start);
+                                            .or_else(|| row.cells_rel.get(col_idx))
+                                            .map_or(parsed_line.source_start(), |r| {
+                                                r.to_abs(row.line_start).start
+                                            });
                                         let cell_x = base_x
                                             + col_x_offsets
                                                 .get(col_idx)
@@ -3534,8 +3643,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 );
                                 rows.push(PaintRow {
                                     line_index: row_u32(line_idx),
-                                    byte_start: row_u32(parsed_line.source.start),
-                                    byte_end: row_u32(parsed_line.source.end),
+                                    byte_start: row_u32(parsed_line.source_start()),
+                                    byte_end: row_u32(parsed_line.source_end()),
                                     origin: point(base_x, cur_y),
                                     line_height: height,
                                     shaped: unshaped.clone(),
@@ -3560,13 +3669,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
 
                         let mut cell_preps = Vec::with_capacity(num_cols);
                         for col_idx in 0..num_cols {
-                            let cell_range = cells
+                            let cell_range = row
+                                .cells_rel
                                 .get(col_idx)
-                                .cloned()
-                                .unwrap_or(parsed_line.source.start..parsed_line.source.start);
-                            let raw_range = raw_cells
+                                .map(|r| r.to_abs(row.line_start))
+                                .unwrap_or(parsed_line.source_start()..parsed_line.source_start());
+                            let raw_range = row
+                                .raw_cells_rel
                                 .get(col_idx)
-                                .cloned()
+                                .map(|r| r.to_abs(row.line_start))
                                 .unwrap_or_else(|| cell_range.clone());
                             let align = alignments
                                 .get(col_idx)
@@ -3578,20 +3689,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 base_x + col_x_offsets.get(col_idx).copied().unwrap_or(px(0.0));
                             let avail_inner = (col_w - pad_x * 2.0).max(px(0.0));
 
-                            let cell_raw_str = self
-                                .entity
-                                .read(cx)
-                                .editor_content()
-                                .get(cell_range.clone())
-                                .unwrap_or("");
+                            let cell_raw_str = content.get(cell_range.clone()).unwrap_or("");
                             let mut cell_hidden_scratch = [LineRange::new(0, 0); 1];
                             let (cell_display, cell_map) = RowOffsetMap::from_hidden_with_subs(
                                 cell_raw_str,
                                 cell_range.start,
                                 cell_range.start,
-                                parsed_line.source.start,
-                                parsed_line.hidden_ranges_slice(&mut cell_hidden_scratch),
-                                parsed_line.substitutions(),
+                                resolved_line.source_start(),
+                                resolved_line.hidden_ranges_slice(&mut cell_hidden_scratch),
+                                resolved_line.substitutions(),
                             );
                             let disp_len = cell_display.len();
                             let cell_has_marked = self.marked.as_ref().is_some_and(|m| {
@@ -3601,7 +3707,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 table_wrapped_cell_key(
                                     cell_raw_str,
                                     &cell_range,
-                                    parsed_line,
+                                    &resolved_line,
                                     is_header,
                                     row_font_size,
                                     avail_inner,
@@ -3620,7 +3726,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                         SharedString::from(cell_display.clone())
                                     };
                                     let runs = wysiwyg_cell_runs(
-                                        parsed_line,
+                                        &resolved_line,
                                         disp_len,
                                         full_slice.len(),
                                         &cell_map,
@@ -3657,7 +3763,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                                 )
                                             };
                                             let sub_runs = wysiwyg_cell_runs(
-                                                parsed_line,
+                                                &resolved_line,
                                                 sub_len,
                                                 sub_slice.len(),
                                                 &sub_map,
@@ -3835,8 +3941,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 }
 
                                 // Strikethrough inside cell
-                                let line_start = parsed_line.source.start;
-                                for seg in parsed_line.styled_segments() {
+                                let line_start = resolved_line.source_start();
+                                for seg in resolved_line.styled_segments() {
                                     if !seg.strike() {
                                         continue;
                                     }
@@ -3891,11 +3997,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             let caret_in_cell = (self.selection.start >= prep.raw_range.start
                                 && self.selection.start <= prep.raw_range.end)
                                 || (col_idx == 0
-                                    && self.selection.start >= parsed_line.source.start
+                                    && self.selection.start >= parsed_line.source_start()
                                     && self.selection.start < prep.raw_range.start)
                                 || (col_idx + 1 == num_cols
                                     && self.selection.start > prep.raw_range.end
-                                    && self.selection.start <= parsed_line.source.end);
+                                    && self.selection.start <= parsed_line.source_end());
 
                             if focused
                                 && self.selection.is_empty()
@@ -3973,14 +4079,14 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         );
                         rows.push(PaintRow {
                             line_index: row_u32(line_idx),
-                            byte_start: row_u32(parsed_line.source.start),
-                            byte_end: row_u32(parsed_line.source.end),
+                            byte_start: row_u32(parsed_line.source_start()),
+                            byte_end: row_u32(parsed_line.source_end()),
                             origin: point(base_x, cur_y),
                             line_height: row_height,
                             shaped: unshaped.clone(),
-                            offset_map: Some(parsed_line.to_offset_map()),
-                            link_hits: parsed_line.link_hits_arc().map(|links| {
-                                Box::new((row_u32(parsed_line.source.start), Arc::clone(links)))
+                            offset_map: Some(resolved_line.to_offset_map()),
+                            link_hits: resolved_line.link_hits_arc().map(|links| {
+                                Box::new((row_u32(parsed_line.source_start()), Arc::clone(links)))
                             }),
                             cells: paint_cells.into_boxed_slice(),
                         });
@@ -3990,8 +4096,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
 
                     // A line that is only an image becomes a picture block, also while
                     // the caret is on it (the block is outlined then).
-                    if matches!(parsed_line.kind, LineKind::Paragraph) {
-                        let src = parsed_line.source.clone();
+                    if matches!(line_kind, LineKind::Paragraph) {
+                        let src = parsed_line.source();
                         // The outline shows only while the whole picture is selected.
                         let caret_on_line = !self.selection.is_empty()
                             && self.selection.start == src.start
@@ -4553,10 +4659,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     };
 
                     let row_wrap_key = row_wrap_cols.min(u32::MAX as usize) as u32;
+                    let mut resolved_line: Option<ResolvedLine> = None;
                     // End of a single-row line is filled in once the row is known to be
                     // shaped (`display_len` reads the line's inline box).
                     let single_span = [(0usize, 0usize)];
-                    let wrapped_rows: Option<Rc<LineRows>> = match layout_cache.lines.get(line_idx)
+                    let wrapped_rows: Option<Rc<LineRows>> = match layout_cache.lines.get(&line_idx)
                     {
                         Some(CachedRows::Single { wrap_cols }) if *wrap_cols == row_wrap_key => {
                             None
@@ -4566,12 +4673,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         }
                         _ => {
                             let content = self.entity.read(cx).editor_content();
+                            let res = resolved_line
+                                .get_or_insert_with(|| self.parsed.resolve_line(line_idx, content));
+                            let disp = res.display_text(content);
                             let computed = visual_rows_measured(
-                                parsed_line.display_text(content),
+                                disp,
                                 row_wrap_cols,
                                 0,
                                 if matches!(
-                                    parsed_line.kind,
+                                    parsed_line.kind(),
                                     LineKind::CodeLine | LineKind::Frontmatter { .. }
                                 ) {
                                     &layout_cache.mono_widths
@@ -4579,21 +4689,25 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     &layout_cache.widths
                                 },
                             );
+                            if layout_cache.lines.len() >= LINE_ROWS_CACHE_MAX {
+                                layout_cache.lines.clear();
+                            }
                             if computed.len() <= 1 {
-                                if let Some(slot) = layout_cache.lines.get_mut(line_idx) {
-                                    *slot = CachedRows::Single {
+                                layout_cache.lines.insert(
+                                    line_idx,
+                                    CachedRows::Single {
                                         wrap_cols: row_wrap_key,
-                                    };
-                                }
+                                    },
+                                );
                                 None
                             } else {
                                 let built = Rc::new(LineRows {
                                     wrap_cols: row_wrap_cols,
                                     rows: computed,
                                 });
-                                if let Some(slot) = layout_cache.lines.get_mut(line_idx) {
-                                    *slot = CachedRows::Wrapped(built.clone());
-                                }
+                                layout_cache
+                                    .lines
+                                    .insert(line_idx, CachedRows::Wrapped(built.clone()));
                                 Some(built)
                             }
                         }
@@ -4604,31 +4718,34 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     };
                     let single_row = row_slices.len() == 1;
 
-                    let mut prev_byte_end = parsed_line.source.start;
+                    let mut prev_byte_end = parsed_line.source_start();
                     for (sub_idx, &(d_start, d_end)) in row_slices.iter().enumerate() {
                         let is_last_sub = sub_idx + 1 == row_slices.len();
                         let (byte_start, byte_end) = if single_row {
-                            (parsed_line.source.start, parsed_line.source.end)
+                            (parsed_line.source_start(), parsed_line.source_end())
                         } else {
                             let s = if sub_idx == 0 {
-                                parsed_line.source.start
+                                parsed_line.source_start()
                             } else {
                                 prev_byte_end
                             };
                             let e = if is_last_sub {
-                                parsed_line.source.end
+                                parsed_line.source_end()
                             } else {
-                                parsed_line.slice_bounds(d_start..d_end).1.max(s)
+                                let content = self.entity.read(cx).editor_content();
+                                let res = resolved_line.get_or_insert_with(|| {
+                                    self.parsed.resolve_line(line_idx, content)
+                                });
+                                res.slice_bounds(d_start..d_end).1.max(s)
                             };
                             (s, e)
                         };
                         prev_byte_end = byte_end;
 
                         let row_origin = point(base_x + indent_x, cur_y);
-                        let near_anchor = anchor_lines.iter().any(|&a| {
-                            let idx = parsed_line.line_index as usize;
-                            a + 2 >= idx && a <= idx + 2
-                        });
+                        let near_anchor = anchor_lines
+                            .iter()
+                            .any(|&a| a + 2 >= line_idx && a <= line_idx + 2);
                         if !band.contains(cur_y, row_line_height) && !near_anchor {
                             rows.push(PaintRow {
                                 line_index: row_u32(line_idx),
@@ -4644,15 +4761,14 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             cur_y += row_line_height;
                             continue;
                         }
-                        let d_end = if single_row {
-                            parsed_line.display_len()
-                        } else {
-                            d_end
-                        };
+                        let content = self.entity.read(cx).editor_content();
+                        let res = resolved_line
+                            .get_or_insert_with(|| self.parsed.resolve_line(line_idx, content));
+                        let d_end = if single_row { res.display_len() } else { d_end };
                         let sub_map = if single_row {
-                            parsed_line.to_offset_map()
+                            res.to_offset_map()
                         } else {
-                            let mut map = parsed_line.slice_display(d_start..d_end);
+                            let mut map = res.slice_display(d_start..d_end);
                             map.line_start = byte_start;
                             map.line_end = byte_end;
                             Arc::new(map)
@@ -4673,11 +4789,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         }
                         let code_bg_x = base_x + quote_bg_offset;
                         let code_bg_w = (content_width - quote_bg_offset).max(px(0.0));
-                        match &parsed_line.kind {
-                            LineKind::CodeFence {
-                                language,
-                                opening: true,
-                            } => {
+                        match parsed_line.kind() {
+                            LineKind::CodeFence { opening: true, .. } => {
                                 bg_quads.push(fill(
                                     Bounds::new(
                                         point(code_bg_x, cur_y),
@@ -4690,7 +4803,9 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     self.border_color,
                                 ));
                                 if sub_idx == 0 {
-                                    if let Some(lang) = language.as_ref().filter(|l| !l.is_empty())
+                                    if let Some(lang) = parsed_line
+                                        .fence_language(content)
+                                        .filter(|l| !l.is_empty())
                                     {
                                         let badge: SharedString = lang.to_string().into();
                                         let badge_run = TextRun {
@@ -4770,8 +4885,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     ),
                                     self.border_color,
                                 ));
-                                if *delimiter && sub_idx == 0 {
-                                    let edge_y = if parsed_line.line_index == 0 {
+                                if delimiter && sub_idx == 0 {
+                                    let edge_y = if line_idx == 0 {
                                         cur_y
                                     } else {
                                         cur_y + row_line_height - px(1.0)
@@ -4795,7 +4910,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 number,
                                 task,
                                 ..
-                            } = parsed_line.kind
+                            } = parsed_line.kind()
                             {
                                 let marker_origin_x =
                                     row_origin.x - px(16.0 * parsed_line.inner_quote_depth as f32);
@@ -4833,10 +4948,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     }
                                     if let Some(src_range) =
                                         parsed_line.checkbox_source().or_else(|| {
-                                            find_task_bracket_range(
-                                                self.entity.read(cx).editor_content(),
-                                                &parsed_line.source,
-                                            )
+                                            find_task_bracket_range(content, &parsed_line.source())
                                         })
                                     {
                                         let hit_bounds = Bounds::new(
@@ -4889,12 +5001,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         }
 
                         // Shape the display text slice
-                        let content = self.entity.read(cx).editor_content();
                         let display_len = d_end.saturating_sub(d_start);
+                        let disp_cow = res.display_text(content);
                         let slice_str = if display_len == 0 {
                             " "
                         } else {
-                            &parsed_line.display_text(content)[d_start..d_end]
+                            &disp_cow[d_start..d_end]
                         };
                         let has_marked = self.marked.as_ref().is_some_and(|m| {
                             m.end > sub_map.line_start && m.start < sub_map.line_end
@@ -4902,7 +5014,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         let shaped = if has_marked {
                             let slice: SharedString = slice_str.to_string().into();
                             let runs = wysiwyg_slice_runs(
-                                parsed_line,
+                                res,
                                 content,
                                 d_start..d_end,
                                 slice.len(),
@@ -4919,16 +5031,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 None,
                             ))
                         } else {
-                            let key = wysiwyg_shaped_key(
-                                parsed_line,
-                                slice_str,
-                                d_start..d_end,
-                                row_font_size,
-                            );
+                            let key =
+                                wysiwyg_shaped_key(res, slice_str, d_start..d_end, row_font_size);
                             layout_cache.shaped_lines.get_or_shape(key, || {
                                 let slice: SharedString = slice_str.to_string().into();
                                 let runs = wysiwyg_slice_runs(
-                                    parsed_line,
+                                    res,
                                     content,
                                     d_start..d_end,
                                     slice.len(),
@@ -4978,14 +5086,14 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         }
 
                         // Strikethrough lines (bright, solid, and slightly extended past the words)
-                        let line_start = parsed_line.source.start;
-                        for seg in parsed_line.styled_segments() {
+                        let line_start = res.source_start();
+                        for seg in res.styled_segments() {
                             if !seg.strike() {
                                 continue;
                             }
                             let seg_src = seg.source(line_start);
-                            let seg_disp_start = parsed_line.source_to_display(seg_src.start);
-                            let seg_disp_end = parsed_line.source_to_display(seg_src.end);
+                            let seg_disp_start = res.source_to_display(seg_src.start);
+                            let seg_disp_end = res.source_to_display(seg_src.end);
                             if seg_disp_end <= d_start || seg_disp_start >= d_end {
                                 continue;
                             }
@@ -5028,7 +5136,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             }
                         }
                         if matches!(
-                            parsed_line.kind,
+                            parsed_line.kind(),
                             LineKind::ListItem {
                                 task: Some(true),
                                 ..
@@ -5091,8 +5199,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             line_height: row_line_height,
                             shaped,
                             offset_map: Some(sub_map),
-                            link_hits: parsed_line.link_hits_arc().map(|links| {
-                                Box::new((row_u32(parsed_line.source.start), Arc::clone(links)))
+                            link_hits: res.link_hits_arc().map(|links| {
+                                Box::new((row_u32(parsed_line.source_start()), Arc::clone(links)))
                             }),
                             cells: Box::default(),
                         });
@@ -5126,7 +5234,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         self.note_image_cache.update(cx, |cache, cx| {
             cache.record_tab_paths(&self.content_key.0, &image_paths, Some(window), cx);
         });
-        let last_row_byte_end = self.parsed.lines.last().map_or(0, |l| l.source.end);
+        let last_row_byte_end = self.parsed.lines.last().map_or(0, |l| l.source_end());
         let total_height = (px(16.0 + layout_cache.estimate.total()) + px(32.0)).max(px(64.0));
         // The text is an I-beam; a picture is a plain arrow, and its resize
         // handle a diagonal arrow. Later hitboxes win where they overlap.
@@ -5642,7 +5750,7 @@ fn keep_font_changes_distinct(runs: &mut [TextRun]) {
 
 #[allow(clippy::too_many_arguments)]
 fn wysiwyg_slice_runs(
-    parsed_line: &ParsedLine,
+    parsed_line: &ResolvedLine,
     content: &str,
     display_slice: Range<usize>,
     shaped_slice_len: usize,
@@ -5653,7 +5761,8 @@ fn wysiwyg_slice_runs(
     colors: &EditorColors,
 ) -> Vec<TextRun> {
     let slice_len = display_slice.end.saturating_sub(display_slice.start);
-    let (default_weight, default_color, use_mono) = match &parsed_line.kind {
+    let kind = parsed_line.kind();
+    let (default_weight, default_color, use_mono) = match kind {
         LineKind::Heading { level: 1 } => (FontWeight::NORMAL, colors.h1_color, false),
         LineKind::Heading { level: 2 } => (FontWeight::NORMAL, colors.h2_color, false),
         LineKind::Heading { level: 6.. } => (FontWeight::NORMAL, colors.muted_color, false),
@@ -5662,7 +5771,7 @@ fn wysiwyg_slice_runs(
             (FontWeight::NORMAL, colors.code_color, true)
         }
         LineKind::Frontmatter { delimiter } => {
-            let color = if *delimiter {
+            let color = if delimiter {
                 colors.border_color
             } else {
                 colors.muted_color
@@ -5676,7 +5785,7 @@ fn wysiwyg_slice_runs(
         } => (FontWeight::NORMAL, colors.muted_color, false),
         _ => (FontWeight::NORMAL, colors.text_color, false),
     };
-    let default_italic = matches!(parsed_line.kind, LineKind::Blockquote);
+    let default_italic = matches!(kind, LineKind::Blockquote);
     let make_default_font = || {
         let mut f = if use_mono {
             mono_font.clone()
@@ -5704,7 +5813,7 @@ fn wysiwyg_slice_runs(
     let mut runs: Vec<TextRun> = Vec::new();
     let mut covered = display_slice.start;
 
-    let line_start = parsed_line.source.start;
+    let line_start = parsed_line.source_start();
     for seg in parsed_line.styled_segments() {
         let seg_src = seg.source(line_start);
         let seg_disp_start = parsed_line.source_to_display(seg_src.start);
@@ -5728,7 +5837,7 @@ fn wysiwyg_slice_runs(
             runs.push(segment_to_run(
                 seg,
                 seg_end - seg_start,
-                &parsed_line.kind,
+                &kind,
                 default_weight,
                 default_color,
                 use_mono,
@@ -5761,8 +5870,9 @@ fn wysiwyg_slice_runs(
         }
     }
 
-    if matches!(parsed_line.kind, LineKind::TableRow { .. }) {
-        let slice_str = &parsed_line.display_text(content)[display_slice];
+    if matches!(kind, LineKind::TableRow { .. }) {
+        let disp = parsed_line.display_text(content);
+        let slice_str = &disp[display_slice];
         runs = apply_table_pipe_style(runs, slice_str, colors.border_color);
     }
 
@@ -5773,7 +5883,7 @@ fn wysiwyg_slice_runs(
 
 #[allow(clippy::too_many_arguments)]
 fn wysiwyg_cell_runs(
-    parsed_line: &ParsedLine,
+    parsed_line: &ResolvedLine,
     disp_len: usize,
     shaped_slice_len: usize,
     cell_map: &RowOffsetMap,
@@ -5801,7 +5911,8 @@ fn wysiwyg_cell_runs(
     let mut runs: Vec<TextRun> = Vec::new();
     let mut covered = 0usize;
 
-    let line_start = parsed_line.source.start;
+    let kind = parsed_line.kind();
+    let line_start = parsed_line.source_start();
     for seg in parsed_line.styled_segments() {
         let seg_src = seg.source(line_start);
         if seg_src.end <= cell_map.line_start || seg_src.start >= cell_map.line_end {
@@ -5831,7 +5942,7 @@ fn wysiwyg_cell_runs(
         runs.push(segment_to_run(
             seg,
             seg_end - seg_start,
-            &parsed_line.kind,
+            &kind,
             default_weight,
             default_color,
             false,
@@ -6131,6 +6242,47 @@ fn paint_ranges_mapped(
 #[cfg(test)]
 mod tests {
 
+    /// The Raw row index from the last paint answers only for the exact tab
+    /// and revision it was built from, not for other text of the same length.
+    #[test]
+    fn raw_rows_from_last_paint_only_answer_for_their_own_revision() {
+        use crate::model::text_ops::{CharWidths, RawRowIndex};
+        use crate::model::{TabText, ViewMode};
+        use gpui::px;
+
+        let built = "a\n".repeat(200);
+        let widths = CharWidths::uniform();
+        let mut paint = super::EditorPaint {
+            painted_view_mode: ViewMode::Raw,
+            line_height: px(10.0),
+            ..Default::default()
+        };
+        paint.layout_cache.raw_rows = Some((
+            ("tab-1".to_string(), 7),
+            80,
+            4,
+            std::rc::Rc::new(RawRowIndex::build(&built, 80, 4, &widths)),
+        ));
+        let text = |tab_id, revision, text| {
+            Some(TabText {
+                tab_id,
+                revision,
+                text,
+            })
+        };
+
+        let (y, _) = paint
+            .row_y_for_offset(150, None, text("tab-1", 7, &built))
+            .expect("index matches");
+        assert_eq!(y, px(750.0), "row 75 at 10px per row");
+
+        let stale = format!("a{}{}", "\u{e9}".repeat(64), &built[129..]);
+        assert_eq!(stale.len(), built.len());
+        for other in [text("tab-1", 8, &stale), text("tab-2", 7, &stale)] {
+            assert!(paint.row_y_for_offset(150, None, other).is_none());
+        }
+    }
+
     #[test]
     fn height_estimates_reset_gives_back_memory_for_a_much_smaller_document() {
         let mut estimates = super::HeightEstimates::default();
@@ -6180,9 +6332,9 @@ mod tests {
         let mut est = HeightEstimates::default();
         est.reset(50);
         est.fill_stale(height);
-        // A shadow of the values each slot should hold.
-        let mut shadow: Vec<i32> = (0..50)
-            .map(|i| HeightEstimates::quantize(height(i)))
+        // A shadow of the values each slot should hold (`None` = unset).
+        let mut shadow: Vec<Option<i32>> = (0..50)
+            .map(|i| Some(HeightEstimates::quantize(height(i))))
             .collect();
         for step in 0..2000 {
             match next(4) {
@@ -6191,19 +6343,16 @@ mod tests {
                     let removed = next((est.len() - start).min(5) + 1).min(est.len() - start);
                     let inserted = next(6);
                     est.splice(start, removed, inserted);
-                    shadow.splice(
-                        start..start + removed,
-                        std::iter::repeat_n(HeightEstimates::UNSET, inserted),
-                    );
+                    shadow.splice(start..start + removed, std::iter::repeat_n(None, inserted));
                     // Occasionally splice again before filling.
                     if next(5) == 0 {
                         est.splice(0, 0, 1);
-                        shadow.insert(0, HeightEstimates::UNSET);
+                        shadow.insert(0, None);
                     }
                     est.fill_stale(|i| height(i + step));
                     for (i, v) in shadow.iter_mut().enumerate() {
-                        if *v == HeightEstimates::UNSET {
-                            *v = HeightEstimates::quantize(height(i + step));
+                        if v.is_none() {
+                            *v = Some(HeightEstimates::quantize(height(i + step)));
                         }
                     }
                 }
@@ -6212,13 +6361,14 @@ mod tests {
                     est.reset(n);
                     est.fill_stale(|i| height(i + step));
                     shadow = (0..n)
-                        .map(|i| HeightEstimates::quantize(height(i + step)))
+                        .map(|i| Some(HeightEstimates::quantize(height(i + step))))
                         .collect();
                 }
                 _ => est.fill_stale(height),
             }
-            assert_eq!(est.slots, shadow, "step {step}");
-            let naive: i64 = est.slots.iter().map(|&v| i64::from(v)).sum();
+            let got: Vec<Option<i32>> = (0..est.len()).map(|i| est.slot_q(i)).collect();
+            assert_eq!(got, shadow, "step {step}");
+            let naive: i64 = got.iter().map(|v| i64::from(v.unwrap())).sum();
             assert_eq!(est.sum_q, naive, "step {step}");
             assert!(
                 est.slots.iter().all(|&v| v != HeightEstimates::UNSET),
@@ -6252,7 +6402,11 @@ mod tests {
             } else {
                 for _ in 0..10 {
                     let idx = next(est.len());
-                    let h = 16.0 + (next(200) as f32) * 0.25;
+                    let h = if next(15) == 0 {
+                        1500.0 + (next(200) as f32) * 0.25
+                    } else {
+                        16.0 + (next(200) as f32) * 0.25
+                    };
                     est.set_slot(idx, h);
                 }
             }
@@ -6260,8 +6414,8 @@ mod tests {
             let mut naive_prefix = Vec::with_capacity(est.len() + 1);
             let mut acc = 0i64;
             naive_prefix.push(0i64);
-            for &v in &est.slots {
-                acc += i64::from(v);
+            for i in 0..est.len() {
+                acc += i64::from(est.slot_q(i).unwrap_or(0));
                 naive_prefix.push(acc);
             }
             assert!((est.total() - acc as f32 / HeightEstimates::SCALE).abs() < 1e-4);
@@ -6337,7 +6491,7 @@ mod tests {
         move_vertical_visual, wrap_cell_text, CellLine, EditorPaint, PaintCell, PaintRow,
         RowOffsetMap, TableWidthCache,
     };
-    use crate::markdown::{parse_document, ParsedLine};
+    use crate::markdown::parse_document;
     use crate::model::document::ViewMode;
     use crate::model::text_ops::Caret;
     use gpui::{point, px, size, Bounds, Pixels, ShapedLine};
@@ -6345,11 +6499,9 @@ mod tests {
     use std::sync::Arc;
 
     /// Proportional stand-in for the text system: narrow glyphs are cheaper than wide ones.
-    fn fake_measure(
-        content: &str,
-    ) -> impl FnMut(&ParsedLine, &std::ops::Range<usize>) -> Pixels + '_ {
+    fn fake_measure(content: &str) -> impl FnMut(usize, &std::ops::Range<usize>) -> Pixels + '_ {
         let content = content.to_string();
-        move |_line, range| {
+        move |_idx, range| {
             let text = content.get(range.clone()).unwrap_or("").trim();
             px(text
                 .chars()
@@ -6384,9 +6536,10 @@ mod tests {
     fn test_column_sizing_short_stays_narrow_long_shares_remaining() {
         let md = "| ID | Status | Description |\n| --- | --- | --- |\n| 1 | OK | A very long description text that needs much more space than the short ID or Status columns |";
         let doc = parse_document(md);
-        let table_lines: Vec<&ParsedLine> = doc.lines.iter().collect();
+        let table_lines: Vec<usize> = (0..doc.lines.len()).collect();
 
-        let widths = compute_table_column_widths(&table_lines, px(600.0), &mut fake_measure(md));
+        let widths =
+            compute_table_column_widths(&doc, &table_lines, px(600.0), &mut fake_measure(md));
         assert_eq!(widths.len(), 3);
 
         // ID and Status columns should stay narrow (near minimum column width)
@@ -6417,9 +6570,10 @@ mod tests {
     fn test_column_sizing_cjk_emoji_and_empty() {
         let md = "| 姓名 | 状态 | 备注 | 空 |\n| --- | --- | --- | --- |\n| 张三 | 🚀🎉 | 中文内容与English | |";
         let doc = parse_document(md);
-        let table_lines: Vec<&ParsedLine> = doc.lines.iter().collect();
+        let table_lines: Vec<usize> = (0..doc.lines.len()).collect();
 
-        let widths = compute_table_column_widths(&table_lines, px(400.0), &mut fake_measure(md));
+        let widths =
+            compute_table_column_widths(&doc, &table_lines, px(400.0), &mut fake_measure(md));
         assert_eq!(widths.len(), 4);
 
         // All columns should be at least minimum width (48px)
@@ -6630,14 +6784,14 @@ mod tests {
         };
 
         // Click on Line 0 (y = 10px)
-        let offset_line0 = index_in_rows(&paint, None, point(px(30.0), px(10.0)));
+        let offset_line0 = index_in_rows(&paint, None, None, point(px(30.0), px(10.0)));
         assert!(
             offset_line0 <= 10,
             "Click on line 0 should yield line 0 offset, got {offset_line0}"
         );
 
         // Click on Line 1 (y = 35px)
-        let offset_line1 = index_in_rows(&paint, None, point(px(30.0), px(35.0)));
+        let offset_line1 = index_in_rows(&paint, None, None, point(px(30.0), px(35.0)));
         assert!(
             (10..=17).contains(&offset_line1),
             "Click on line 1 should yield line 1 offset, got {offset_line1}"
@@ -6809,14 +6963,14 @@ mod tests {
         };
 
         // Click in Cell 1 on Line 1 at y = 35px (Line 0 is 0..28px, Line 1 is 28..56px)
-        let offset = index_in_rows(&paint, None, point(px(150.0), px(35.0)));
+        let offset = index_in_rows(&paint, None, None, point(px(150.0), px(35.0)));
         assert!(
             (28..=35).contains(&offset),
             "Click on line 1 (y=35px) in a 112px tall row should map to Line 1 (28..35), got {offset}"
         );
 
         // Click in Cell 1 at y = 80px (empty area below Line 1 in the 112px row)
-        let offset_bottom = index_in_rows(&paint, None, point(px(150.0), px(80.0)));
+        let offset_bottom = index_in_rows(&paint, None, None, point(px(150.0), px(80.0)));
         assert!(
             (28..=35).contains(&offset_bottom),
             "Click below line 1 (y=80px) in a 112px row should clamp to Line 1 (28..35), got {offset_bottom}"
@@ -6835,10 +6989,11 @@ mod tests {
         }
         let md = format!("{header}\n{delim}\n{row}");
         let doc = parse_document(&md);
-        let table_lines: Vec<&ParsedLine> = doc.lines.iter().collect();
+        let table_lines: Vec<usize> = (0..doc.lines.len()).collect();
 
         let target_w = px(500.0);
-        let widths = compute_table_column_widths(&table_lines, target_w, &mut fake_measure(&md));
+        let widths =
+            compute_table_column_widths(&doc, &table_lines, target_w, &mut fake_measure(&md));
         assert_eq!(widths.len(), 25);
 
         // Sum of widths must not exceed editor width
@@ -6864,11 +7019,15 @@ mod tests {
     fn test_short_text_in_one_cell_does_not_move_borders() {
         let md_empty = "| | | |\n|---|---|---|\n| | | |";
         let doc_empty = parse_document(md_empty);
-        let table_lines_empty: Vec<&ParsedLine> = doc_empty.lines.iter().collect();
+        let table_lines_empty: Vec<usize> = (0..doc_empty.lines.len()).collect();
 
         let target_w = px(600.0);
-        let widths_empty =
-            compute_table_column_widths(&table_lines_empty, target_w, &mut fake_measure(md_empty));
+        let widths_empty = compute_table_column_widths(
+            &doc_empty,
+            &table_lines_empty,
+            target_w,
+            &mut fake_measure(md_empty),
+        );
         assert_eq!(widths_empty.len(), 3);
 
         // Every column starts at an equal share (200px each)
@@ -6884,10 +7043,14 @@ mod tests {
         // so it does NOT move any column borders.
         let md_typed = "| Name | | |\n|---|---|---|\n| Alice | | |";
         let doc_typed = parse_document(md_typed);
-        let table_lines_typed: Vec<&ParsedLine> = doc_typed.lines.iter().collect();
+        let table_lines_typed: Vec<usize> = (0..doc_typed.lines.len()).collect();
 
-        let widths_typed =
-            compute_table_column_widths(&table_lines_typed, target_w, &mut fake_measure(md_typed));
+        let widths_typed = compute_table_column_widths(
+            &doc_typed,
+            &table_lines_typed,
+            target_w,
+            &mut fake_measure(md_typed),
+        );
         assert_eq!(widths_typed.len(), 3);
 
         // Columns must still be exactly 200px each
@@ -6907,10 +7070,11 @@ mod tests {
         let long_text = "A".repeat(200);
         let md = format!("| {long_text} | | |\n|---|---|---|\n| val | | |");
         let doc = parse_document(&md);
-        let table_lines: Vec<&ParsedLine> = doc.lines.iter().collect();
+        let table_lines: Vec<usize> = (0..doc.lines.len()).collect();
 
         let target_w = px(600.0);
-        let widths = compute_table_column_widths(&table_lines, target_w, &mut fake_measure(&md));
+        let widths =
+            compute_table_column_widths(&doc, &table_lines, target_w, &mut fake_measure(&md));
         assert_eq!(widths.len(), 3);
 
         // Columns 1 and 2 gave up their spare room down to the minimum (48px)
@@ -6950,10 +7114,11 @@ mod tests {
         }
         let md = format!("{header}\n{delim}\n{row}");
         let doc = parse_document(&md);
-        let table_lines: Vec<&ParsedLine> = doc.lines.iter().collect();
+        let table_lines: Vec<usize> = (0..doc.lines.len()).collect();
 
         let target_w = px(600.0);
-        let widths = compute_table_column_widths(&table_lines, target_w, &mut fake_measure(&md));
+        let widths =
+            compute_table_column_widths(&doc, &table_lines, target_w, &mut fake_measure(&md));
         assert_eq!(widths.len(), 30);
 
         // Each column gets equal share (600 / 30 = 20px)
@@ -7020,7 +7185,7 @@ mod tests {
         caret.move_to(5);
 
         // None of these should panic on empty cell.lines
-        let _ = index_in_rows(&paint, None, point(px(10.0), px(10.0)));
+        let _ = index_in_rows(&paint, None, None, point(px(10.0), px(10.0)));
         let _ = editor_home_visual(&paint, &mut caret, false);
         let _ = editor_end_visual(&paint, &mut caret, false);
         let _ = move_vertical_visual(
@@ -7052,11 +7217,11 @@ mod tests {
             ..EditorPaint::default()
         };
         assert_eq!(
-            index_in_rows(&paint, None, point(px(-400.0), px(1010.0))),
+            index_in_rows(&paint, None, None, point(px(-400.0), px(1010.0))),
             500
         );
         assert_eq!(
-            index_in_rows(&paint, None, point(px(100.0), px(1010.0))),
+            index_in_rows(&paint, None, None, point(px(100.0), px(1010.0))),
             500
         );
     }
@@ -7067,16 +7232,16 @@ mod tests {
         let md =
             "| a | A fairly long cell with some words | c |\n| --- | --- | --- |\n| x | y | z |";
         let doc = parse_document(md);
-        let table_lines: Vec<&ParsedLine> = doc.lines.iter().collect();
+        let table_lines: Vec<usize> = (0..doc.lines.len()).collect();
         let target_w = px(500.0);
-        let widths = compute_table_column_widths(&table_lines, target_w, &mut fake_measure(md));
+        let widths =
+            compute_table_column_widths(&doc, &table_lines, target_w, &mut fake_measure(md));
 
         let mut measure = fake_measure(md);
         let mut widest = px(0.0);
-        for line in &table_lines {
-            if let crate::markdown::LineKind::TableRow { ref body, .. } = &line.kind {
-                let crate::markdown::TableRowBody { cells, .. } = &**body;
-                widest = widest.max(measure(line, &cells[1]));
+        for &idx in &table_lines {
+            if let Some(row) = doc.table_row_ref(&doc.lines[idx]) {
+                widest = widest.max(measure(idx, &row.cell(1)));
             }
         }
         let equal_share = target_w / 3.0;
@@ -7118,10 +7283,11 @@ mod tests {
         // Plain blockquote line (no inline styled segments) must still be italic.
         let src = "> Plain quote line\n> Quote with **bold**";
         let doc = parse_document(src);
-        for line in &doc.lines {
+        for i in 0..doc.lines.len() {
+            let line = doc.resolve_line(i, src);
             let map = line.to_offset_map();
             let runs = super::wysiwyg_slice_runs(
-                line,
+                &line,
                 src,
                 0..line.display_len(),
                 line.display_len(),
@@ -7140,10 +7306,10 @@ mod tests {
         // Frontmatter lines render in monospace font.
         let fm = "---\ntitle: Note\n---\nBody";
         let doc = parse_document(fm);
-        let key_line = &doc.lines[1];
+        let key_line = doc.resolve_line(1, fm);
         let map = key_line.to_offset_map();
         let runs = super::wysiwyg_slice_runs(
-            key_line,
+            &key_line,
             fm,
             0..key_line.display_len(),
             key_line.display_len(),
@@ -7178,10 +7344,10 @@ mod tests {
         // 1. Standalone italic
         let src1 = "Normal *italic* text";
         let doc = parse_document(src1);
-        let line = &doc.lines[0];
+        let line = doc.resolve_line(0, src1);
         let map = line.to_offset_map();
         let runs = super::wysiwyg_slice_runs(
-            line,
+            &line,
             src1,
             0..line.display_len(),
             line.display_len(),
@@ -7208,10 +7374,10 @@ mod tests {
         // 2. Bold
         let src2 = "Normal **bold** text";
         let doc_bold = parse_document(src2);
-        let line_bold = &doc_bold.lines[0];
+        let line_bold = doc_bold.resolve_line(0, src2);
         let map_bold = line_bold.to_offset_map();
         let runs_bold = super::wysiwyg_slice_runs(
-            line_bold,
+            &line_bold,
             src2,
             0..line_bold.display_len(),
             line_bold.display_len(),
@@ -7229,10 +7395,10 @@ mod tests {
         // 3. Bold + Italic
         let src3 = "Normal ***bold italic*** text";
         let doc_bi = parse_document(src3);
-        let line_bi = &doc_bi.lines[0];
+        let line_bi = doc_bi.resolve_line(0, src3);
         let map_bi = line_bi.to_offset_map();
         let runs_bi = super::wysiwyg_slice_runs(
-            line_bi,
+            &line_bi,
             src3,
             0..line_bi.display_len(),
             line_bi.display_len(),
@@ -7250,10 +7416,10 @@ mod tests {
         // 3b. Highlight background color
         let src_hi = "Normal ==marked== text";
         let doc_hi = parse_document(src_hi);
-        let line_hi = &doc_hi.lines[0];
+        let line_hi = doc_hi.resolve_line(0, src_hi);
         let map_hi = line_hi.to_offset_map();
         let runs_hi = super::wysiwyg_slice_runs(
-            line_hi,
+            &line_hi,
             src_hi,
             0..line_hi.display_len(),
             line_hi.display_len(),
@@ -7271,10 +7437,10 @@ mod tests {
         // 4. Blockquote italic maintains blockquote's muted color
         let src4 = "> A *quote with italic* text";
         let doc_bq = parse_document(src4);
-        let line_bq = &doc_bq.lines[0];
+        let line_bq = doc_bq.resolve_line(0, src4);
         let map_bq = line_bq.to_offset_map();
         let runs_bq = super::wysiwyg_slice_runs(
-            line_bq,
+            &line_bq,
             src4,
             0..line_bq.display_len(),
             line_bq.display_len(),
@@ -7306,10 +7472,10 @@ mod tests {
         let (base, mono) = (font("Ubuntu"), font("Ubuntu Mono"));
         let runs_for = |src: &str| {
             let doc = parse_document(src);
-            let line = &doc.lines[0];
+            let line = doc.resolve_line(0, src);
             let map = line.to_offset_map();
             super::wysiwyg_slice_runs(
-                line,
+                &line,
                 src,
                 0..line.display_len(),
                 line.display_len(),
@@ -7368,10 +7534,10 @@ mod tests {
         ];
         for src in sources {
             let doc = parse_document(src);
-            let line = &doc.lines[0];
+            let line = doc.resolve_line(0, src);
             let map = line.to_offset_map();
             let runs = super::wysiwyg_slice_runs(
-                line,
+                &line,
                 src,
                 0..line.display_len(),
                 line.display_len(),

@@ -916,7 +916,11 @@ fn styled_flag(doc: &mut DocumentTab, cmd: &str) -> bool {
         "strike" => InlineTagKind::Strike,
         _ => InlineTagKind::Link,
     };
-    doc.parsed().all_inline_pairs().any(|p| p.kind == kind)
+    let parsed = doc.parsed();
+    parsed
+        .all_inline_pairs(&doc.content)
+        .into_iter()
+        .any(|p| p.kind == kind)
 }
 
 /// Ctrl+B/I/U/Shift+S/` with no selection, type a word, then toggle the
@@ -991,7 +995,7 @@ fn space_at_span_end_types_outside_the_closer() {
             "{cmd}: format is not armed after the space"
         );
         let parsed = doc.parsed();
-        let line = parsed.line_at_offset(0).unwrap();
+        let line = parsed.resolve_line(0, &doc.content);
         assert_eq!(
             line.display_text(&doc.content),
             "read ",
@@ -1068,7 +1072,7 @@ fn heading_trailing_space_stays_in_display_and_caret() {
     type_keystrokes(&mut doc, " ");
     assert_eq!(doc.content, "# my ");
     let parsed = doc.parsed();
-    let line = parsed.line_at_offset(0).unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(
         line.display_text(&doc.content),
         "my ",
@@ -1127,7 +1131,8 @@ fn partial_unformat_splits_the_span() {
 
 fn flags_for_word(content: &str, word: &str) -> (bool, bool, bool, bool) {
     let parsed = parse_document(content);
-    let segs: Vec<_> = parsed.lines[0]
+    let line0 = parsed.resolve_line(0, content);
+    let segs: Vec<_> = line0
         .abs_styled_segments()
         .filter(|s| {
             let text = &content[s.source.clone()];
@@ -1137,7 +1142,7 @@ fn flags_for_word(content: &str, word: &str) -> (bool, bool, bool, bool) {
     assert!(
         !segs.is_empty(),
         "word {word:?} missing in {content:?} segs={:?}",
-        parsed.lines[0]
+        line0
             .abs_styled_segments()
             .map(|s| &content[s.source.clone()])
             .collect::<Vec<_>>()
@@ -1156,16 +1161,17 @@ fn assert_clean_display(content: &str, expected: &str) {
         "adjacent bold runs in {content:?}"
     );
     let parsed = parse_document(content);
+    let line0 = parsed.resolve_line(0, content);
     assert_eq!(
-        parsed.lines[0].display_text(content),
+        line0.display_text(content),
         expected,
         "raw markers in display of {content:?}"
     );
     for ch in ['*', '~', '_'] {
         assert!(
-            !parsed.lines[0].display_text(content).contains(ch),
+            !line0.display_text(content).contains(ch),
             "literal {ch:?} in display {:?} of {content:?}",
-            parsed.lines[0].display_text(content)
+            line0.display_text(content)
         );
     }
 }
@@ -1420,7 +1426,7 @@ fn stacked_typing_keeps_one_span_and_toggles_off_cleanly() {
         "space did not move outside the stacked closing run"
     );
     let parsed = doc.parsed();
-    let line = parsed.line_at_offset(0).unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(
         line.display_text(&doc.content),
         "Go now ",
@@ -1533,7 +1539,7 @@ fn extra_spaces_at_span_end_stay_outside_the_closer() {
             "{cmd}: the second space reentered the span"
         );
         let parsed = doc.parsed();
-        let line = parsed.line_at_offset(0).unwrap();
+        let line = parsed.resolve_line(0, &doc.content);
         assert_eq!(
             line.display_text(&doc.content),
             "a  ",
@@ -1605,12 +1611,12 @@ fn select_all_inline_toggle_formats_each_block_and_toggles_back() {
         }
     }
     fn shape(content: &str) -> Vec<(String, String)> {
-        crate::markdown::parse_document(content)
-            .lines
-            .iter()
-            .map(|l| {
+        let parsed = crate::markdown::parse_document(content);
+        (0..parsed.lines.len())
+            .map(|i| {
+                let l = parsed.resolve_line(i, content);
                 (
-                    format!("{:?}", std::mem::discriminant(&l.kind)),
+                    format!("{:?}", std::mem::discriminant(&l.kind())),
                     l.display_text(content).to_string(),
                 )
             })
@@ -1644,12 +1650,13 @@ fn select_all_inline_toggle_formats_each_block_and_toggles_back() {
                     assert!(on.ends_with(code_block), "code block touched: {ctx}\n{on}");
                 }
                 let parsed = crate::markdown::parse_document(&on);
-                for line in &parsed.lines {
-                    if matches!(line.kind, LineKind::CodeLine | LineKind::CodeFence { .. }) {
+                for i in 0..parsed.lines.len() {
+                    let line = parsed.resolve_line(i, &on);
+                    if matches!(line.kind(), LineKind::CodeLine | LineKind::CodeFence { .. }) {
                         continue;
                     }
                     for seg in line.styled_segments() {
-                        let text = &on[seg.source(line.source.start)];
+                        let text = &on[seg.source(line.source_start())];
                         assert!(
                             text.trim().is_empty() || has(seg, cmd),
                             "{text:?} not formatted: {ctx}\n{on}"
@@ -1662,11 +1669,10 @@ fn select_all_inline_toggle_formats_each_block_and_toggles_back() {
                 assert_eq!(shape(&off), shape(original), "second press: {ctx}\n{off}");
                 let parsed = crate::markdown::parse_document(&off);
                 assert!(
-                    parsed
-                        .lines
-                        .iter()
-                        .flat_map(|l| l.styled_segments())
-                        .all(|s| !has(s, cmd)),
+                    (0..parsed.lines.len()).all(|i| {
+                        let l = parsed.resolve_line(i, &off);
+                        l.styled_segments().iter().all(|s| !has(s, cmd))
+                    }),
                     "second press left {cmd}: {ctx}\n{off}"
                 );
                 if original == plain {
@@ -1851,7 +1857,8 @@ fn code_stays_innermost_when_a_non_code_format_toggles_off() {
         // The saved Markdown renders as styled text, never as literal
         // markers inside a code span.
         let parsed = parse_document(&doc.content);
-        let segments: Vec<(&str, bool, bool, bool, bool, bool)> = parsed.lines[0]
+        let segments: Vec<(&str, bool, bool, bool, bool, bool)> = parsed
+            .resolve_line(0, &doc.content)
             .abs_styled_segments()
             .map(|s| {
                 (
@@ -1895,7 +1902,8 @@ fn assert_no_delimiter_runs(doc: &DocumentTab) {
     );
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    for line in &parsed.lines {
+    for i in 0..parsed.lines.len() {
+        let line = parsed.resolve_line(i, &content);
         for seg in line.abs_styled_segments() {
             let text = &content[seg.source.clone()];
             assert!(
@@ -1926,7 +1934,11 @@ fn delete_forward_skips_delimiters_and_drops_empty_spans() {
         "Delete did not drop the span once it was empty"
     );
     let parsed = parse_document(&doc.content);
-    assert!(parsed.lines[0].styled_segments().iter().all(|s| !s.bold()));
+    assert!(parsed
+        .resolve_line(0, &doc.content)
+        .styled_segments()
+        .iter()
+        .all(|s| !s.bold()));
 }
 
 /// Backspace through a stacked span never splits a delimiter: the empty
@@ -2045,12 +2057,13 @@ fn overlapping_toggles_nest_properly() {
         );
         let content = doc.content.clone();
         let parsed = parse_document(&content);
+        let line0 = parsed.resolve_line(0, &content);
         assert_eq!(
-            parsed.lines[0].display_text(&doc.content),
+            line0.display_text(&doc.content),
             chars.concat(),
             "{first}/{second}: raw markers visible in the display"
         );
-        let segments: Vec<(&str, bool, bool, bool, bool)> = parsed.lines[0]
+        let segments: Vec<(&str, bool, bool, bool, bool)> = line0
             .abs_styled_segments()
             .map(|s| {
                 (
@@ -2093,7 +2106,8 @@ fn toggles_split_code_span_keeping_code_innermost() {
 
         let content = doc.content.clone();
         let parsed = parse_document(&content);
-        let segments: Vec<(&str, bool, bool, bool, bool, bool)> = parsed.lines[0]
+        let segments: Vec<(&str, bool, bool, bool, bool, bool)> = parsed
+            .resolve_line(0, &content)
             .abs_styled_segments()
             .map(|s| {
                 (
@@ -2157,7 +2171,8 @@ fn symbol_adjacent_delimiters_keep_flanking() {
     );
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    let segments: Vec<(&str, bool)> = parsed.lines[0]
+    let segments: Vec<(&str, bool)> = parsed
+        .resolve_line(0, &content)
         .abs_styled_segments()
         .map(|s| (content[s.source.clone()].as_ref(), s.bold))
         .collect();
@@ -2175,7 +2190,8 @@ fn symbol_adjacent_delimiters_keep_flanking() {
     );
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    let segments: Vec<(&str, bool)> = parsed.lines[0]
+    let segments: Vec<(&str, bool)> = parsed
+        .resolve_line(0, &content)
         .abs_styled_segments()
         .map(|s| (content[s.source.clone()].as_ref(), s.bold))
         .collect();
@@ -2198,7 +2214,8 @@ fn typing_span_delimiters_inside_keeps_the_span() {
     assert_eq!(doc.content, "~~a\\~ b~~");
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    let segments: Vec<(&str, bool)> = parsed.lines[0]
+    let segments: Vec<(&str, bool)> = parsed
+        .resolve_line(0, &content)
         .abs_styled_segments()
         .map(|s| (content[s.source.clone()].trim_matches('\\'), s.strike))
         .collect();
@@ -2213,7 +2230,8 @@ fn typing_span_delimiters_inside_keeps_the_span() {
     assert_eq!(doc.content, "*a\\*b*");
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    let segments: Vec<(&str, bool)> = parsed.lines[0]
+    let segments: Vec<(&str, bool)> = parsed
+        .resolve_line(0, &content)
         .abs_styled_segments()
         .map(|s| (content[s.source.clone()].trim_matches('\\'), s.italic))
         .collect();
@@ -2233,7 +2251,8 @@ fn typing_span_delimiters_inside_keeps_the_span() {
     );
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    let segments: Vec<(&str, bool)> = parsed.lines[0]
+    let segments: Vec<(&str, bool)> = parsed
+        .resolve_line(0, &content)
         .abs_styled_segments()
         .map(|s| (content[s.source.clone()].as_ref(), s.code))
         .collect();
@@ -2249,7 +2268,8 @@ fn typing_span_delimiters_inside_keeps_the_span() {
     );
     let parsed = doc.parsed();
     assert!(
-        parsed.lines[0]
+        parsed
+            .resolve_line(0, &doc.content)
             .abs_styled_segments()
             .any(|s| s.code && doc.content[s.source.clone()] == *"a`"),
         "the re-fenced span is not displayed as code"
@@ -2262,7 +2282,8 @@ fn typing_span_delimiters_inside_keeps_the_span() {
     assert_eq!(doc.content, "`` a` ``b`c`");
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    let segments: Vec<(&str, bool)> = parsed.lines[0]
+    let segments: Vec<(&str, bool)> = parsed
+        .resolve_line(0, &content)
         .abs_styled_segments()
         .map(|s| (content[s.source.clone()].as_ref(), s.code))
         .collect();
@@ -2291,7 +2312,8 @@ fn wrap_escapes_delimiters_lt_and_hides_escape_backslashes() {
     assert!(!doc.content.contains('\u{200B}'));
     let content = doc.content.clone();
     let parsed = parse_document(&content);
-    let segments: Vec<(&str, bool)> = parsed.lines[0]
+    let segments: Vec<(&str, bool)> = parsed
+        .resolve_line(0, &content)
         .abs_styled_segments()
         .map(|s| (content[s.source.clone()].trim_matches('\\'), s.strike))
         .collect();
@@ -2305,7 +2327,9 @@ fn wrap_escapes_delimiters_lt_and_hides_escape_backslashes() {
     type_keystrokes(&mut doc, "b");
     assert_eq!(doc.content, "a\\<b", "the `<` was not escaped");
     assert_eq!(
-        parse_document(&doc.content).lines[0].display_text(&doc.content),
+        parse_document(&doc.content)
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
         "a<b"
     );
 
@@ -2314,7 +2338,9 @@ fn wrap_escapes_delimiters_lt_and_hides_escape_backslashes() {
     type_keystrokes(&mut doc, "b");
     assert_eq!(doc.content, "\\<b", "the `<` was not escaped");
     assert_eq!(
-        parse_document(&doc.content).lines[0].display_text(&doc.content),
+        parse_document(&doc.content)
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
         "<b"
     );
 
@@ -2328,7 +2354,7 @@ fn wrap_escapes_delimiters_lt_and_hides_escape_backslashes() {
     );
     doc.place(3, false);
     let parsed = doc.parsed();
-    let line = &parsed.lines[0];
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "a*b");
     for (idx, ch) in line.display_text(&doc.content).char_indices() {
         let src = line.display_to_source(idx);
@@ -2345,10 +2371,13 @@ fn per_line_hidden_skips_match_a_document_wide_scan() {
     let source = "# **Head** ##\n> *quote* and `code`\n\n- [link](http://x) **b**\n\
                       | **a** | *b* |\n| --- | --- |\n| `c` | [d](e) |\n---\n```\nfn x\n```\nend ~~s~~";
     let parsed = parse_document(source);
-    let all: Vec<Range<usize>> = parsed
-        .lines
-        .iter()
-        .flat_map(|l| l.hidden_ranges_abs())
+    let all: Vec<Range<usize>> = (0..parsed.lines.len())
+        .flat_map(|i| {
+            parsed
+                .resolve_line(i, source)
+                .hidden_ranges_abs()
+                .collect::<Vec<_>>()
+        })
         .collect();
     let skip = |mut pos: usize, hit: &dyn Fn(usize, &Range<usize>) -> bool, left: bool| {
         while let Some(r) = all.iter().find(|r| hit(pos, r)) {
@@ -2358,17 +2387,17 @@ fn per_line_hidden_skips_match_a_document_wide_scan() {
     };
     for pos in 0..=source.len() {
         assert_eq!(
-            skip_hidden_left(&parsed, pos),
+            skip_hidden_left(&parsed, source, pos),
             skip(pos, &|p, r| p > r.start && p <= r.end, true),
             "left at {pos}"
         );
         assert_eq!(
-            skip_hidden_interior_left(&parsed, pos),
+            skip_hidden_interior_left(&parsed, source, pos),
             skip(pos, &|p, r| p > r.start && p < r.end, true),
             "interior left at {pos}"
         );
         assert_eq!(
-            next_visible_pos(&parsed, pos),
+            next_visible_pos(&parsed, source, pos),
             skip(pos, &|p, r| p >= r.start && p < r.end, false),
             "next visible at {pos}"
         );
@@ -2851,6 +2880,38 @@ fn unclosed_fence_toggle_unwraps_to_eof() {
 }
 
 #[test]
+fn code_block_toggle_wraps_only_the_touched_lines() {
+    let line = "alpha beta gamma";
+    for nl in ["\n", "\r\n"] {
+        let source = format!("{line}{nl}outside");
+        let wrapped = format!("```{nl}{line}{nl}```{nl}outside");
+        for selection in [6..10, 6..line.len() + nl.len()] {
+            let mut doc =
+                DocumentTab::new("tab".into(), "note.md".into(), source.clone(), None, None);
+            doc.caret.range = selection;
+            doc.apply_format_in_mode("codeblock", ViewMode::Wysiwyg);
+            assert_eq!(doc.content, wrapped);
+            assert_eq!(&doc.content[doc.selection_range()], line);
+            doc.apply_format_in_mode("codeblock", ViewMode::Wysiwyg);
+            assert_eq!(doc.content, source);
+        }
+    }
+}
+
+#[test]
+fn bullet_toggle_removes_an_empty_marker_after_a_paragraph() {
+    for prefix in ["", "text\n", "text\r\n", "text\n\n"] {
+        let mut doc = DocumentTab::new("tab".into(), "note.md".into(), prefix.into(), None, None);
+        doc.place(prefix.len(), false);
+        doc.apply_format_in_mode("ul", ViewMode::Wysiwyg);
+        assert_eq!(doc.content, format!("{prefix}- "));
+        doc.apply_format_in_mode("ul", ViewMode::Wysiwyg);
+        assert_eq!(doc.content, prefix);
+        assert_eq!(doc.cursor_offset(), prefix.len());
+    }
+}
+
+#[test]
 fn crlf_and_bare_cr_carets_stay_out_of_the_line_ending() {
     let crlf = "Foo\r\nbar\r\nbaz";
     let mut doc = DocumentTab::new("s".into(), "carets.md".into(), crlf.into(), None, None);
@@ -2950,7 +3011,9 @@ fn crlf_caret(source: &str) -> (usize, usize, String, String, String, String, St
     let mut ended = DocumentTab::new("e".into(), "t.md".into(), source.into(), None, None);
     ended.move_end(false);
     let end_at = ended.cursor_offset();
-    let before_disp = ended.parsed().lines[0]
+    let before_disp = ended
+        .parsed()
+        .resolve_line(0, &ended.content)
         .display_text(&ended.content)
         .to_string();
     ended.move_home_in_mode(false, ViewMode::Wysiwyg);
@@ -2961,7 +3024,9 @@ fn crlf_caret(source: &str) -> (usize, usize, String, String, String, String, St
     let at = typed.cursor_offset();
     typed.edit(at..at, "Z");
     let typed_content = typed.content.clone();
-    let typed_disp = typed.parsed().lines[0]
+    let typed_disp = typed
+        .parsed()
+        .resolve_line(0, &typed.content)
         .display_text(&typed.content)
         .to_string();
 
@@ -2969,7 +3034,9 @@ fn crlf_caret(source: &str) -> (usize, usize, String, String, String, String, St
     backspaced.move_end(false);
     backspaced.smart_backspace_in_mode(ViewMode::Wysiwyg);
     let bs_content = backspaced.content.clone();
-    let bs_disp = backspaced.parsed().lines[0]
+    let bs_disp = backspaced
+        .parsed()
+        .resolve_line(0, &backspaced.content)
         .display_text(&backspaced.content)
         .to_string();
 
@@ -3017,7 +3084,7 @@ fn bare_cr_after_marker_1_dot_crfoo_is_not_a_list_item() {
     let doc = parse_document(source);
     assert!(
         matches!(
-            doc.lines[0].kind,
+            doc.lines[0].kind(),
             LineKind::ListItem {
                 ordered: true,
                 number: 1,
@@ -3027,10 +3094,10 @@ fn bare_cr_after_marker_1_dot_crfoo_is_not_a_list_item() {
         "1. before a bare CR is an empty item, display {before_disp:?}"
     );
     assert!(
-        matches!(doc.lines[1].kind, LineKind::Paragraph),
+        matches!(doc.lines[1].kind(), LineKind::Paragraph),
         "foo after the bare CR is its own line"
     );
-    assert_eq!(doc.lines[1].display_text(source), "foo");
+    assert_eq!(doc.resolve_line(1, source).display_text(source), "foo");
     assert_eq!(end_at, 2, "end_at");
     assert_eq!(home, 2, "home");
     assert_eq!(before_disp, "");
@@ -3279,7 +3346,7 @@ fn closing_hash_click_end_delete_and_enter_keep_the_heading() {
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     let click = {
         let parsed = doc.parsed();
-        let line = &parsed.lines[0];
+        let line = parsed.resolve_line(0, &doc.content);
         assert_eq!(line.display_text(&doc.content), "foo");
         line.display_to_source(line.display_len())
     };
@@ -3304,9 +3371,14 @@ fn closing_hash_click_end_delete_and_enter_keep_the_heading() {
     assert_eq!(doc.content, "# foo #next");
     let parsed = doc.parsed();
     assert_eq!(parsed.lines.len(), 1);
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo #next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo #next"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 1 }
     ));
 
@@ -3315,21 +3387,36 @@ fn closing_hash_click_end_delete_and_enter_keep_the_heading() {
     doc.smart_newline(false);
     assert_eq!(doc.content, "# foo #\n\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo");
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 1 }
     ));
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
-    assert!(matches!(parsed.lines[2].kind, LineKind::Paragraph));
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
+    assert!(matches!(parsed.lines[2].kind(), LineKind::Paragraph));
 
     let src = "## foo ##\nbar";
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     let click = {
         let parsed = doc.parsed();
-        let line = &parsed.lines[0];
+        let line = parsed.resolve_line(0, &doc.content);
         assert_eq!(line.display_text(&doc.content), "foo");
         line.display_to_source(line.display_len())
     };
@@ -3344,9 +3431,14 @@ fn closing_hash_click_end_delete_and_enter_keep_the_heading() {
     assert_eq!(doc.content, "## foo ##bar");
     let parsed = doc.parsed();
     assert_eq!(parsed.lines.len(), 1);
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo ##bar");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo ##bar"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 2 }
     ));
 
@@ -3355,15 +3447,30 @@ fn closing_hash_click_end_delete_and_enter_keep_the_heading() {
     doc.smart_newline(false);
     assert_eq!(doc.content, "## foo ##\n\nbar");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo");
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "bar");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "bar"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 2 }
     ));
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
-    assert!(matches!(parsed.lines[2].kind, LineKind::Paragraph));
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
+    assert!(matches!(parsed.lines[2].kind(), LineKind::Paragraph));
 }
 
 /// Enter after `---` inserts a plain break. The other rows are not rules
@@ -3374,72 +3481,147 @@ fn enter_on_spaced_rules_inserts_a_plain_break() {
     let src = "---\nnext";
     let end = {
         let parsed = parse_document(src);
-        assert!(matches!(parsed.lines[0].kind, LineKind::HorizontalRule));
-        assert_eq!(parsed.lines[0].display_text(src), "");
-        parsed.lines[0].source.end
+        assert!(matches!(parsed.lines[0].kind(), LineKind::HorizontalRule));
+        assert_eq!(parsed.resolve_line(0, src).display_text(src), "");
+        parsed.lines[0].source_end()
     };
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(end, false);
     doc.smart_newline(false);
     assert_eq!(doc.content, "---\n\nnext");
     let parsed = doc.parsed();
-    assert!(matches!(parsed.lines[0].kind, LineKind::HorizontalRule));
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "");
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "next");
+    assert!(matches!(parsed.lines[0].kind(), LineKind::HorizontalRule));
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 
     let src = "- - -\nnext";
-    let end = parse_document(src).lines[0].source.end;
+    let end = parse_document(src).lines[0].source_end();
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(end, false);
     doc.smart_newline(false);
     assert_eq!(doc.content, "- - -\n\nnext");
     let parsed = doc.parsed();
-    assert!(matches!(parsed.lines[0].kind, LineKind::HorizontalRule));
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "");
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "next");
+    assert!(matches!(parsed.lines[0].kind(), LineKind::HorizontalRule));
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 
     let src = "* * *\nnext";
-    let end = parse_document(src).lines[0].source.end;
+    let end = parse_document(src).lines[0].source_end();
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(end, false);
     doc.smart_newline(false);
     assert_eq!(doc.content, "* * *\n\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "");
-    assert!(matches!(parsed.lines[0].kind, LineKind::HorizontalRule));
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert!(matches!(parsed.lines[0].kind(), LineKind::HorizontalRule));
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 
     let src = "-     -      -      -\nnext";
-    let end = parse_document(src).lines[0].source.end;
+    let end = parse_document(src).lines[0].source_end();
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(end, false);
     doc.smart_newline(false);
     assert_eq!(doc.content, "-     -      -      -\n\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "");
-    assert!(matches!(parsed.lines[0].kind, LineKind::HorizontalRule));
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert!(matches!(parsed.lines[0].kind(), LineKind::HorizontalRule));
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 
     let src = " **  * ** * ** * **\nnext";
-    let end = parse_document(src).lines[0].source.end;
+    let end = parse_document(src).lines[0].source_end();
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(end, false);
     doc.smart_newline(false);
     assert_eq!(doc.content, " **  * ** * ** * **\n\nnext");
     let parsed = doc.parsed();
-    assert!(matches!(parsed.lines[0].kind, LineKind::HorizontalRule));
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "");
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "next");
+    assert!(matches!(parsed.lines[0].kind(), LineKind::HorizontalRule));
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 }
 
 /// R5-3. Enter at offset 4 of `Foo\rBar` inserts a blank line between them.
@@ -3452,10 +3634,25 @@ fn enter_at_start_of_bare_cr_line_inserts_a_line() {
     assert_eq!(doc.content, "Foo\r\n\nBar");
     let parsed = doc.parsed();
     assert_eq!(parsed.lines.len(), 3);
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "Foo");
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "Bar");
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "Foo"
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "Bar"
+    );
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
 }
 
 /// R6-2. Up from the line under a closing-hash heading lands on the
@@ -3472,9 +3669,14 @@ fn up_onto_closing_hash_lands_on_the_visible_end() {
     doc.insert_text_in_mode(at..at, "X", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "# fooX #\nnext!!!!");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "fooX");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "fooX"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 1 }
     ));
 }
@@ -3485,21 +3687,37 @@ fn shift_enter_keeps_closing_hash_and_bare_cr_line() {
     let src = "# foo #\nnext";
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     let click = {
-        let line = &doc.parsed().lines[0];
+        let parsed = doc.parsed();
+        let line = parsed.resolve_line(0, &doc.content);
         line.display_to_source(line.display_len())
     };
     doc.place(click, false);
     doc.smart_newline(true);
     assert_eq!(doc.content, "# foo #\n\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo");
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "");
-    assert_eq!(parsed.lines[2].display_text(&doc.content), "next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 1 }
     ));
-    assert!(matches!(parsed.lines[1].kind, LineKind::Empty));
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Empty));
 
     let mut bare = DocumentTab::new("t".into(), "t.md".into(), "Foo\rBar".into(), None, None);
     bare.place(4, false);
@@ -3507,9 +3725,24 @@ fn shift_enter_keeps_closing_hash_and_bare_cr_line() {
     assert_eq!(bare.content, "Foo\r\n\nBar");
     let parsed = bare.parsed();
     assert_eq!(parsed.lines.len(), 3);
-    assert_eq!(parsed.lines[0].display_text(&bare.content), "Foo");
-    assert_eq!(parsed.lines[1].display_text(&bare.content), "");
-    assert_eq!(parsed.lines[2].display_text(&bare.content), "Bar");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &bare.content)
+            .display_text(&bare.content),
+        "Foo"
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(1, &bare.content)
+            .display_text(&bare.content),
+        ""
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(2, &bare.content)
+            .display_text(&bare.content),
+        "Bar"
+    );
 }
 
 /// R6-4. Toolbar toggles follow the visible heading text. A leftover
@@ -3520,7 +3753,7 @@ fn toolbar_toggle_uses_visible_heading_text() {
     let src = "# foo #\nnext";
     let click_of = |text: &str| {
         let doc = parse_document(text);
-        let line = &doc.lines[0];
+        let line = doc.resolve_line(0, text);
         line.display_to_source(line.display_len())
     };
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
@@ -3528,27 +3761,52 @@ fn toolbar_toggle_uses_visible_heading_text() {
     doc.apply_format_in_mode("h1", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "foo\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo");
-    assert!(matches!(parsed.lines[0].kind, LineKind::Paragraph));
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
+    assert!(matches!(parsed.lines[0].kind(), LineKind::Paragraph));
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(click_of(src), false);
     doc.apply_format_in_mode("ul", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "- foo\nnext");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "foo");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
 
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(click_of(src), false);
     doc.apply_format_in_mode("ol", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "1. foo\nnext");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "foo");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
 
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(click_of(src), false);
     doc.apply_format_in_mode("quote", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "> foo\nnext");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "foo");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
 
     let src = "## foo ##\nbar";
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
@@ -3556,9 +3814,14 @@ fn toolbar_toggle_uses_visible_heading_text() {
     doc.apply_format_in_mode("h1", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "# foo ##\nbar");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 1 }
     ));
 }
@@ -3571,7 +3834,7 @@ fn delete_to_end_and_word_right_keep_the_closing_hash() {
     let src = "# foo #\nnext";
     let click = {
         let doc = parse_document(src);
-        let line = &doc.lines[0];
+        let line = doc.resolve_line(0, src);
         line.display_to_source(line.display_len())
     };
     assert_eq!(click, 5);
@@ -3581,29 +3844,59 @@ fn delete_to_end_and_word_right_keep_the_closing_hash() {
     doc.delete_to_line_end();
     assert_eq!(doc.content, "# foo #\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo");
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(click, false);
     doc.delete_word_right();
     assert_eq!(doc.content, "# foo #\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "foo");
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "next");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 
     let plain = "# foo\nnext";
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), plain.into(), None, None);
     doc.place(5, false);
     doc.delete_to_line_end();
     assert_eq!(doc.content, "# foo\nnext");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "foo");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
 
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), plain.into(), None, None);
     doc.place(5, false);
     doc.delete_word_right();
     assert_eq!(doc.content, "# foo");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "foo");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
 }
 
 /// K2. Select-line then Delete, and delete-to-line-start, at the visible
@@ -3622,18 +3915,33 @@ fn select_line_delete_and_delete_to_line_start_match_base() {
     assert_eq!(doc.content, "next");
     let parsed = doc.parsed();
     assert_eq!(parsed.lines.len(), 1);
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "next");
-    assert!(matches!(parsed.lines[0].kind, LineKind::Paragraph));
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
+    assert!(matches!(parsed.lines[0].kind(), LineKind::Paragraph));
 
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     doc.place(5, false);
     doc.delete_to_line_start();
     assert_eq!(doc.content, "\nnext");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "");
-    assert!(matches!(parsed.lines[0].kind, LineKind::Empty));
-    assert_eq!(parsed.lines[1].display_text(&doc.content), "next");
-    assert!(matches!(parsed.lines[1].kind, LineKind::Paragraph));
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        ""
+    );
+    assert!(matches!(parsed.lines[0].kind(), LineKind::Empty));
+    assert_eq!(
+        parsed
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
+    assert!(matches!(parsed.lines[1].kind(), LineKind::Paragraph));
 
     let plain = "# foo\nnext";
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), plain.into(), None, None);
@@ -3690,12 +3998,12 @@ fn down_on_the_last_painted_row_snaps_before_the_closing_hash() {
     let mut doc = DocumentTab::new("t".into(), "t.md".into(), src.into(), None, None);
     let (byte_start, byte_end, offset_map, vend) = {
         let parsed = doc.parsed();
-        let line = &parsed.lines[0];
+        let line = parsed.resolve_line(0, &doc.content);
         assert_eq!(line.display_text(&doc.content), "foo");
         let vend = line.display_to_source(line.display_len());
         (
-            line.source.start,
-            line.source.end,
+            line.source_start(),
+            line.source_end(),
             line.to_offset_map(),
             vend,
         )
@@ -3735,9 +4043,14 @@ fn down_on_the_last_painted_row_snaps_before_the_closing_hash() {
     doc.insert_text_in_mode(at..at, "X", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "# fooX #");
     let parsed = doc.parsed();
-    assert_eq!(parsed.lines[0].display_text(&doc.content), "fooX");
+    assert_eq!(
+        parsed
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "fooX"
+    );
     assert!(matches!(
-        parsed.lines[0].kind,
+        parsed.lines[0].kind(),
         LineKind::Heading { level: 1 }
     ));
 
@@ -3800,7 +4113,12 @@ fn raw_end_then_rendered_type_keeps_the_closer() {
     let at = doc.cursor_offset();
     doc.insert_text_in_mode(at..at, "X", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "# fooX #");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "fooX");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "fooX"
+    );
 }
 
 /// Ancestor rendered End then Backspace yields `# fo #` (display `fo`).
@@ -3813,7 +4131,12 @@ fn raw_end_then_rendered_backspace_deletes_visible_text() {
     doc.set_view_mode(ViewMode::Wysiwyg);
     doc.smart_backspace_in_mode(ViewMode::Wysiwyg);
     assert_eq!(doc.content, "# fo #");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "fo");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "fo"
+    );
 }
 
 /// Ancestor rendered End then Ctrl-Delete on `# foo #\nnext` leaves both lines.
@@ -3827,8 +4150,18 @@ fn raw_end_then_rendered_ctrl_delete_keeps_the_next_line() {
     doc.set_view_mode(ViewMode::Wysiwyg);
     doc.delete_word_right();
     assert_eq!(doc.content, "# foo #\nnext");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "foo");
-    assert_eq!(doc.parsed().lines[1].display_text(&doc.content), "next");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "foo"
+    );
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(1, &doc.content)
+            .display_text(&doc.content),
+        "next"
+    );
 }
 
 /// Raw End, type X (`# foo #X`), switch to rendered, undo, redo, then type Y.
@@ -3854,7 +4187,12 @@ fn undo_redo_after_raw_edit_then_rendered_types_at_the_visible_end() {
     let at = doc.cursor_offset();
     doc.insert_text_in_mode(at..at, "Y", ViewMode::Wysiwyg);
     assert_eq!(doc.content, "# fooY #");
-    assert_eq!(doc.parsed().lines[0].display_text(&doc.content), "fooY");
+    assert_eq!(
+        doc.parsed()
+            .resolve_line(0, &doc.content)
+            .display_text(&doc.content),
+        "fooY"
+    );
 }
 
 /// A caret that is valid in rendered mode stays put when the view becomes Raw.
@@ -4153,20 +4491,20 @@ fn move_word_right_from_the_visible_end_stops_at_the_closer() {
 
 fn paint_rows(doc: &mut DocumentTab) -> EditorPaint {
     let parsed = doc.parsed();
-    let rows = parsed
-        .lines
-        .iter()
-        .enumerate()
-        .map(|(ix, line)| PaintRow {
-            line_index: crate::ui::text_editor::row_u32(ix),
-            byte_start: crate::ui::text_editor::row_u32(line.source.start),
-            byte_end: crate::ui::text_editor::row_u32(line.source.end),
-            origin: point(px(0.0), px(28.0 * ix as f32)),
-            line_height: px(28.0),
-            shaped: std::rc::Rc::new(ShapedLine::default()),
-            offset_map: Some(line.to_offset_map()),
-            link_hits: None,
-            cells: Box::default(),
+    let rows = (0..parsed.lines.len())
+        .map(|ix| {
+            let line = parsed.resolve_line(ix, &doc.content);
+            PaintRow {
+                line_index: crate::ui::text_editor::row_u32(ix),
+                byte_start: crate::ui::text_editor::row_u32(line.source_start()),
+                byte_end: crate::ui::text_editor::row_u32(line.source_end()),
+                origin: point(px(0.0), px(28.0 * ix as f32)),
+                line_height: px(28.0),
+                shaped: std::rc::Rc::new(ShapedLine::default()),
+                offset_map: Some(line.to_offset_map()),
+                link_hits: None,
+                cells: Box::default(),
+            }
         })
         .collect();
     let n = parsed.lines.len() as f32;
@@ -4694,8 +5032,7 @@ fn line_kind_at(doc: &DocumentTab, needle: &str) -> LineKind {
     crate::markdown::parse_document(&doc.content)
         .line_at_offset(at)
         .unwrap()
-        .kind
-        .clone()
+        .kind()
 }
 
 #[test]
@@ -4937,7 +5274,7 @@ fn test_inline_format_stacked_combos_table_driven() {
                 doc.apply_format_in_mode(cmd, ViewMode::Wysiwyg);
 
                 let parsed = doc.parsed();
-                let line = parsed.lines.first().expect("Line not found");
+                let line = parsed.resolve_line(0, &doc.content);
 
                 // 1. No leaked markers in display text
                 assert_eq!(
@@ -5053,7 +5390,7 @@ fn test_wysiwyg_typing_format_splice_inner_outer_plain() {
     type_keystrokes(&mut doc, " plain");
     assert_eq!(doc.content, "***now*ok** plain");
     let parsed = doc.parsed();
-    let line = parsed.lines.first().unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "nowok plain");
 
     // Arm bold + italic, type "now", turn off bold (outer), type "ok", turn off italic, type " plain"
@@ -5068,7 +5405,7 @@ fn test_wysiwyg_typing_format_splice_inner_outer_plain() {
     type_keystrokes(&mut doc, " plain");
     assert_eq!(doc.content, "***now**ok* plain");
     let parsed = doc.parsed();
-    let line = parsed.lines.first().unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "nowok plain");
 
     // Arm bold + underline, type "now", turn off underline (inner), type "ok", turn off bold, type " plain"
@@ -5084,7 +5421,7 @@ fn test_wysiwyg_typing_format_splice_inner_outer_plain() {
     type_keystrokes(&mut doc, " plain");
     assert_eq!(doc.content, "**<u>now</u>ok** plain");
     let parsed = doc.parsed();
-    let line = parsed.lines.first().unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "nowok plain");
 
     // Arm bold + underline, type "now", turn off bold (outer), type "ok", turn off underline, type " plain"
@@ -5099,7 +5436,7 @@ fn test_wysiwyg_typing_format_splice_inner_outer_plain() {
     type_keystrokes(&mut doc, " plain");
     assert_eq!(doc.content, "<u>**now**ok</u> plain");
     let parsed = doc.parsed();
-    let line = parsed.lines.first().unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "nowok plain");
 }
 
@@ -5115,7 +5452,7 @@ fn test_wysiwyg_typing_req5_consecutive_italic_toggle() {
     doc.apply_format_in_mode("italic", ViewMode::Wysiwyg);
     type_keystrokes(&mut doc, " d");
     assert_eq!(doc.content, "a *bc* d");
-    let line = doc.parsed().lines.first().unwrap().clone();
+    let line = doc.parsed().resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "a bc d");
 }
 
@@ -5127,7 +5464,7 @@ fn test_wysiwyg_typing_req6_underline_and_code_trailing_space() {
     doc.apply_format_in_mode("underline", ViewMode::Wysiwyg);
     type_keystrokes(&mut doc, "world");
     assert_eq!(doc.content, "<u>hello</u> world");
-    let line = doc.parsed().lines.first().unwrap().clone();
+    let line = doc.parsed().resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "hello world");
 
     let mut doc = DocumentTab::new("c".into(), "test.md".into(), String::new(), None, None);
@@ -5136,7 +5473,7 @@ fn test_wysiwyg_typing_req6_underline_and_code_trailing_space() {
     doc.apply_format_in_mode("code", ViewMode::Wysiwyg);
     type_keystrokes(&mut doc, "world");
     assert_eq!(doc.content, "`hello` world");
-    let line = doc.parsed().lines.first().unwrap().clone();
+    let line = doc.parsed().resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "hello world");
 }
 
@@ -5157,7 +5494,7 @@ fn test_wysiwyg_repro1_stacked_format_typing_continuation() {
         "This is a test for <u>***combination i want** jlkj*</u> "
     );
     let parsed = crate::markdown::parse_document(&doc.content);
-    let line = parsed.lines.first().unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(
         line.display_text(&doc.content),
         "This is a test for combination i want jlkj "
@@ -5196,7 +5533,7 @@ fn test_wysiwyg_repro2_stacked_format_typing_disarm_plain() {
 
     assert_eq!(doc.content, "<u>***combination i want***</u>fasjj");
     let parsed = crate::markdown::parse_document(&doc.content);
-    let line = parsed.lines.first().unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "combination i wantfasjj");
 
     let s_formatted = line
@@ -5269,7 +5606,7 @@ fn test_all_stacked_combos_followed_by_unspaced_text() {
         // Combos with underline or single delimiter run (bold+italic) parse cleanly even without space
         if u || fmts == ["bold", "italic"] {
             let parsed = crate::markdown::parse_document(&doc.content);
-            let line = parsed.lines.first().unwrap();
+            let line = parsed.resolve_line(0, &doc.content);
             assert_eq!(
                 line.display_text(&doc.content),
                 "wordafter",
@@ -5329,7 +5666,7 @@ fn test_arrowing_back_into_stacked_span_and_typing() {
     type_keystrokes(&mut doc, "X");
 
     let parsed = crate::markdown::parse_document(&doc.content);
-    let line = parsed.lines.first().unwrap();
+    let line = parsed.resolve_line(0, &doc.content);
     assert_eq!(line.display_text(&doc.content), "hellXo world");
 
     let seg_mod = line
@@ -5374,7 +5711,7 @@ fn test_b_i_s_c_pairs_and_triples_toggled_off_and_on_adjacent_to_letters() {
             type_keystrokes(&mut doc, "hi");
 
             let parsed = crate::markdown::parse_document(&doc.content);
-            let line = parsed.lines.first().expect("line not found");
+            let line = parsed.resolve_line(0, &doc.content);
             assert_eq!(
                 line.display_text(&doc.content),
                 "ahi",
@@ -5448,7 +5785,7 @@ fn test_b_i_s_c_pairs_and_triples_toggled_off_and_on_adjacent_to_letters() {
             type_keystrokes(&mut doc, "y");
 
             let parsed = crate::markdown::parse_document(&doc.content);
-            let line = parsed.lines.first().expect("line not found");
+            let line = parsed.resolve_line(0, &doc.content);
             assert_eq!(
                 line.display_text(&doc.content),
                 "hiy",
@@ -5528,7 +5865,7 @@ fn test_b_i_s_c_pairs_and_triples_toggled_off_and_on_adjacent_to_letters() {
             type_keystrokes(&mut doc, "y");
 
             let parsed = crate::markdown::parse_document(&doc.content);
-            let line = parsed.lines.first().expect("line not found");
+            let line = parsed.resolve_line(0, &doc.content);
             assert_eq!(
                 line.display_text(&doc.content), "x hiy",
                 "Leaked delimiters in display text when toggling off with prefix combo {:?}. Content was: {:?}",
@@ -5657,7 +5994,7 @@ fn test_whitespace_only_inserts_with_each_format_armed() {
             type_keystrokes(&mut doc2, "word");
 
             let parsed = crate::markdown::parse_document(&doc2.content);
-            let line = parsed.lines.first().unwrap();
+            let line = parsed.resolve_line(0, &doc2.content);
             let seg = line
                 .abs_styled_segments()
                 .find(|seg| &doc2.content[seg.source.clone()] == "word")
@@ -5716,7 +6053,7 @@ fn test_whitespace_only_inserts_in_table_cell_with_each_format_armed() {
             // Now type text and ensure it receives the armed format
             type_keystrokes(&mut doc, "word");
             let parsed = crate::markdown::parse_document(&doc.content);
-            let line = parsed.lines.first().unwrap();
+            let line = parsed.resolve_line(0, &doc.content);
             let seg = line
                 .abs_styled_segments()
                 .find(|seg| &doc.content[seg.source.clone()] == "word")
@@ -5812,48 +6149,56 @@ fn test_no_empty_format_spans_after_toggling() {
 const PERF_LINE: &str =
     "Some words **bold text** and *it* plus <u>under</u> ~~st~~ `c` [link](http://x) 😀 tiếng\n";
 
-fn naive_span_close_end(parsed: &ParsedDocument, pair: &InlinePair) -> usize {
+fn naive_span_close_end(parsed: &ParsedDocument, content: &str, pair: &InlinePair) -> usize {
     parsed
-        .all_inline_pairs()
+        .all_inline_pairs(content)
+        .into_iter()
         .filter(|p| p.kind != InlineTagKind::Link && p.inner == pair.inner)
         .map(|p| p.close_delim.end)
         .max()
         .unwrap_or(pair.close_delim.end)
 }
 
-fn naive_span_open_start(parsed: &ParsedDocument, pair: &InlinePair) -> usize {
+fn naive_span_open_start(parsed: &ParsedDocument, content: &str, pair: &InlinePair) -> usize {
     parsed
-        .all_inline_pairs()
+        .all_inline_pairs(content)
+        .into_iter()
         .filter(|p| p.kind != InlineTagKind::Link && p.inner == pair.inner)
         .map(|p| p.open_delim.start)
         .min()
         .unwrap_or(pair.open_delim.start)
 }
 
-fn naive_collect_group_pairs(parsed: &ParsedDocument, range: Range<usize>) -> Vec<InlinePair> {
-    let mut group_pairs: Vec<InlinePair> = parsed
-        .all_inline_pairs()
+fn naive_collect_group_pairs(
+    parsed: &ParsedDocument,
+    content: &str,
+    range: Range<usize>,
+) -> Vec<InlinePair> {
+    let all = parsed.all_inline_pairs(content);
+    let mut group_pairs: Vec<InlinePair> = all
+        .iter()
         .filter(|p| {
             p.kind != InlineTagKind::Link
                 && p.open_delim.start < range.end
-                && naive_span_close_end(parsed, p) > range.start
+                && naive_span_close_end(parsed, content, p) > range.start
         })
+        .cloned()
         .collect();
     let mut expanded = true;
     while expanded {
         expanded = false;
-        for p in parsed.all_inline_pairs() {
+        for p in &all {
             if p.kind == InlineTagKind::Link
-                || group_pairs.iter().any(|g| pair_key(g) == pair_key(&p))
+                || group_pairs.iter().any(|g| pair_key(g) == pair_key(p))
             {
                 continue;
             }
             let touches = group_pairs.iter().any(|g| {
-                p.open_delim.start < naive_span_close_end(parsed, g)
-                    && naive_span_close_end(parsed, &p) > g.open_delim.start
+                p.open_delim.start < naive_span_close_end(parsed, content, g)
+                    && naive_span_close_end(parsed, content, p) > g.open_delim.start
             });
             if touches {
-                group_pairs.push(p);
+                group_pairs.push(p.clone());
                 expanded = true;
             }
         }
@@ -5873,30 +6218,38 @@ fn pair_key(p: &InlinePair) -> (InlineTagKind, usize, usize, usize, usize, usize
     )
 }
 
-fn assert_helper_equivalence(parsed: &ParsedDocument) {
-    for pair in parsed.all_inline_pairs() {
+fn assert_helper_equivalence(parsed: &ParsedDocument, content: &str) {
+    let all = parsed.all_inline_pairs(content);
+    for pair in &all {
         assert_eq!(
-            span_close_end(parsed, &pair),
-            naive_span_close_end(parsed, &pair),
+            span_close_end(parsed, pair),
+            naive_span_close_end(parsed, content, pair),
             "group_close_end mismatch for {pair:?}"
         );
         assert_eq!(
-            span_open_start(parsed, &pair),
-            naive_span_open_start(parsed, &pair),
+            span_open_start(parsed, pair),
+            naive_span_open_start(parsed, content, pair),
             "group_open_start mismatch for {pair:?}"
         );
-        assert_eq!(pair.group_close_end, naive_span_close_end(parsed, &pair));
-        assert_eq!(pair.group_open_start, naive_span_open_start(parsed, &pair));
+        assert_eq!(
+            pair.group_close_end,
+            naive_span_close_end(parsed, content, pair)
+        );
+        assert_eq!(
+            pair.group_open_start,
+            naive_span_open_start(parsed, content, pair)
+        );
     }
-    let n = parsed.all_inline_pairs().count().max(1);
-    let step = (parsed.lines.last().map(|l| l.source.end).unwrap_or(0) / n.max(1)).max(1);
-    for start in (0..=parsed.lines.last().map(|l| l.source.end).unwrap_or(0)).step_by(step.max(7)) {
-        let end = (start + 11).min(parsed.lines.last().map(|l| l.source.end).unwrap_or(start));
-        let mut naive: Vec<_> = naive_collect_group_pairs(parsed, start..end)
+    let n = all.len().max(1);
+    let max_end = parsed.lines.last().map(|l| l.source_end()).unwrap_or(0);
+    let step = (max_end / n.max(1)).max(1);
+    for start in (0..=max_end).step_by(step.max(7)) {
+        let end = (start + 11).min(max_end);
+        let mut naive: Vec<_> = naive_collect_group_pairs(parsed, content, start..end)
             .iter()
             .map(pair_key)
             .collect();
-        let mut fast: Vec<_> = collect_group_pairs(parsed, start..end)
+        let mut fast: Vec<_> = collect_group_pairs(parsed, content, start..end)
             .iter()
             .map(pair_key)
             .collect();
@@ -5922,15 +6275,15 @@ fn mixed_perf_doc(n: usize) -> String {
 fn precomputed_span_bounds_match_naive_scan() {
     let content = mixed_perf_doc(8);
     let parsed = parse_document(&content);
-    assert_helper_equivalence(&parsed);
+    assert_helper_equivalence(&parsed, &content);
     let mid = content.len() / 2;
     assert_eq!(
-        parsed.line_at_offset(mid).map(|l| l.line_index),
+        parsed.line_at_offset(mid).map(|l| l.source()),
         parsed
             .lines
             .iter()
-            .find(|l| mid >= l.source.start && mid <= l.source.end)
-            .map(|l| l.line_index)
+            .find(|l| mid >= l.source_start() && mid <= l.source_end())
+            .map(|l| l.source())
     );
 }
 
@@ -5957,11 +6310,13 @@ fn run_scripted_format_sequence(
     let mid = doc.content.len() / 2;
     doc.place(mid, false);
     out.push(snapshot(&doc));
-    assert_helper_equivalence(&doc.parsed());
+    let parsed = doc.parsed();
+    assert_helper_equivalence(&parsed, &doc.content);
 
     type_keystrokes(&mut doc, "Z");
     out.push(snapshot(&doc));
-    assert_helper_equivalence(&doc.parsed());
+    let parsed = doc.parsed();
+    assert_helper_equivalence(&parsed, &doc.content);
 
     for cmd in ["bold", "italic", "underline", "strike", "code", "link"] {
         doc.apply_format_in_mode(cmd, ViewMode::Wysiwyg);
@@ -5970,7 +6325,8 @@ fn run_scripted_format_sequence(
         out.push(snapshot(&doc));
         doc.apply_format_in_mode(cmd, ViewMode::Wysiwyg);
         out.push(snapshot(&doc));
-        assert_helper_equivalence(&doc.parsed());
+        let parsed = doc.parsed();
+        assert_helper_equivalence(&parsed, &doc.content);
     }
 
     let start = doc.cursor_offset().saturating_sub(8);
@@ -5995,7 +6351,8 @@ fn run_scripted_format_sequence(
     out.push(snapshot(&doc));
     assert!(doc.undo());
     out.push(snapshot(&doc));
-    assert_helper_equivalence(&doc.parsed());
+    let parsed = doc.parsed();
+    assert_helper_equivalence(&parsed, &doc.content);
     out
 }
 
@@ -6576,7 +6933,7 @@ fn edge_case_edits_from_the_audit() {
     assert!(t.has_bom);
     assert_eq!(t.content, "# Title\nbody\n");
     assert!(matches!(
-        t.parsed().lines[0].kind,
+        t.parsed().lines[0].kind(),
         LineKind::Heading { level: 1, .. }
     ));
     assert_eq!(t.file_text(), "\u{feff}# Title\nbody\n");
@@ -6929,11 +7286,11 @@ fn short_table_row_navigation_and_materialization() {
         "| a | b | c |\n| --- | --- | --- |\n| x |  |  |"
     );
     let parsed = doc.parsed();
-    let LineKind::TableRow { ref body, .. } = parsed.lines[2].kind else {
-        panic!("expected TableRow");
-    };
-    assert_eq!(body.cells.len(), 3);
-    assert_eq!(doc.selection_range(), body.cells[1]);
+    let row = parsed
+        .table_row_ref(&parsed.lines[2])
+        .expect("expected TableRow");
+    assert_eq!(row.col_count(), 3);
+    assert_eq!(doc.selection_range(), row.cell(1));
 }
 
 #[test]

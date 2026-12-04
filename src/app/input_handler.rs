@@ -11,27 +11,43 @@ fn ordered_range(range: Range<usize>) -> Range<usize> {
     }
 }
 
+fn pairing_key(text: &str, markdown: bool, has_selection: bool) -> Option<char> {
+    let [byte] = text.as_bytes() else {
+        return None;
+    };
+    let ch = char::from(*byte);
+    match ch {
+        '(' | '[' | '{' | '"' => Some(ch),
+        ')' | ']' | '}' if !has_selection => Some(ch),
+        '\'' | '`' if markdown => Some(ch),
+        '*' | '_' | '~' if markdown && has_selection => Some(ch),
+        _ => None,
+    }
+}
+
 fn line_has_block_prefix(line: &crate::markdown::ParsedLine) -> bool {
     (line.quote_depth > 0
         || matches!(
-            line.kind,
+            line.kind(),
             LineKind::Heading { .. }
                 | LineKind::ListItem { .. }
                 | LineKind::Blockquote
                 | LineKind::CodeLine
         ))
-        && line.prefix_end() > line.source.start
+        && line.prefix_end() > line.source_start()
 }
 
 fn widen_wysiwyg_wrap_range(
     parsed: &crate::markdown::ParsedDocument,
+    content: &str,
     mut range: Range<usize>,
 ) -> Range<usize> {
     loop {
         let prev = range.clone();
-        for line in parsed.lines_overlapping(range.clone()) {
-            if line_has_block_prefix(line)
-                && range.start >= line.source.start
+        for idx in parsed.overlapping_line_span(range.clone(), 0) {
+            let line = parsed.resolve_line(idx, content);
+            if line_has_block_prefix(&line)
+                && range.start >= line.source_start()
                 && range.start < line.prefix_end()
                 && range.end > line.prefix_end()
             {
@@ -56,9 +72,9 @@ fn widen_wysiwyg_wrap_range(
         if let Some(end_idx) = parsed.line_index_at(range.end) {
             if end_idx > 0 {
                 let end_line = &parsed.lines[end_idx];
-                let prev_end = parsed.lines[end_idx - 1].source.end;
+                let prev_end = parsed.lines[end_idx - 1].source_end();
                 if line_has_block_prefix(end_line)
-                    && range.start < end_line.source.start
+                    && range.start < end_line.source_start()
                     && range.end <= end_line.prefix_end()
                     && prev_end >= range.start
                 {
@@ -133,9 +149,6 @@ impl EntityInputHandler for LiteMarkApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had_ime_line = self
-            .active_tab_mut()
-            .is_some_and(|tab| tab.ime_opened_line.take().is_some());
         if !text.is_empty() && !self.pointer_hidden {
             self.pointer_hidden = true;
             cx.notify();
@@ -173,9 +186,54 @@ impl EntityInputHandler for LiteMarkApp {
             })
             .or_else(|| self.active_tab().map(|tab| tab.selection_range()))
             .unwrap_or(0..0);
+        let composing = self
+            .active_tab()
+            .is_some_and(|tab| tab.marked_range.is_some());
+        let mode = self.effective_view_mode();
+        if composing || (text == "\n" && range_utf16.is_some()) {
+            // Platform replacements already specify the text and destination.
+            // Key-driven pairing, list continuation, and block insertion would
+            // alter an IME result or replace a different selection.
+            if let Some(tab) = self.active_tab_mut() {
+                let opened_line = tab.ime_opened_line.take();
+                if !text.is_empty() {
+                    tab.pending_formats = ActiveFormats::default();
+                }
+                let replacement = if text == "\n" {
+                    tab.line_break(range.start)
+                } else {
+                    text
+                };
+                let replacement = tab.escape_ime_text(&range, replacement, &mut None, mode);
+                // A changed composition that wasn't escaped in place may
+                // still need the WYSIWYG selection rules at its boundaries.
+                let applied = composing
+                    && mode == ViewMode::Wysiwyg
+                    && !range.is_empty()
+                    && !text.is_empty()
+                    && !text.contains(['\r', '\n'])
+                    && replacement.as_ref() == text
+                    && tab.content.get(range.clone()) != Some(text)
+                    && tab.replace_wysiwyg_selection(range.clone(), text);
+                if !applied {
+                    tab.edit(range, &replacement);
+                }
+                if composing {
+                    if text.is_empty() {
+                        tab.ime_opened_line = opened_line;
+                        tab.cancel_picture_ime_line();
+                    }
+                    tab.seal_history();
+                }
+            }
+            self.refresh_find();
+            window.refresh();
+            cx.notify();
+            return;
+        }
 
         // 1. In WYSIWYG mode, preserve block prefixes when typing at start of line
-        if self.effective_view_mode() == ViewMode::Wysiwyg && range.is_empty() && text != "\n" {
+        if mode == ViewMode::Wysiwyg && range.is_empty() && text != "\n" {
             let cursor = range.start;
             if let Some(tab) = self.active_tab_mut() {
                 if tab.file_type.supports_markdown_features() {
@@ -183,7 +241,7 @@ impl EntityInputHandler for LiteMarkApp {
                     if let Some(pline) = parsed.line_at_offset(cursor) {
                         if (pline.quote_depth > 0
                             || matches!(
-                                pline.kind,
+                                pline.kind(),
                                 LineKind::Heading { .. }
                                     | LineKind::ListItem { .. }
                                     | LineKind::Blockquote
@@ -213,8 +271,7 @@ impl EntityInputHandler for LiteMarkApp {
         let has_pending = self
             .active_tab()
             .is_some_and(|tab| tab.has_pending_inline_formats());
-        if self.effective_view_mode() == ViewMode::Wysiwyg && range.is_empty() && has_pending {
-            let mode = self.effective_view_mode();
+        if mode == ViewMode::Wysiwyg && range.is_empty() && has_pending {
             if let Some(tab) = self.active_tab_mut() {
                 tab.insert_text_in_mode(range, text, mode);
             }
@@ -228,18 +285,17 @@ impl EntityInputHandler for LiteMarkApp {
         let markdown_tab = self
             .active_tab()
             .is_none_or(|tab| tab.file_type.supports_markdown_features());
-        // Typing at a picture never wraps or pairs its Markdown: it goes
-        // straight to `insert_text_in_mode`, which opens a line for it.
-        let on_picture = self.effective_view_mode() == ViewMode::Wysiwyg
-            && self.active_tab_mut().is_some_and(|tab| {
-                tab.range_on_picture(&range) || tab.range_on_block_marker(&range)
-            });
-        let has_pending_table_col = self
-            .active_tab()
-            .is_some_and(|tab| tab.pending_table_col.is_some());
-        if text.chars().count() == 1 && !on_picture && !has_pending_table_col {
-            let ch = text.chars().next().unwrap();
-            let is_wysiwyg = self.effective_view_mode() == ViewMode::Wysiwyg && markdown_tab;
+        let pair_key = pairing_key(text, markdown_tab, !range.is_empty()).filter(|_| {
+            // Picture and block-marker text goes on a line of its own. A
+            // padded table cell needs to be materialized before inserting text.
+            self.active_tab_mut().is_some_and(|tab| {
+                tab.pending_table_col.is_none()
+                    && (mode != ViewMode::Wysiwyg
+                        || !(tab.range_on_picture(&range) || tab.range_on_block_marker(&range)))
+            })
+        });
+        if let Some(ch) = pair_key {
+            let is_wysiwyg = mode == ViewMode::Wysiwyg && markdown_tab;
             if !range.is_empty() {
                 let closing = match ch {
                     '\'' | '`' if markdown_tab => Some(ch),
@@ -251,17 +307,20 @@ impl EntityInputHandler for LiteMarkApp {
                         let wrap_range = if is_wysiwyg {
                             let parsed = tab.parsed();
                             if ch == '`'
-                                && parsed.lines_overlapping(range.clone()).iter().any(|line| {
-                                    line.inline_pairs().any(|p| {
-                                        p.kind == InlineTagKind::Code
-                                            && range.start >= p.open_delim.start
-                                            && range.end <= p.close_delim.end
-                                    })
+                                && parsed.overlapping_line_span(range.clone(), 0).any(|idx| {
+                                    parsed
+                                        .resolve_line(idx, &tab.content)
+                                        .inline_pairs()
+                                        .any(|p| {
+                                            p.kind == InlineTagKind::Code
+                                                && range.start >= p.open_delim.start
+                                                && range.end <= p.close_delim.end
+                                        })
                                 })
                             {
                                 return;
                             }
-                            widen_wysiwyg_wrap_range(&parsed, range.clone())
+                            widen_wysiwyg_wrap_range(&parsed, &tab.content, range.clone())
                         } else {
                             range.clone()
                         };
@@ -291,9 +350,9 @@ impl EntityInputHandler for LiteMarkApp {
                 ) = if let Some(tab) = self.active_tab_mut() {
                     let (overtype_blocked, autopair_blocked) = if is_wysiwyg {
                         let parsed = tab.parsed();
-                        parsed
-                            .line_at_offset(cursor)
-                            .map_or((false, false), |line| {
+                        parsed.resolve_line_at_offset(cursor, &tab.content).map_or(
+                            (false, false),
+                            |line| {
                                 let in_hidden_interior = line
                                     .hidden_ranges_abs()
                                     .any(|h| cursor > h.start && cursor < h.end);
@@ -320,7 +379,8 @@ impl EntityInputHandler for LiteMarkApp {
                                         || at_any_link_or_code_closer
                                         || (ch == '`' && in_code_span),
                                 )
-                            })
+                            },
+                        )
                     } else {
                         (false, false)
                     };
@@ -390,13 +450,8 @@ impl EntityInputHandler for LiteMarkApp {
             }
         }
 
-        let mode = self.effective_view_mode();
         if let Some(tab) = self.active_tab_mut() {
             tab.insert_text_in_mode(range, text, mode);
-            // The committed text ends the group that began with the opened line.
-            if had_ime_line {
-                tab.seal_history();
-            }
         }
         self.refresh_find();
         window.refresh();
@@ -417,7 +472,10 @@ impl EntityInputHandler for LiteMarkApp {
             cx.notify();
             return;
         }
-        if self.forward_keystroke_to_field(new_text, window, cx) {
+        if self.forward_keystroke_to_field(new_text, window, cx)
+            || self.input_blocked()
+            || self.active_tab().is_some_and(|tab| tab.deferred_load)
+        {
             return;
         }
         if self.active_tab().is_some_and(|tab| tab.is_read_only()) {
@@ -438,16 +496,18 @@ impl EntityInputHandler for LiteMarkApp {
             })
             .or_else(|| self.active_tab().map(|tab| tab.selection_range()))
             .unwrap_or(0..0);
+        let mode = self.effective_view_mode();
         // Composing at a picture starts on a line of its own.
-        let range = if self.effective_view_mode() == ViewMode::Wysiwyg && !new_text.is_empty() {
+        let range = if mode == ViewMode::Wysiwyg && !new_text.is_empty() {
             self.active_tab_mut()
+                .filter(|tab| tab.marked_range.is_none())
                 .and_then(|tab| tab.picture_open_line(&range))
                 .unwrap_or(range)
         } else {
             range
         };
         let mut padded_ime_range: Option<Range<usize>> = None;
-        if self.effective_view_mode() == ViewMode::Wysiwyg && !new_text.is_empty() {
+        if mode == ViewMode::Wysiwyg && !new_text.is_empty() {
             if let Some(tab) = self.active_tab_mut() {
                 if let Some(target_col) = tab.pending_table_col.take() {
                     if range.is_empty() && tab.file_type.supports_markdown_features() {
@@ -455,10 +515,10 @@ impl EntityInputHandler for LiteMarkApp {
                             .parsed()
                             .line_at_offset(range.start)
                             .filter(|l| {
-                                matches!(l.kind, LineKind::TableRow { .. })
-                                    && range.start == l.source.end
+                                matches!(l.kind(), LineKind::TableRow { .. })
+                                    && range.start == l.source_end()
                             })
-                            .map(|l| l.source.start);
+                            .map(|l| l.source_start());
                         if let Some(row_start) = row_start {
                             padded_ime_range =
                                 tab.insert_into_padded_table_cell(row_start, target_col, new_text);
@@ -482,16 +542,20 @@ impl EntityInputHandler for LiteMarkApp {
         } else {
             let start = range.start;
             if let Some(tab) = self.active_tab_mut() {
-                tab.edit(range, new_text);
+                let mut relative = new_selected_range
+                    .map(|selected| ordered_range(range_from_utf16(new_text, &selected)));
+                let preedit = tab.escape_ime_text(&range, new_text, &mut relative, mode);
+                let opened_line = tab.ime_opened_line.take();
+                tab.edit(range, &preedit);
+                tab.ime_opened_line = opened_line;
                 if new_text.is_empty() {
                     tab.cancel_picture_ime_line();
                     tab.marked_range = None;
                 } else {
-                    let end = (start + new_text.len()).min(tab.content.len());
+                    let end = (start + preedit.len()).min(tab.content.len());
                     tab.marked_range = Some(start..end);
                 }
-                if let Some(selected) = new_selected_range {
-                    let relative = ordered_range(range_from_utf16(new_text, &selected));
+                if let Some(relative) = relative {
                     let sel_start = (start + relative.start).min(tab.content.len());
                     let sel_end = (start + relative.end).min(tab.content.len());
                     tab.caret.range = sel_start..sel_end;
@@ -570,9 +634,10 @@ impl EntityInputHandler for LiteMarkApp {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let parsed = self.wysiwyg_parsed();
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let utf8 = {
             let paint = self.editor_paint.borrow();
-            index_for_position_in(&paint, parsed.as_deref(), point)?
+            index_for_position_in(&paint, parsed.as_deref(), content, point)?
         };
         Some(self.active_tab().map_or(0, |tab| tab.offset_to_utf16(utf8)))
     }

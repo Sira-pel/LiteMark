@@ -12,7 +12,6 @@ use std::sync::Arc;
 pub(crate) enum FontRole {
     Regular,
     Italic,
-    Medium,
     Bold,
     BoldItalic,
     MonoRegular,
@@ -60,7 +59,6 @@ impl FontRole {
         match self {
             Self::Regular => BundledFont::Regular,
             Self::Italic => BundledFont::Italic,
-            Self::Medium => BundledFont::Medium,
             Self::Bold => BundledFont::Bold,
             Self::BoldItalic => BundledFont::BoldItalic,
             Self::MonoRegular => BundledFont::MonoRegular,
@@ -162,24 +160,10 @@ impl FontBook {
     pub(crate) fn new() -> Result<Self, String> {
         let mut faces = Vec::with_capacity(9);
         let mut bundled_map = HashMap::with_capacity(9);
-        let roles = [
-            FontRole::Regular,
-            FontRole::Italic,
-            FontRole::Medium,
-            FontRole::Bold,
-            FontRole::BoldItalic,
-            FontRole::MonoRegular,
-            FontRole::MonoItalic,
-            FontRole::MonoBold,
-            FontRole::MonoBoldItalic,
-        ];
-        for role in roles {
-            if let Some(bytes) = load_bundled_font_bytes(role.bundled()) {
-                if let Some(face) = LoadedFace::from_bytes(Arc::new(bytes), 0) {
-                    let idx = faces.len();
-                    faces.push(face);
-                    bundled_map.insert(role, idx);
-                }
+        if let Some(bytes) = load_bundled_font_bytes(FontRole::Regular.bundled()) {
+            if let Some(face) = LoadedFace::from_bytes(Arc::new(bytes), 0) {
+                faces.push(face);
+                bundled_map.insert(FontRole::Regular, 0);
             }
         }
         if !bundled_map.contains_key(&FontRole::Regular) {
@@ -203,20 +187,35 @@ impl FontBook {
         &self.faces[idx]
     }
 
-    pub(crate) fn primary_face_idx(&self, role: FontRole) -> usize {
-        self.bundled_map
-            .get(&role)
+    pub(crate) fn primary_face_idx(&mut self, role: FontRole) -> usize {
+        if let Some(&idx) = self.bundled_map.get(&role) {
+            return idx;
+        }
+        if let Some(bytes) = load_bundled_font_bytes(role.bundled()) {
+            if let Some(face) = LoadedFace::from_bytes(Arc::new(bytes), 0) {
+                let idx = self.faces.len();
+                self.faces.push(face);
+                self.bundled_map.insert(role, idx);
+                return idx;
+            }
+        }
+        let fallback = self
+            .bundled_map
+            .get(&FontRole::Regular)
             .copied()
-            .or_else(|| self.bundled_map.get(&FontRole::Regular).copied())
-            .unwrap_or(0)
+            .unwrap_or(0);
+        self.bundled_map.insert(role, fallback);
+        fallback
     }
 
-    pub(crate) fn ascent(&self, role: FontRole, font_size: f32) -> f32 {
-        self.faces[self.primary_face_idx(role)].ascent_ratio * font_size
+    pub(crate) fn ascent(&mut self, role: FontRole, font_size: f32) -> f32 {
+        let idx = self.primary_face_idx(role);
+        self.faces[idx].ascent_ratio * font_size
     }
 
-    pub(crate) fn descent(&self, role: FontRole, font_size: f32) -> f32 {
-        self.faces[self.primary_face_idx(role)].descent_ratio * font_size
+    pub(crate) fn descent(&mut self, role: FontRole, font_size: f32) -> f32 {
+        let idx = self.primary_face_idx(role);
+        self.faces[idx].descent_ratio * font_size
     }
 
     /// Shape `text` with `role` at `font_size`, automatically splitting into
@@ -597,4 +596,28 @@ fn is_preferred_fallback_family(name: &str) -> bool {
         || lower.starts_with("arial")
         || lower.starts_with("sf pro")
         || lower.starts_with("helvetica")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_book_loads_only_regular_eagerly_and_others_lazily() {
+        let mut book = FontBook::new().expect("regular font loads");
+        assert_eq!(book.faces.len(), 1);
+        assert_eq!(book.primary_face_idx(FontRole::Regular), 0);
+        assert_eq!(book.faces.len(), 1);
+
+        let bold_idx = book.primary_face_idx(FontRole::Bold);
+        assert_eq!(bold_idx, 1);
+        assert_eq!(book.faces.len(), 2);
+        // Repeated lookup hits the cache without decompressing again.
+        assert_eq!(book.primary_face_idx(FontRole::Bold), bold_idx);
+        assert_eq!(book.faces.len(), 2);
+
+        let mono_idx = book.primary_face_idx(FontRole::MonoRegular);
+        assert_eq!(mono_idx, 2);
+        assert_eq!(book.faces.len(), 3);
+    }
 }

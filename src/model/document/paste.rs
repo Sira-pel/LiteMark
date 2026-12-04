@@ -66,7 +66,7 @@ impl DocumentTab {
     fn range_in_table_row(&mut self, range: &Range<usize>) -> bool {
         let parsed = self.parsed();
         parsed.line_at_offset(range.start).is_some_and(|line| {
-            matches!(line.kind, LineKind::TableRow { .. }) && range.end <= line.source.end
+            matches!(line.kind(), LineKind::TableRow { .. }) && range.end <= line.source_end()
         })
     }
 
@@ -108,14 +108,16 @@ impl DocumentTab {
         let multi_cell = selected.contains('|');
         {
             let parsed = self.parsed();
-            let in_link = nearby_pair_refs(&parsed, range.clone()).iter().any(|p| {
-                p.kind == InlineTagKind::Link
-                    && p.open_delim.start < range.end
-                    && p.close_delim.end > range.start
-            });
+            let in_link = nearby_pair_refs(&parsed, &self.content, range.clone())
+                .iter()
+                .any(|p| {
+                    p.kind == InlineTagKind::Link
+                        && p.open_delim.start < range.end
+                        && p.close_delim.end > range.start
+                });
             let in_row = parsed
                 .line_at_offset(range.start)
-                .is_some_and(|line| matches!(line.kind, LineKind::TableRow { .. }));
+                .is_some_and(|line| matches!(line.kind(), LineKind::TableRow { .. }));
             if in_link || (in_row && multi_cell) {
                 return false;
             }

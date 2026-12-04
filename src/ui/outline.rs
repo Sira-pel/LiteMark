@@ -1,7 +1,7 @@
 //! The note outline on the editor's right edge: a strip of short lines, one
 //! per heading, that opens into a card listing them.
 
-use crate::model::outline::{strip_sample, OutlineItem};
+use crate::model::outline::{strip_sample, OutlineEntry};
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::*;
@@ -26,9 +26,11 @@ const OUTLINE_HEADER_H: f32 = 36.0;
 type HoverFn = Box<dyn Fn(bool, &mut Window, &mut App)>;
 type OpenFn = Box<dyn Fn(&mut Window, &mut App)>;
 type JumpFn = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type TitleFn = std::rc::Rc<dyn Fn(OutlineEntry, &App) -> SharedString>;
 
 pub struct OutlineProps {
-    pub items: std::sync::Arc<Vec<OutlineItem>>,
+    pub items: std::sync::Arc<Vec<OutlineEntry>>,
+    pub resolve_title: TitleFn,
     pub max_chars: usize,
     pub current: Option<usize>,
     /// Open card (hovered or pinned) instead of the strip.
@@ -88,6 +90,7 @@ pub fn render_outline(props: OutlineProps, theme: &Theme) -> impl IntoElement {
         let list_h = (props.items.len() as f32 * OUTLINE_ROW_H)
             .min((max_h - OUTLINE_HEADER_H).max(OUTLINE_ROW_H));
         let items = props.items.clone();
+        let resolve_title = props.resolve_title.clone();
         let current_ix = props.current;
         let on_jump = props.on_jump.clone();
         let outline_current = theme.outline_current;
@@ -140,18 +143,19 @@ pub fn render_outline(props: OutlineProps, theme: &Theme) -> impl IntoElement {
                         ),
                 )
                 .child(
-                    uniform_list("outline-list", items.len(), move |range, _window, _cx| {
+                    uniform_list("outline-list", items.len(), move |range, _window, cx| {
                         range
                             .map(|i| {
-                                let item = &items[i];
-                                let offset = item.offset;
+                                let item = items[i];
+                                let offset = item.offset();
                                 let on_jump = on_jump.clone();
                                 let level = item.level.clamp(1, 6);
                                 let current = current_ix == Some(i);
-                                let text = if item.text.is_empty() {
-                                    "Untitled".to_string()
+                                let title = resolve_title(item, cx);
+                                let text = if title.is_empty() {
+                                    SharedString::from("Untitled")
                                 } else {
-                                    item.text.clone()
+                                    title
                                 };
                                 div()
                                     .id(("outline-row", i))

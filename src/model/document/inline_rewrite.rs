@@ -924,14 +924,14 @@ pub(super) fn verify_inline_rewrites(
             .unwrap_or(first_line_idx),
     );
     let (cp_line, cp_state) = parsed.local_window_checkpoint(first_line_idx);
-    let win_start = parsed.lines.get(cp_line).map_or(0, |l| l.source.start);
+    let win_start = parsed.lines.get(cp_line).map_or(0, |l| l.source_start());
     let mut win_end = parsed
         .lines
         .get((last_line_idx + 1).min(parsed.lines.len().saturating_sub(1)))
-        .map_or(content.len(), |l| l.source.end);
+        .map_or(content.len(), |l| l.source_end());
     if let Some(last_line) = parsed.lines.get(last_line_idx) {
-        if let LineKind::TableRow { ref body, .. } = last_line.kind {
-            win_end = win_end.max(body.table_source.end);
+        if let Some(row) = parsed.table_row_ref(last_line) {
+            win_end = win_end.max(row.table_source.end);
         }
     }
     win_end = win_end.max(last_offset).min(content.len());
@@ -951,14 +951,8 @@ pub(super) fn verify_inline_rewrites(
         placed.push(Some((range.start, start + sel.start..start + sel.end)));
     }
     next.push_str(&content[cursor..win_end]);
-    let reparsed_lines =
+    let reparsed =
         ParsedDocument::parse_window_from_state(&next, cp_line, cp_state, &parsed.meta.ref_index);
-    let line_at = |offset: usize| -> Option<&ParsedLine> {
-        let i = reparsed_lines.partition_point(|l| l.source.start <= offset);
-        let idx = i.checked_sub(1)?;
-        let line = &reparsed_lines[idx];
-        (offset <= line.source.end).then_some(line)
-    };
 
     placed
         .into_iter()
@@ -967,12 +961,14 @@ pub(super) fn verify_inline_rewrites(
             let Some((old_start, sel)) = place else {
                 return false;
             };
-            let (Some(old_line), Some(new_line)) =
-                (parsed.line_at_offset(old_start), line_at(sel.start))
-            else {
+            let (Some(old_line), Some(new_line)) = (
+                parsed.line_at_offset(old_start),
+                reparsed.resolve_line_at_offset(sel.start, &next),
+            ) else {
                 return false;
             };
-            if std::mem::discriminant(&old_line.kind) != std::mem::discriminant(&new_line.kind) {
+            if std::mem::discriminant(&old_line.kind()) != std::mem::discriminant(&new_line.kind())
+            {
                 return false;
             }
             if !selected {
@@ -1106,7 +1102,7 @@ pub(super) fn spanning_marker_runs(
     parsed: &ParsedDocument,
     cursor: usize,
 ) -> Option<(String, String)> {
-    let mut spanning: Vec<InlinePair> = line_pair_refs(parsed, cursor)
+    let mut spanning: Vec<InlinePair> = line_pair_refs(parsed, content, cursor)
         .iter()
         .filter(|p| {
             p.kind != InlineTagKind::Link
@@ -1340,7 +1336,7 @@ pub(super) fn extend_or_splice_span(
     // formats on the new text instead of nesting raw markers inside it.
     // Several stacked pairs can share a closing run; prefer one whose group
     // carries every armed format.
-    let mut after_candidates: Vec<InlinePair> = line_pair_refs(parsed, closer_end)
+    let mut after_candidates: Vec<InlinePair> = line_pair_refs(parsed, content, closer_end)
         .iter()
         .rev()
         .filter(|p| {
@@ -1374,7 +1370,7 @@ pub(super) fn extend_or_splice_span(
         .iter()
         .all(|&k| {
             !is_armed(k)
-                || line_pair_refs(parsed, closer_end)
+                || line_pair_refs(parsed, content, closer_end)
                     .iter()
                     .any(|q| q.kind == k && q.inner == p.inner)
         });
@@ -1389,7 +1385,7 @@ pub(super) fn extend_or_splice_span(
             return Some(r);
         }
     }
-    let inside_candidate = line_pair_refs(parsed, caret)
+    let inside_candidate = line_pair_refs(parsed, content, caret)
         .iter()
         .rev()
         .find(|p| {
@@ -1429,7 +1425,7 @@ pub(super) fn splice_for_anchor(
     anchor: &InlinePair,
     inside: bool,
 ) -> Option<(Range<usize>, String, usize)> {
-    let group: Vec<InlinePair> = line_pair_refs(parsed, anchor.inner.start)
+    let group: Vec<InlinePair> = line_pair_refs(parsed, content, anchor.inner.start)
         .iter()
         .filter(|p| p.kind != InlineTagKind::Link && p.inner == anchor.inner)
         .cloned()
@@ -1462,7 +1458,7 @@ pub(super) fn splice_for_anchor(
     if inside {
         // Only when the span is the innermost thing around the caret;
         // distinct nested pairs keep the old behavior.
-        let nested = line_pair_refs(parsed, caret).iter().any(|p| {
+        let nested = line_pair_refs(parsed, content, caret).iter().any(|p| {
             p.kind != InlineTagKind::Link
                 && p.inner != anchor.inner
                 && caret >= p.open_delim.start
@@ -1483,7 +1479,7 @@ pub(super) fn splice_for_anchor(
     let mut range_start = group_open_start;
     if !inside && caret > group_close_end {
         let delim = content.as_bytes()[anchor.close_delim.start];
-        for p in line_pair_refs(parsed, caret) {
+        for p in line_pair_refs(parsed, content, caret) {
             if p.kind == InlineTagKind::Link || p.inner == anchor.inner {
                 continue;
             }
@@ -1535,7 +1531,7 @@ pub(super) fn splice_for_anchor(
     };
 
     let seg_end_limit = if inside { caret } else { closer_end };
-    let pline = parsed.line_at_offset(range_start);
+    let pline = parsed.resolve_line_at_offset(range_start, content);
     let existing_segs: Vec<AbsStyledSegment> = pline
         .map(|l| {
             l.abs_styled_segments()
@@ -1604,9 +1600,13 @@ pub(super) fn splice_for_anchor(
 /// Inline formats that stay armed at `cursor`, from every marker pair around
 /// it. Used to keep typing inside an edited span and to carry formats across
 /// a line break.
-pub(super) fn pending_formats_at(parsed: &ParsedDocument, cursor: usize) -> ActiveFormats {
+pub(super) fn pending_formats_at(
+    parsed: &ParsedDocument,
+    content: &str,
+    cursor: usize,
+) -> ActiveFormats {
     let mut fmt = ActiveFormats::default();
-    for pair in line_pair_refs(parsed, cursor) {
+    for pair in line_pair_refs(parsed, content, cursor) {
         if cursor >= pair.open_delim.start && cursor <= pair.close_delim.end {
             match pair.kind {
                 InlineTagKind::Bold => fmt.bold = true,
@@ -1646,12 +1646,13 @@ pub(super) fn pending_formats_at_with_multiline(
 
 pub(super) fn compute_active_formats(
     parsed: &ParsedDocument,
+    content: &str,
     cursor: usize,
     pending: &ActiveFormats,
 ) -> ActiveFormats {
     let mut fmt = *pending;
-    if let Some(line) = parsed.line_at_offset(cursor) {
-        match line.kind {
+    if let Some(line) = parsed.resolve_line_at_offset(cursor, content) {
+        match line.kind() {
             LineKind::Heading { level: 1 } => fmt.h1 = true,
             LineKind::Heading { level: 2 } => fmt.h2 = true,
             LineKind::Heading { level: 3 } => fmt.h3 = true,

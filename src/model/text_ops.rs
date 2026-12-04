@@ -1233,6 +1233,14 @@ impl Matcher {
         })
     }
 
+    pub(super) fn has_newline(&self) -> bool {
+        if self.match_case {
+            self.term.contains('\n')
+        } else {
+            self.needle.contains('\n')
+        }
+    }
+
     /// The longest source text one match can span, in bytes. A caseless
     /// match can be longer than the needle: Kelvin `K` is 3 bytes and
     /// lowercases to a 1-byte `k`.
@@ -1374,6 +1382,26 @@ pub fn update_matches(
 /// character boundary, so a character that lowercases to two (`İ` → `i̇`)
 /// can match, and a needle never matches half of one.
 fn caseless_match_len(text: &str, needle: &str) -> Option<usize> {
+    if needle.is_ascii() {
+        let tb = text.as_bytes();
+        let nb = needle.as_bytes();
+        let mut i = 0usize;
+        let mut saw_non_ascii = false;
+        while i < nb.len() {
+            let &b = tb.get(i)?;
+            if b >= 0x80 {
+                saw_non_ascii = true;
+                break;
+            }
+            if b.to_ascii_lowercase() != nb[i] {
+                return None;
+            }
+            i += 1;
+        }
+        if !saw_non_ascii {
+            return Some(nb.len());
+        }
+    }
     let mut want = needle.chars().peekable();
     for (index, ch) in text.char_indices() {
         if want.peek().is_none() {
@@ -1710,6 +1738,7 @@ pub fn patch_visual_rows_measured(
 }
 
 /// Compact [`RawRow`] equivalent of [`visual_rows_measured`].
+#[cfg(test)]
 pub fn raw_rows_measured(
     content: &str,
     wrap_cols: usize,
@@ -1770,6 +1799,7 @@ pub fn raw_rows_measured(
 }
 
 /// Incremental [`RawRow`] equivalent of [`patch_visual_rows_measured`].
+#[cfg(test)]
 pub fn patch_raw_rows_measured(
     rows: &mut Vec<RawRow>,
     content: &str,
@@ -1888,11 +1918,632 @@ pub fn patch_raw_rows_measured(
     Some(())
 }
 
+/// Logical lines grouped per checkpoint in [`RawRowIndex`].
+const RAW_BLOCK_LINES: usize = 64;
+
+/// Most visual rows in one [`RawRowIndex`] block. A wrapped line longer than
+/// this gets checkpoints inside it, so drawing row `n` of a huge one-line
+/// file starts near `n` instead of at the line's first byte.
+const RAW_BLOCK_ROWS: usize = 256;
+
+/// Start of one chunk of rows in Raw mode (`16 B`, `Copy`): at most
+/// [`RAW_BLOCK_LINES`] lines and about [`RAW_BLOCK_ROWS`] rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RawBlock {
+    byte_start: u32,
+    row_start: u32,
+    /// The logical line holding `byte_start`.
+    line_start: u32,
+    /// `byte_start` is a wrapped row inside line `line_start`, not its start.
+    mid_line: bool,
+}
+
+const _: () = assert!(std::mem::size_of::<RawBlock>() == 16);
+
+/// Chunked visual-row index for Raw mode (~16 B per 64 logical lines or 256
+/// rows instead of 12 B per visual row — ~99% smaller on large notes and ~64x
+/// faster to shift on incremental edits). Visible rows are materialized
+/// zero-alloc on demand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawRowIndex {
+    blocks: Vec<RawBlock>,
+    total_rows: usize,
+    total_lines: usize,
+    wrap_cols: usize,
+    tab_width: usize,
+    content_len: usize,
+}
+
+/// Places [`RawBlock`]s while a range is scanned row by row.
+struct RawBlockBuilder {
+    blocks: Vec<RawBlock>,
+    open: bool,
+    lines: usize,
+    rows: usize,
+}
+
+impl RawBlockBuilder {
+    fn new() -> Self {
+        Self {
+            blocks: Vec::new(),
+            open: false,
+            lines: 0,
+            rows: 0,
+        }
+    }
+
+    fn push(&mut self, at: usize, row: usize, line: u32, mid_line: bool) {
+        self.blocks.push(RawBlock {
+            byte_start: saturating_u32(at),
+            row_start: saturating_u32(row),
+            line_start: line,
+            mid_line,
+        });
+        self.open = true;
+        self.lines = 0;
+        self.rows = 0;
+    }
+
+    /// Add the line `pos..line_end` (`line`, first row `*row`), advancing `*row`.
+    #[allow(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        content: &str,
+        pos: usize,
+        line_end: usize,
+        row: &mut usize,
+        line: u32,
+        wrap_cols: usize,
+        tab_width: usize,
+        widths: &CharWidths,
+    ) {
+        if !self.open || self.lines >= RAW_BLOCK_LINES || self.rows >= RAW_BLOCK_ROWS {
+            self.push(pos, *row, line, false);
+        }
+        self.lines += 1;
+        let no_wrap = wrap_cols == 0 || wrap_cols == usize::MAX;
+        if no_wrap || fits_one_row(content, pos, line_end, wrap_cols, tab_width, widths) {
+            *row += 1;
+            self.rows += 1;
+            return;
+        }
+        for_each_wrapped(
+            content,
+            pos,
+            line_end,
+            wrap_cols,
+            tab_width,
+            widths,
+            |(s, _)| {
+                if s != pos && self.rows >= RAW_BLOCK_ROWS {
+                    self.push(s, *row, line, true);
+                    self.lines = 1;
+                }
+                *row += 1;
+                self.rows += 1;
+            },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_raw_blocks_range(
+    content: &str,
+    start: usize,
+    end: usize,
+    mut row: usize,
+    mut line: u32,
+    wrap_cols: usize,
+    tab_width: usize,
+    widths: &CharWidths,
+    to_eof: bool,
+) -> Option<(Vec<RawBlock>, usize, u32)> {
+    let bytes = content.as_bytes();
+    let mut builder = RawBlockBuilder::new();
+    let mut pos = start;
+
+    while pos < end {
+        let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[pos..end]) else {
+            break;
+        };
+        let line_end = pos + rel;
+        builder.line(
+            content, pos, line_end, &mut row, line, wrap_cols, tab_width, widths,
+        );
+        line += 1;
+        pos = if bytes[line_end] == b'\r' && line_end + 1 < end && bytes[line_end + 1] == b'\n' {
+            line_end + 2
+        } else {
+            line_end + 1
+        };
+    }
+
+    if to_eof {
+        builder.line(
+            content, pos, end, &mut row, line, wrap_cols, tab_width, widths,
+        );
+        line += 1;
+    } else if pos != end {
+        return None;
+    }
+
+    Some((builder.blocks, row, line))
+}
+
+/// Bytes [`wrapped_rows_from`] reads ahead of the rows it has emitted.
+const WRAP_WINDOW: usize = 16 * 1024;
+
+/// The visual rows of the logical line holding `pos`, from `pos` (a row
+/// start) on, passed to `emit(start, end)` until it returns `false`.
+///
+/// Wrapping a row never looks past that row's break, so rows can be found in
+/// windows of [`WRAP_WINDOW`] bytes: every row of a window except its last is
+/// exact, and the last is redone in the next window. Stopping early on a
+/// megabyte-long line then costs the rows emitted, not the whole line.
+///
+/// Returns the line's end once its last row was emitted, `None` if `emit`
+/// stopped first.
+fn wrapped_rows_from(
+    content: &str,
+    mut pos: usize,
+    wrap_cols: usize,
+    tab_width: usize,
+    widths: &CharWidths,
+    emit: &mut impl FnMut(usize, usize) -> bool,
+) -> Option<usize> {
+    let bytes = content.as_bytes();
+    if wrap_cols == 0 || wrap_cols == usize::MAX {
+        let line_end =
+            memchr::memchr2(b'\n', b'\r', &bytes[pos..]).map_or(bytes.len(), |rel| pos + rel);
+        return emit(pos, line_end).then_some(line_end);
+    }
+    let mut window = WRAP_WINDOW;
+    loop {
+        let limit = pos.saturating_add(window).min(bytes.len());
+        let found = memchr::memchr2(b'\n', b'\r', &bytes[pos..limit]).map(|rel| pos + rel);
+        let line_end = found.or((limit == bytes.len()).then_some(limit));
+        let mut go = true;
+        if let Some(line_end) = line_end {
+            for_each_wrapped(
+                content,
+                pos,
+                line_end,
+                wrap_cols,
+                tab_width,
+                widths,
+                |(s, e)| {
+                    if go {
+                        go = emit(s, e);
+                    }
+                },
+            );
+            return go.then_some(line_end);
+        }
+        let win_end = floor_char_boundary(content, limit);
+        let mut pending: Option<usize> = None;
+        let mut prev: Option<(usize, usize)> = None;
+        for_each_wrapped(content, pos, win_end, wrap_cols, tab_width, widths, |row| {
+            if !go {
+                return;
+            }
+            if let Some((s, e)) = prev.replace(row) {
+                go = emit(s, e);
+            }
+            pending = Some(row.0);
+        });
+        if !go {
+            return None;
+        }
+        // The window's last row may be cut short by the window: redo it.
+        match pending {
+            Some(start) if start > pos => {
+                pos = start;
+                window = WRAP_WINDOW;
+            }
+            _ => window = window.saturating_mul(2),
+        }
+    }
+}
+
+impl RawRowIndex {
+    pub fn build(content: &str, wrap_cols: usize, tab_width: usize, widths: &CharWidths) -> Self {
+        let (mut blocks, total_rows, total_lines) = scan_raw_blocks_range(
+            content,
+            0,
+            content.len(),
+            0,
+            0,
+            wrap_cols,
+            tab_width,
+            widths,
+            true,
+        )
+        .expect("full scan to EOF always completes");
+        blocks.shrink_to_fit();
+        Self {
+            blocks,
+            total_rows: total_rows.max(1),
+            total_lines: (total_lines as usize).max(1),
+            wrap_cols,
+            tab_width,
+            content_len: content.len(),
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.total_rows
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.total_rows == 0
+    }
+
+    /// Byte bounds of block `block_ix` in `content`, or `None` when `content`
+    /// cannot be the text this index was built for. Callers match the index
+    /// to its tab and revision; this is the last guard, so a mismatch that
+    /// slips through gives approximate rows instead of slicing inside a
+    /// multi-byte char.
+    fn block_bounds(&self, block_ix: usize, content: &str) -> Option<(usize, usize)> {
+        let is_line_start =
+            |at: usize| at == 0 || matches!(content.as_bytes().get(at - 1), Some(b'\n' | b'\r'));
+        let blk = self.blocks[block_ix];
+        let start = blk.byte_start as usize;
+        let (end, end_ok) = match self.blocks.get(block_ix + 1) {
+            Some(next) => {
+                let end = next.byte_start as usize;
+                (end, next.mid_line || is_line_start(end))
+            }
+            None => (content.len(), true),
+        };
+        (start <= end
+            && content.is_char_boundary(start)
+            && content.is_char_boundary(end)
+            && (blk.mid_line || is_line_start(start))
+            && end_ok)
+            .then_some((start, end))
+    }
+
+    /// Stream every [`RawRow`] inside block `block_ix` to `f(row_ix, raw_row, at_line_start)`.
+    /// Stops early if `f` returns `false`. Returns `false`, without calling
+    /// `f`, when `content` does not fit the block (see [`Self::block_bounds`]).
+    fn for_each_row_in_block(
+        &self,
+        block_ix: usize,
+        content: &str,
+        widths: &CharWidths,
+        mut f: impl FnMut(usize, RawRow, bool) -> bool,
+    ) -> bool {
+        let Some((start, end)) = self.block_bounds(block_ix, content) else {
+            return false;
+        };
+        let blk = self.blocks[block_ix];
+        let is_last = block_ix + 1 == self.blocks.len();
+        let bytes = content.as_bytes();
+        let mut pos = start;
+        let mut row_ix = blk.row_start as usize;
+        let mut line_index = blk.line_start;
+        let mut at_line_start = !blk.mid_line;
+
+        // The last block runs to EOF, where an empty final line still has a row.
+        while pos < end || (is_last && pos == end) {
+            let mut stopped = false;
+            let mut first = at_line_start;
+            let line_end = wrapped_rows_from(
+                content,
+                pos,
+                self.wrap_cols,
+                self.tab_width,
+                widths,
+                &mut |s, e| {
+                    // The next block starts inside this line: its rows are not ours.
+                    if s >= end && !is_last {
+                        return false;
+                    }
+                    let keep = f(
+                        row_ix,
+                        RawRow {
+                            start: saturating_u32(s),
+                            end: saturating_u32(e),
+                            line_index,
+                        },
+                        first,
+                    );
+                    row_ix += 1;
+                    first = false;
+                    stopped = !keep;
+                    keep
+                },
+            );
+            let Some(line_end) = line_end else {
+                return true;
+            };
+            if stopped || line_end >= bytes.len() {
+                return true;
+            }
+            line_index += 1;
+            at_line_start = true;
+            pos = if bytes[line_end] == b'\r' && bytes.get(line_end + 1) == Some(&b'\n') {
+                line_end + 2
+            } else {
+                line_end + 1
+            };
+        }
+        true
+    }
+
+    /// Look up the [`RawRow`] at `row_ix` in O(log(blocks) + one block), zero heap allocations.
+    /// Falls back to the nearest block start if `content` is omitted or is
+    /// not the text this index was built for; that fallback is clamped to a
+    /// char boundary of `content` when given, so callers can use it as an
+    /// offset into it.
+    pub fn row_at(
+        &self,
+        row_ix: usize,
+        content: Option<&str>,
+        widths: &CharWidths,
+    ) -> Option<RawRow> {
+        if row_ix >= self.total_rows || self.blocks.is_empty() {
+            return None;
+        }
+        let b = self
+            .blocks
+            .partition_point(|blk| (blk.row_start as usize) <= row_ix)
+            .saturating_sub(1);
+        let fallback = || {
+            let blk = self.blocks[b];
+            let start = match content {
+                Some(text) => saturating_u32(floor_char_boundary(text, blk.byte_start as usize)),
+                None => blk.byte_start,
+            };
+            RawRow {
+                start,
+                end: start,
+                line_index: blk.line_start,
+            }
+        };
+        let Some(text) = content.filter(|t| t.len() == self.content_len) else {
+            return Some(fallback());
+        };
+        let mut found = None;
+        let fits = self.for_each_row_in_block(b, text, widths, |ix, row, _| {
+            if ix == row_ix {
+                found = Some(row);
+                false
+            } else {
+                ix < row_ix
+            }
+        });
+        // A row the block should hold but doesn't means `content` is not the
+        // text the index was built for: stay near it rather than give up.
+        if !fits || found.is_none() {
+            return Some(fallback());
+        }
+        found
+    }
+
+    /// Index of the last visual row with `byte_start() <= offset`
+    /// (identical to `raw_rows.partition_point(|r| r.byte_start() <= offset).saturating_sub(1)`).
+    pub fn row_index_for_offset(
+        &self,
+        offset: usize,
+        content: Option<&str>,
+        widths: &CharWidths,
+    ) -> usize {
+        if self.blocks.is_empty() {
+            return 0;
+        }
+        let b = self
+            .blocks
+            .partition_point(|blk| (blk.byte_start as usize) <= offset)
+            .saturating_sub(1);
+        let Some(text) = content.filter(|t| t.len() == self.content_len) else {
+            return self.blocks[b].row_start as usize;
+        };
+        let mut best = self.blocks[b].row_start as usize;
+        self.for_each_row_in_block(b, text, widths, |row_ix, row, _| {
+            if row.byte_start() <= offset {
+                best = row_ix;
+                true
+            } else {
+                false
+            }
+        });
+        best
+    }
+
+    /// Iterate all visual rows with indices in `range`, calling
+    /// `f(row_ix, raw_row, at_line_start)` zero-alloc in row order.
+    pub fn for_each_row_in_range(
+        &self,
+        range: Range<usize>,
+        content: &str,
+        widths: &CharWidths,
+        mut f: impl FnMut(usize, RawRow, bool),
+    ) {
+        let end_row = range.end.min(self.total_rows);
+        if range.start >= end_row || self.blocks.is_empty() || content.len() != self.content_len {
+            return;
+        }
+        let mut b = self
+            .blocks
+            .partition_point(|blk| (blk.row_start as usize) <= range.start)
+            .saturating_sub(1);
+        while b < self.blocks.len() && (self.blocks[b].row_start as usize) < end_row {
+            let fits =
+                self.for_each_row_in_block(b, content, widths, |row_ix, row, at_line_start| {
+                    if row_ix >= end_row {
+                        return false;
+                    }
+                    if row_ix >= range.start {
+                        f(row_ix, row, at_line_start);
+                    }
+                    true
+                });
+            if !fits {
+                return;
+            }
+            b += 1;
+        }
+    }
+
+    /// A rescan can split a block a few rows before the retained tail. Join
+    /// the two blocks if they fit, so repeated edits don't leave a checkpoint
+    /// for every inserted line.
+    fn merge_blocks_at(&mut self, index: usize) {
+        if index == 0 || index >= self.blocks.len() {
+            return;
+        }
+        let before = self.blocks[index - 1];
+        let after = self.blocks[index];
+        // Keep the first line-start checkpoint after a long wrapped line.
+        if before.mid_line && !after.mid_line {
+            return;
+        }
+        let (end_line, end_row) =
+            self.blocks
+                .get(index + 1)
+                .map_or((self.total_lines, self.total_rows), |end| {
+                    (
+                        end.line_start as usize + usize::from(end.mid_line),
+                        end.row_start as usize,
+                    )
+                });
+        if end_line - before.line_start as usize <= RAW_BLOCK_LINES
+            && end_row - before.row_start as usize <= RAW_BLOCK_ROWS
+        {
+            self.blocks.remove(index);
+        }
+    }
+
+    /// Incrementally patch this index after `old_range` was replaced with `new_len`
+    /// bytes in `content`. Returns `None` if a full rebuild is required.
+    pub fn patch(
+        &mut self,
+        content: &str,
+        old_range: Range<usize>,
+        new_len: usize,
+        widths: &CharWidths,
+    ) -> Option<()> {
+        let bytes = content.as_bytes();
+        let edit_end = old_range.start + new_len;
+        if edit_end > bytes.len() || old_range.start > old_range.end || self.blocks.is_empty() {
+            return None;
+        }
+        let delta = new_len as isize - (old_range.end - old_range.start) as isize;
+        let expected_len = usize::try_from(self.content_len as isize + delta).ok()?;
+        if expected_len != bytes.len() {
+            return None;
+        }
+
+        let safe_start = match old_range.start {
+            0 => 0,
+            at => match line_start_at(content, at - 1) {
+                0 => 0,
+                line => line_start_at(content, line - 1),
+            },
+        };
+        let mut first_blk = self
+            .blocks
+            .partition_point(|blk| (blk.byte_start as usize) <= safe_start)
+            .saturating_sub(1);
+        // Rescan from a line start: a checkpoint inside a line can't be resumed.
+        while first_blk > 0 && self.blocks[first_blk].mid_line {
+            first_blk -= 1;
+        }
+        let re_start = self.blocks[first_blk].byte_start as usize;
+        let base_row = self.blocks[first_blk].row_start as usize;
+        let base_line = self.blocks[first_blk].line_start;
+
+        // Pick the first old block strictly after `old_range.end + 1` so both
+        // bytes of any preceding `\r\n` line ending were untouched by the edit.
+        let mut end_blk = self
+            .blocks
+            .partition_point(|blk| (blk.byte_start as usize) <= old_range.end.saturating_add(1));
+        // Resume at a line start too; the rescan rebuilds checkpoints inside lines.
+        while end_blk < self.blocks.len() && self.blocks[end_blk].mid_line {
+            end_blk += 1;
+        }
+
+        if end_blk < self.blocks.len() {
+            let old_resume = self.blocks[end_blk].byte_start as usize;
+            let new_resume = usize::try_from(old_resume as isize + delta).ok()?;
+            if new_resume <= re_start || new_resume > bytes.len() {
+                return None;
+            }
+            if !matches!(bytes[new_resume - 1], b'\n' | b'\r') {
+                return None;
+            }
+            let (fresh, next_row, next_line) = scan_raw_blocks_range(
+                content,
+                re_start,
+                new_resume,
+                base_row,
+                base_line,
+                self.wrap_cols,
+                self.tab_width,
+                widths,
+                false,
+            )?;
+            let row_delta = next_row as isize - self.blocks[end_blk].row_start as isize;
+            let line_delta = next_line as isize - self.blocks[end_blk].line_start as isize;
+            let tail = first_blk + fresh.len();
+            self.blocks.splice(first_blk..end_blk, fresh);
+            if delta != 0 || row_delta != 0 || line_delta != 0 {
+                for blk in &mut self.blocks[tail..] {
+                    blk.byte_start = saturating_u32((blk.byte_start as isize + delta) as usize);
+                    blk.row_start = saturating_u32((blk.row_start as isize + row_delta) as usize);
+                    blk.line_start = (blk.line_start as isize + line_delta) as u32;
+                }
+            }
+            self.total_rows = ((self.total_rows as isize + row_delta) as usize).max(1);
+            self.total_lines = ((self.total_lines as isize + line_delta) as usize).max(1);
+            self.merge_blocks_at(tail);
+        } else {
+            let (fresh, next_row, next_line) = scan_raw_blocks_range(
+                content,
+                re_start,
+                bytes.len(),
+                base_row,
+                base_line,
+                self.wrap_cols,
+                self.tab_width,
+                widths,
+                true,
+            )?;
+            self.blocks.splice(first_blk.., fresh);
+            self.total_rows = next_row.max(1);
+            self.total_lines = (next_line as usize).max(1);
+        }
+        self.merge_blocks_at(first_blk);
+        self.content_len = bytes.len();
+        Some(())
+    }
+}
+
 /// Number of rows `visual_rows` would return, without building the list for
 /// content that fits on one row (the common case).
 #[cfg(test)]
 pub fn visual_row_count_tabbed(content: &str, wrap_cols: usize, tab_width: usize) -> usize {
     visual_row_count_measured(content, wrap_cols, tab_width, &CharWidths::uniform())
+}
+
+#[inline]
+fn count_wrapped_line(
+    content: &str,
+    start: usize,
+    end: usize,
+    wrap_cols: usize,
+    tab_width: usize,
+    widths: &CharWidths,
+) -> usize {
+    if fits_one_row(content, start, end, wrap_cols, tab_width, widths) {
+        1
+    } else {
+        count_wrapped(content, start, end, wrap_cols, tab_width, widths)
+    }
 }
 
 pub fn visual_row_count_measured(
@@ -1907,23 +2558,23 @@ pub fn visual_row_count_measured(
     let mut count = 0usize;
     let bytes = content.as_bytes();
     let mut line_start = 0usize;
-    let mut tally = |start: usize, end: usize| {
-        count += if fits_one_row(content, start, end, wrap_cols, tab_width, widths) {
-            1
-        } else {
-            count_wrapped(content, start, end, wrap_cols, tab_width, widths)
-        };
-    };
     while let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[line_start..]) {
         let line_end = line_start + rel;
-        tally(line_start, line_end);
+        count += count_wrapped_line(content, line_start, line_end, wrap_cols, tab_width, widths);
         line_start = if bytes[line_end] == b'\r' && bytes.get(line_end + 1) == Some(&b'\n') {
             line_end + 2
         } else {
             line_end + 1
         };
     }
-    tally(line_start, content.len());
+    count += count_wrapped_line(
+        content,
+        line_start,
+        content.len(),
+        wrap_cols,
+        tab_width,
+        widths,
+    );
     count
 }
 
@@ -2102,6 +2753,72 @@ fn for_each_wrapped(
         || fits_one_row(content, start, end, wrap_cols, tab_width, widths)
     {
         emit((start, end));
+        return;
+    }
+    let bytes = content.as_bytes();
+    // Fast path for ASCII lines: avoids UTF-8 decoding, Khmer/combining-mark
+    // cluster checks, and reverse whitespace scanning (tracks last whitespace
+    // during the single forward scan). Exact parity with `char::is_whitespace`
+    // for all ASCII bytes (including 0x0B vertical tab and 0x0C form feed).
+    if bytes[start..end].is_ascii() {
+        let ascii = &widths.ascii;
+        let stop = tab_width * widths.unit;
+        let mut pos = start;
+        if tab_width == 0 {
+            while pos < end {
+                let mut col = 0usize;
+                let mut i = pos;
+                let mut last_ws_end = 0usize;
+                while i < end {
+                    let b = bytes[i];
+                    let width = usize::from(ascii[b as usize]);
+                    if col + width > wrap_cols && i > pos {
+                        break;
+                    }
+                    col += width;
+                    i += 1;
+                    if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
+                        last_ws_end = i;
+                    }
+                }
+                if i == end {
+                    emit((pos, end));
+                    break;
+                }
+                let next = if last_ws_end != 0 { last_ws_end } else { i };
+                emit((pos, next));
+                pos = next;
+            }
+        } else {
+            while pos < end {
+                let mut col = 0usize;
+                let mut i = pos;
+                let mut last_ws_end = 0usize;
+                while i < end {
+                    let b = bytes[i];
+                    let width = if b == b'\t' {
+                        stop - col % stop
+                    } else {
+                        usize::from(ascii[b as usize])
+                    };
+                    if col + width > wrap_cols && i > pos {
+                        break;
+                    }
+                    col += width;
+                    i += 1;
+                    if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
+                        last_ws_end = i;
+                    }
+                }
+                if i == end {
+                    emit((pos, end));
+                    break;
+                }
+                let next = if last_ws_end != 0 { last_ws_end } else { i };
+                emit((pos, next));
+                pos = next;
+            }
+        }
         return;
     }
     let mut pos = start;
@@ -2308,6 +3025,296 @@ mod tests {
             patched_count * 2 > total,
             "{patched_count}/{total} edits patched"
         );
+    }
+
+    #[test]
+    fn raw_row_index_matches_full_raw_rows_across_random_edits() {
+        let alphabet: Vec<&str> = vec![
+            "a",
+            "b",
+            "c",
+            " ",
+            "\x0B",
+            "\n",
+            "\r",
+            "\r\n",
+            "\t",
+            "é",
+            "ក",
+            "longword ",
+        ];
+        let mut state = 0xCAFE_BABE_1234_5678u64;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n.max(1)
+        };
+        let mut ascii = [8u16; 128];
+        ascii[b'i' as usize] = 4;
+        ascii[b'w' as usize] = 12;
+        let widths = CharWidths::from_ascii(ascii, 10, 8);
+
+        let verify = |idx: &RawRowIndex, text: &str, wrap_cols: usize, tab_width: usize| {
+            let expected = raw_rows_measured(text, wrap_cols, tab_width, &widths);
+            assert_eq!(idx.len(), expected.len());
+            assert!(!idx.is_empty());
+            let mut streamed = Vec::with_capacity(expected.len());
+            idx.for_each_row_in_range(0..idx.len(), text, &widths, |row_ix, row, at_line_start| {
+                assert_eq!(row_ix, streamed.len());
+                let exp_at_start =
+                    row_ix == 0 || expected[row_ix - 1].line_index != expected[row_ix].line_index;
+                assert_eq!(at_line_start, exp_at_start, "at_line_start row {row_ix}");
+                streamed.push(row);
+            });
+            assert_eq!(streamed, expected);
+            // Spot-check row_at and row_index_for_offset at boundaries.
+            for &r in &[0, expected.len() / 2, expected.len().saturating_sub(1)] {
+                assert_eq!(idx.row_at(r, Some(text), &widths), Some(expected[r]));
+            }
+            assert_eq!(idx.row_at(expected.len(), Some(text), &widths), None);
+            for off in [0, text.len() / 3, text.len() * 2 / 3, text.len()] {
+                let exp_ix = expected
+                    .partition_point(|r| r.byte_start() <= off)
+                    .saturating_sub(1);
+                assert_eq!(
+                    idx.row_index_for_offset(off, Some(text), &widths),
+                    exp_ix,
+                    "offset {off} in len {}",
+                    text.len()
+                );
+            }
+        };
+
+        // Multi-block document (> 200 lines so multiple 64-line RawBlocks exist).
+        let (mut patched_count, mut total) = (0usize, 0usize);
+        for round in 0..8 {
+            let wrap_cols = [40usize, 80, 200, usize::MAX][round % 4];
+            let tab_width = [0usize, 4][round % 2];
+            let mut text = String::new();
+            for line_i in 0..160 {
+                text.push_str(&format!("line {line_i} "));
+                for _ in 0..next(4) {
+                    text.push_str(alphabet[next(alphabet.len())]);
+                }
+                text.push_str(if line_i % 5 == 0 { "\r\n" } else { "\n" });
+            }
+            let mut idx = RawRowIndex::build(&text, wrap_cols, tab_width, &widths);
+            verify(&idx, &text, wrap_cols, tab_width);
+            for _ in 0..30 {
+                let mut a = next(text.len() + 1);
+                let mut b = next(text.len() + 1);
+                while !text.is_char_boundary(a) {
+                    a -= 1;
+                }
+                while !text.is_char_boundary(b) {
+                    b -= 1;
+                }
+                let (start, end) = (a.min(b), a.max(b).min((a.min(b) + 40).min(text.len())));
+                let mut end = end;
+                while !text.is_char_boundary(end) {
+                    end += 1;
+                }
+                let mut insert = String::new();
+                for _ in 0..next(6) {
+                    insert.push_str(alphabet[next(alphabet.len())]);
+                }
+                text.replace_range(start..end, &insert);
+                total += 1;
+                if idx
+                    .patch(&text, start..end, insert.len(), &widths)
+                    .is_some()
+                {
+                    patched_count += 1;
+                } else {
+                    idx = RawRowIndex::build(&text, wrap_cols, tab_width, &widths);
+                }
+                verify(&idx, &text, wrap_cols, tab_width);
+            }
+        }
+        assert!(
+            patched_count * 2 > total,
+            "expected most edits to patch incrementally, got {patched_count}/{total}"
+        );
+
+        // Edge cases: empty document, delete-all, exact 64-line trailing newline.
+        let mut edge = "\n".repeat(64);
+        let mut idx = RawRowIndex::build(&edge, 80, 4, &widths);
+        verify(&idx, &edge, 80, 4);
+        edge.replace_range(0..edge.len(), "");
+        if idx.patch(&edge, 0..64, 0, &widths).is_none() {
+            idx = RawRowIndex::build(&edge, 80, 4, &widths);
+        }
+        verify(&idx, &edge, 80, 4);
+    }
+
+    #[test]
+    fn raw_row_index_keeps_checkpoints_compact_after_repeated_line_inserts() {
+        let widths = CharWidths::uniform();
+        let mut text = "short line\r\n".repeat(4096);
+        let mut index = RawRowIndex::build(&text, 80, 4, &widths);
+        for _ in 0..512 {
+            text.insert_str(0, "\r\n");
+            index.patch(&text, 0..0, 2, &widths).unwrap();
+        }
+        let rebuilt = RawRowIndex::build(&text, 80, 4, &widths);
+        assert!(
+            index.blocks.len() <= rebuilt.blocks.len() + 1,
+            "incremental: {}, full rebuild: {}",
+            index.blocks.len(),
+            rebuilt.blocks.len()
+        );
+        let mut rows = Vec::new();
+        index.for_each_row_in_range(0..index.len(), &text, &widths, |_, row, _| rows.push(row));
+        assert_eq!(rows, raw_rows_measured(&text, 80, 4, &widths));
+    }
+
+    /// Lines that wrap to far more than one block's rows get checkpoints
+    /// inside them; rows read from any of them, before and after edits, must
+    /// match a full rebuild.
+    #[test]
+    fn raw_row_index_long_wrapped_lines_match_full_rows() {
+        let pieces = ["word ", "longerword ", "é ", "ក", "\t", "x", "  "];
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n.max(1)
+        };
+        let widths = CharWidths::uniform();
+        let long_line = |next: &mut dyn FnMut(usize) -> usize, len: usize| {
+            let mut line = String::new();
+            while line.len() < len {
+                line.push_str(pieces[next(pieces.len())]);
+            }
+            line
+        };
+        let verify = |idx: &RawRowIndex, text: &str, wrap_cols: usize, tab_width: usize| {
+            let expected = raw_rows_measured(text, wrap_cols, tab_width, &widths);
+            assert_eq!(idx.len(), expected.len());
+            let mut streamed = Vec::new();
+            idx.for_each_row_in_range(0..idx.len(), text, &widths, |ix, row, at_start| {
+                let exp_start = ix == 0 || expected[ix - 1].line_index != expected[ix].line_index;
+                assert_eq!(at_start, exp_start, "at_line_start row {ix}");
+                streamed.push(row);
+            });
+            assert_eq!(streamed, expected);
+            for (ix, row) in expected.iter().enumerate().step_by(13) {
+                assert_eq!(idx.row_at(ix, Some(text), &widths), Some(*row), "row {ix}");
+            }
+            // Ranges that start and end inside blocks.
+            for start in [1, 255, 256, 257, expected.len() / 2] {
+                let end = (start + 300).min(expected.len());
+                let mut got = Vec::new();
+                idx.for_each_row_in_range(start..end, text, &widths, |_, r, _| got.push(r));
+                assert_eq!(got, expected[start.min(end)..end], "range {start}..{end}");
+            }
+            for off in (0..=text.len()).step_by(97).chain([text.len()]) {
+                let exp = expected
+                    .partition_point(|r| r.byte_start() <= off)
+                    .saturating_sub(1);
+                assert_eq!(idx.row_index_for_offset(off, Some(text), &widths), exp);
+            }
+        };
+
+        for (round, wrap_cols) in [20usize, 40, 80].into_iter().enumerate() {
+            let tab_width = [0usize, 4][round % 2];
+            let mut text = String::new();
+            for i in 0..6 {
+                if i % 2 == 0 {
+                    text.push_str(&long_line(&mut next, 12_000));
+                } else {
+                    text.push_str("short line");
+                }
+                text.push_str(if i == 3 { "\r\n" } else { "\n" });
+            }
+            text.push_str(&long_line(&mut next, 9_000));
+            let mut idx = RawRowIndex::build(&text, wrap_cols, tab_width, &widths);
+            assert!(
+                idx.blocks.iter().any(|b| b.mid_line),
+                "long lines get checkpoints"
+            );
+            verify(&idx, &text, wrap_cols, tab_width);
+            for _ in 0..12 {
+                let start = floor_char_boundary(&text, next(text.len() + 1));
+                let end = floor_char_boundary(&text, start + next(30)).max(start);
+                let insert = ["", "a", " ", "\n", "é", "longerword ", "\r\n", "\t"][next(8)];
+                text.replace_range(start..end, insert);
+                if idx
+                    .patch(&text, start..end, insert.len(), &widths)
+                    .is_none()
+                {
+                    idx = RawRowIndex::build(&text, wrap_cols, tab_width, &widths);
+                }
+                verify(&idx, &text, wrap_cols, tab_width);
+            }
+        }
+    }
+
+    /// Drawing a few rows in the middle of a huge one-line file must not
+    /// rewrap the line from its start (or to its end) every time.
+    #[test]
+    fn raw_row_index_rows_mid_huge_line_skip_the_rest_of_it() {
+        let widths = CharWidths::uniform();
+        let text = "lorem ipsum dolor sit amet ".repeat(8 * 1024 * 1024 / 27);
+        let idx = RawRowIndex::build(&text, 80, 4, &widths);
+        let mid = idx.len() / 2;
+
+        let started = std::time::Instant::now();
+        let full_rows = count_wrapped(&text, 0, text.len(), 80, 4, &widths);
+        let full = started.elapsed();
+        assert_eq!(full_rows, idx.len());
+
+        let started = std::time::Instant::now();
+        let mut seen = 0usize;
+        for i in 0..20 {
+            idx.for_each_row_in_range(mid + i..mid + i + 60, &text, &widths, |_, _, _| seen += 1);
+            let _ = idx.row_at(mid + i * 7, Some(&text), &widths);
+        }
+        let partial = started.elapsed();
+        assert_eq!(seen, 20 * 60);
+        assert!(
+            partial * 2 < full,
+            "20 mid-line lookups took {partial:?}, one full wrap {full:?}"
+        );
+    }
+
+    /// An index from an earlier paint can be asked about other text of the
+    /// same byte length (another tab, or a same-length edit), e.g. by a
+    /// scroll that runs before the next paint. Lookups must not panic, and
+    /// any offset they hand back must be valid in the text they were given.
+    #[test]
+    fn raw_row_index_lookups_survive_stale_same_length_text() {
+        let widths = CharWidths::uniform();
+        let built = "a\n".repeat(200);
+        let idx = RawRowIndex::build(&built, 80, 4, &widths);
+        // Same length, but the second block's start (byte 128) is now inside an 'é'.
+        let stale = format!("a{}{}", "\u{e9}".repeat(64), &built[129..]);
+        assert_eq!(stale.len(), built.len());
+        assert!(!stale.is_char_boundary(128));
+
+        for row in 0..idx.len() {
+            let r = idx
+                .row_at(row, Some(&stale), &widths)
+                .expect("row in range");
+            assert!(stale.is_char_boundary(r.byte_start()), "row {row}: {r:?}");
+            assert!(stale.is_char_boundary(r.byte_end()), "row {row}: {r:?}");
+        }
+        for offset in 0..=stale.len() {
+            let _ = idx.row_index_for_offset(offset, Some(&stale), &widths);
+        }
+        idx.for_each_row_in_range(0..idx.len(), &stale, &widths, |_, r, _| {
+            assert!(stale.is_char_boundary(r.byte_start()), "{r:?}");
+            assert!(stale.is_char_boundary(r.byte_end()), "{r:?}");
+        });
+
+        // Text of another length still falls back to a valid offset.
+        let shorter = "\u{e9}".repeat(150);
+        let r = idx
+            .row_at(100, Some(&shorter), &widths)
+            .expect("row in range");
+        assert!(shorter.is_char_boundary(r.byte_start()));
     }
 
     /// The original whole-document scan, kept to check the local version.

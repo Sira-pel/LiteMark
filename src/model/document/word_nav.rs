@@ -67,77 +67,77 @@ impl DocumentTab {
         let parsed = self.parsed();
         let content = &self.content;
         let origin = origin.min(content.len());
-        parsed.line_at_offset(origin).and_then(|line| {
-            let span = match &line.kind {
-                LineKind::TableRow { body, .. } => {
-                    let TableRowBody {
-                        cells, raw_cells, ..
-                    } = &**body;
-                    let i = raw_cells
-                        .iter()
-                        .position(|rc| origin >= rc.start && origin <= rc.end)?;
-                    cells.get(i)?.clone()
-                }
-                LineKind::TableDelimiter
-                | LineKind::HorizontalRule
-                | LineKind::CodeFence { .. } => line.source.start..line.source.start,
-                _ => {
-                    let start = line.prefix_end().min(line.source.end);
-                    let end = visible_line_end(line, mode).max(start);
-                    start..end
-                }
-            };
-            let mut text = String::new();
-            let mut chars = Vec::new();
-            let slice = content.get(span.clone())?;
-            let subs = line.substitutions();
-            let mut sub_idx = 0usize;
-            let mut off = 0usize;
-            while off < slice.len() {
-                let start = span.start + off;
-                if line
-                    .hidden_ranges_abs()
-                    .any(|r| r.start <= start && start < r.end)
-                {
-                    let ch = slice[off..].chars().next()?;
-                    off += ch.len_utf8();
-                    continue;
-                }
-                while subs
-                    .get(sub_idx)
-                    .is_some_and(|s| line.source.start + s.range.end as usize <= start)
-                {
-                    sub_idx += 1;
-                }
-                if let Some(sub) = subs.get(sub_idx) {
-                    let sub_range = sub.range.to_abs(line.source.start);
-                    if sub_range.start == start && sub_range.end <= span.end {
-                        let repl = sub.replacement.as_ref();
-                        chars.push(VisibleChar {
-                            vis: text.len(),
-                            vis_len: repl.len(),
-                            start: sub_range.start,
-                            end: sub_range.end,
-                        });
-                        text.push_str(repl);
-                        off = sub_range.end - span.start;
-                        sub_idx += 1;
+        parsed
+            .resolve_line_at_offset(origin, content)
+            .and_then(|line| {
+                let span = match line.kind() {
+                    LineKind::TableRow { .. } => {
+                        let row = parsed.table_row_ref(&line)?;
+                        let i = row
+                            .raw_cells()
+                            .position(|rc| origin >= rc.start && origin <= rc.end)?;
+                        row.cell(i)
+                    }
+                    LineKind::TableDelimiter
+                    | LineKind::HorizontalRule
+                    | LineKind::CodeFence { .. } => line.source_start()..line.source_start(),
+                    _ => {
+                        let start = line.prefix_end().min(line.source_end());
+                        let end = visible_line_end(&line, mode).max(start);
+                        start..end
+                    }
+                };
+                let mut text = String::new();
+                let mut chars = Vec::new();
+                let slice = content.get(span.clone())?;
+                let subs = line.substitutions();
+                let mut sub_idx = 0usize;
+                let mut off = 0usize;
+                while off < slice.len() {
+                    let start = span.start + off;
+                    if line
+                        .hidden_ranges_abs()
+                        .any(|r| r.start <= start && start < r.end)
+                    {
+                        let ch = slice[off..].chars().next()?;
+                        off += ch.len_utf8();
                         continue;
                     }
+                    while subs
+                        .get(sub_idx)
+                        .is_some_and(|s| line.source_start() + s.range.end as usize <= start)
+                    {
+                        sub_idx += 1;
+                    }
+                    if let Some(sub) = subs.get(sub_idx) {
+                        let sub_range = sub.range.to_abs(line.source_start());
+                        if sub_range.start == start && sub_range.end <= span.end {
+                            let repl = sub.replacement.as_ref();
+                            chars.push(VisibleChar {
+                                vis: text.len(),
+                                vis_len: repl.len(),
+                                start: sub_range.start,
+                                end: sub_range.end,
+                            });
+                            text.push_str(repl);
+                            off = sub_range.end - span.start;
+                            sub_idx += 1;
+                            continue;
+                        }
+                    }
+                    let ch = slice[off..].chars().next()?;
+                    let char_len = ch.len_utf8();
+                    chars.push(VisibleChar {
+                        vis: text.len(),
+                        vis_len: char_len,
+                        start,
+                        end: start + char_len,
+                    });
+                    text.push(ch);
+                    off += char_len;
                 }
-                let ch = slice[off..].chars().next()?;
-                let char_len = ch.len_utf8();
-                chars.push(VisibleChar {
-                    vis: text.len(),
-                    vis_len: char_len,
-                    start,
-                    end: start + char_len,
-                });
-                text.push(ch);
-                off += char_len;
-            }
-            Some(VisibleRun { text, chars })
-        })
+                Some(VisibleRun { text, chars })
+            })
     }
 
     /// Source range of the visible word (or punctuation/whitespace run) at `origin`,
@@ -192,7 +192,7 @@ impl DocumentTab {
         let (mut start, mut end) = (range.start, range.end);
         {
             let parsed = self.parsed();
-            if let Some(line) = parsed.line_at_offset(start) {
+            if let Some(line) = parsed.resolve_line_at_offset(start, &self.content) {
                 if line.hidden_ranges_abs().any(|r| r.start == end) {
                     while self.content[..start].ends_with([' ', '\t']) {
                         start -= 1;

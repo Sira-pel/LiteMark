@@ -9,7 +9,7 @@ use crate::markdown::StyledSegment;
 use crate::markdown::{
     accepted_list_marker_in, empty_parsed_document, parse_document, unescaped_pipe_offsets,
     AbsStyledSegment, InlinePair, InlineTagKind, LineKind, LineRange, ParsedDocument, ParsedLine,
-    TableColumnAlign, TableRowBody, MAX_LIST_NUMBER,
+    ResolvedLine, TableColumnAlign, MAX_LIST_NUMBER,
 };
 
 use super::table_ops::{self, TableOp};
@@ -392,9 +392,14 @@ impl LoadedNote {
         if has_bom {
             raw.drain(..'\u{feff}'.len_utf8());
         }
-        let (stats, line_endings, disk_version) = analyze_text(&raw, has_bom);
+        Self::from_parts(raw, has_bom)
+    }
+
+    /// Construct a [`LoadedNote`] when the caller already separated any UTF-8 BOM.
+    pub fn from_parts(content: String, has_bom: bool) -> Self {
+        let (stats, line_endings, disk_version) = analyze_text(&content, has_bom);
         Self {
-            content: raw,
+            content,
             has_bom,
             stats,
             line_endings,
@@ -472,6 +477,16 @@ fn count_window_words(prefix: Option<char>, mid: &str, suffix: Option<char>) -> 
         }
     }
     words
+}
+
+/// A tab's text with the `(tab id, revision)` it was read at, so layout
+/// cached for one text is never applied to another that merely has the same
+/// length (another tab, or the text after a same-length edit).
+#[derive(Debug, Clone, Copy)]
+pub struct TabText<'a> {
+    pub tab_id: &'a str,
+    pub revision: u64,
+    pub text: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -562,6 +577,15 @@ pub struct DocumentTab {
 }
 
 impl DocumentTab {
+    /// The text with its `(id, revision)`, for lookups in cached layout.
+    pub fn tab_text(&self) -> TabText<'_> {
+        TabText {
+            tab_id: &self.id,
+            revision: self.revision,
+            text: &self.content,
+        }
+    }
+
     pub fn new(
         id: String,
         title: String,
@@ -862,6 +886,14 @@ impl DocumentTab {
         doc
     }
 
+    /// Returns the cached parse if it matches the current revision, without
+    /// triggering a parse.
+    pub fn cached_parse(&self) -> Option<&ParsedDocument> {
+        self.cached_parse
+            .as_ref()
+            .and_then(|(rev, doc)| (*rev == self.revision).then_some(doc.as_ref()))
+    }
+
     /// Drop the cached parse of a tab that isn't on screen; `parsed()`
     /// rebuilds it when the tab is shown again.
     pub fn release_parse_cache(&mut self) {
@@ -1050,6 +1082,11 @@ impl DocumentTab {
         {
             return;
         }
+        // An ordinary edit interrupts any active composition. The input
+        // handler temporarily takes the picture line when updating preedit.
+        if self.marked_range.take().is_some() && self.ime_opened_line.take().is_some() {
+            self.history.seal();
+        }
         // Staged tail patches ride along: the edit grows to cover them, while
         // the carets stay where the plain edit would have put them.
         let folded = self.fold_tail_patches(staged_patches, &range, new_text);
@@ -1063,7 +1100,6 @@ impl DocumentTab {
         if deleted == new_text {
             let cursor = range.start + new_text.len();
             self.caret.move_to(cursor.min(self.content.len()));
-            self.marked_range = None;
             if refresh {
                 self.refresh_cursor();
             }
@@ -1095,7 +1131,6 @@ impl DocumentTab {
         let cursor = snap_off_ending_interior(&self.content, cursor_at);
         self.revision = self.revision.wrapping_add(1);
         self.caret.move_to(cursor.min(self.content.len()));
-        self.marked_range = None;
         self.pending_table_col = None;
         self.is_modified = true;
         if refresh {
@@ -1442,16 +1477,22 @@ impl DocumentTab {
             } else {
                 (ls, le)
             };
-            let local = parse_document(&self.content[slice_start..slice_end]);
-            self.active_formats =
-                compute_active_formats(&local, cursor - slice_start, &self.pending_formats);
+            let local_slice = &self.content[slice_start..slice_end];
+            let local = parse_document(local_slice);
+            self.active_formats = compute_active_formats(
+                &local,
+                local_slice,
+                cursor - slice_start,
+                &self.pending_formats,
+            );
             return;
         }
         let parsed = self.parsed();
         let (line, col) = parsed_line_col(&self.content, &parsed, cursor);
         self.cursor_line = line;
         self.cursor_col = col;
-        self.active_formats = compute_active_formats(&parsed, cursor, &self.pending_formats);
+        self.active_formats =
+            compute_active_formats(&parsed, &self.content, cursor, &self.pending_formats);
     }
 
     pub fn undo(&mut self) -> bool {
@@ -1522,6 +1563,7 @@ impl DocumentTab {
 
     fn place_after_history(&mut self, restore: HistoryRestore) {
         self.marked_range = None;
+        self.ime_opened_line = None;
         self.is_modified = true;
         if let Some(sel) = restore.selection {
             self.restore_selection(sel);

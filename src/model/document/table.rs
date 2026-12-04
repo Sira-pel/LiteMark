@@ -6,45 +6,51 @@ impl DocumentTab {
     /// The table whose block contains `pos`, with its body rows in order.
     pub(super) fn table_at(&mut self, pos: usize) -> Option<TableInfo> {
         let parsed = self.parsed();
-        let mut info: Option<TableInfo> = None;
-        for line in &parsed.lines {
-            if let LineKind::TableRow {
-                is_header,
-                ref body,
-                ..
-            } = line.kind
-            {
-                let TableRowBody {
-                    cells,
-                    table_source,
-                    ..
-                } = &**body;
-                if pos < table_source.start || pos > table_source.end {
-                    continue;
+        let line_idx = parsed.line_index_at(pos)?;
+        let tr_idx = parsed
+            .meta
+            .table_ranges
+            .partition_point(|r| r.end <= line_idx);
+        let tr = parsed.meta.table_ranges.get(tr_idx)?;
+        if line_idx < tr.start || line_idx >= tr.end {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(tr.len());
+        let mut delimiter_end = None;
+        let mut table_source: Option<Range<usize>> = None;
+        for line in &parsed.lines[tr.clone()] {
+            match line.kind() {
+                LineKind::TableRow { is_header, .. } => {
+                    if let Some(row) = parsed.table_row_ref(line) {
+                        if pos < row.table_source.start || pos > row.table_source.end {
+                            continue;
+                        }
+                        if table_source.is_none() {
+                            table_source = Some(row.table_source.clone());
+                        }
+                        rows.push(TableRowInfo {
+                            source: line.source(),
+                            cells: row.cells().collect(),
+                            is_header,
+                        });
+                    }
                 }
-                let info = info.get_or_insert_with(|| TableInfo {
-                    source: table_source.clone(),
-                    rows: Vec::new(),
-                    delimiter_end: None,
-                });
-                info.rows.push(TableRowInfo {
-                    source: line.source.clone(),
-                    cells: cells.clone(),
-                    is_header,
-                });
+                LineKind::TableDelimiter
+                    if table_source.as_ref().is_some_and(|ts| {
+                        line.source_start() >= ts.start && line.source_end() <= ts.end
+                    }) =>
+                {
+                    delimiter_end = Some(line.source_end());
+                }
+                _ => {}
             }
         }
-        let info = info.as_mut()?;
-        for line in &parsed.lines {
-            if matches!(line.kind, LineKind::TableDelimiter)
-                && line.source.start >= info.source.start
-                && line.source.end <= info.source.end
-            {
-                info.delimiter_end = Some(line.source.end);
-            }
-        }
-        info.rows.sort_by_key(|r| r.source.start);
-        info.clone().into()
+        let table_source = table_source?;
+        (!rows.is_empty()).then_some(TableInfo {
+            source: table_source,
+            rows,
+            delimiter_end,
+        })
     }
 
     /// Replace `remove_start..remove_end` (an optional trailing empty row,
@@ -248,16 +254,8 @@ impl DocumentTab {
 
         let mut range = self.selection_range();
         let parsed = self.parsed();
-        if let Some(table_end) = parsed.lines.iter().find_map(|l| {
-            if let LineKind::TableRow { ref body, .. } = l.kind {
-                let TableRowBody { table_source, .. } = &**body;
-                if range.start >= table_source.start && range.start <= table_source.end {
-                    return Some(table_source.end);
-                }
-            }
-            None
-        }) {
-            range = table_end..table_end;
+        if let Some(table_source) = table_ops::parsed_table_source_in(&parsed, range.start) {
+            range = table_source.end..table_source.end;
         }
 
         // Blank lines around the table use the line ending already there.
@@ -379,25 +377,20 @@ impl DocumentTab {
         let (line_end, cols, target) = {
             let parsed = self.parsed();
             let pline = parsed.line_at_offset(line_start)?;
-            let LineKind::TableRow { ref body, .. } = pline.kind else {
-                return None;
-            };
-            let cols = body.alignments.len();
+            let row = parsed.table_row_ref(pline)?;
+            let cols = row.alignments.len();
             if cols == 0 {
                 return None;
             }
-            (pline.source.end, cols, target_col.min(cols - 1))
+            (pline.source_end(), cols, target_col.min(cols - 1))
         };
         let line_str = self.content.get(line_start..line_end)?;
         let real_ranges = crate::markdown::parser::table_cell_ranges(line_str);
         if target < real_ranges.len() {
             let parsed = self.parsed();
-            if let Some(pline) = parsed.line_at_offset(line_start) {
-                if let LineKind::TableRow { ref body, .. } = pline.kind {
-                    return body.cells.get(target).cloned();
-                }
-            }
-            return None;
+            let pline = parsed.line_at_offset(line_start)?;
+            let row = parsed.table_row_ref(pline)?;
+            return (target < row.col_count()).then(|| row.cell(target));
         }
         let has_trailing_pipe = real_ranges
             .last()
@@ -413,11 +406,8 @@ impl DocumentTab {
         self.edit(line_end..line_end, &suffix);
         let parsed = self.parsed();
         let pline = parsed.line_at_offset(line_start)?;
-        if let LineKind::TableRow { ref body, .. } = pline.kind {
-            body.cells.get(target).cloned()
-        } else {
-            None
-        }
+        let row = parsed.table_row_ref(pline)?;
+        (target < row.col_count()).then(|| row.cell(target))
     }
 
     /// Inserts `text` into a padded (missing `|` separator) cell `target_col`
@@ -433,14 +423,12 @@ impl DocumentTab {
         let (line_end, cols, target) = {
             let parsed = self.parsed();
             let pline = parsed.line_at_offset(line_start)?;
-            let LineKind::TableRow { ref body, .. } = pline.kind else {
-                return None;
-            };
-            let cols = body.alignments.len();
+            let row = parsed.table_row_ref(pline)?;
+            let cols = row.alignments.len();
             if cols == 0 {
                 return None;
             }
-            (pline.source.end, cols, target_col.min(cols - 1))
+            (pline.source_end(), cols, target_col.min(cols - 1))
         };
         let line_str = self.content.get(line_start..line_end)?;
         let real_ranges = crate::markdown::parser::table_cell_ranges(line_str);
@@ -483,6 +471,19 @@ impl DocumentTab {
         }
         let cursor = self.cursor_offset();
         let parsed = self.parsed();
+        let Some(cur_line_idx) = parsed.line_index_at(cursor) else {
+            return false;
+        };
+        let tr_idx = parsed
+            .meta
+            .table_ranges
+            .partition_point(|r| r.end <= cur_line_idx);
+        let Some(tr) = parsed.meta.table_ranges.get(tr_idx) else {
+            return false;
+        };
+        if cur_line_idx < tr.start || cur_line_idx >= tr.end {
+            return false;
+        }
         struct TabCell {
             range: Range<usize>,
             line_start: usize,
@@ -493,28 +494,23 @@ impl DocumentTab {
         let mut in_table = false;
         let mut table_end = 0usize;
         let mut num_cols = 2usize;
-        for line in &parsed.lines {
-            if let LineKind::TableRow { ref body, .. } = line.kind {
-                let TableRowBody {
-                    cells,
-                    raw_cells,
-                    table_source,
-                    ..
-                } = &**body;
-                if cursor >= table_source.start && cursor <= table_source.end {
+        for line in &parsed.lines[tr.clone()] {
+            if let Some(row) = parsed.table_row_ref(line) {
+                if cursor >= row.table_source.start && cursor <= row.table_source.end {
                     in_table = true;
-                    table_end = table_source.end;
-                    num_cols = cells.len().max(num_cols);
-                    for (col_idx, (c, rc)) in cells.iter().zip(raw_cells.iter()).enumerate() {
+                    table_end = row.table_source.end;
+                    num_cols = row.col_count().max(num_cols);
+                    let line_end = line.source_end();
+                    let mut prev_raw_end: Option<usize> = None;
+                    for (col_idx, (c, rc)) in row.cells().zip(row.raw_cells()).enumerate() {
                         let padded = col_idx > 0
                             && rc.is_empty()
-                            && rc.start == line.source.end
-                            && raw_cells
-                                .get(col_idx - 1)
-                                .is_some_and(|prev| prev.end == rc.start);
+                            && rc.start == line_end
+                            && prev_raw_end == Some(rc.start);
+                        prev_raw_end = Some(rc.end);
                         all_cells.push(TabCell {
-                            range: c.clone(),
-                            line_start: line.source.start,
+                            range: c,
+                            line_start: line.source_start(),
                             col_idx,
                             padded,
                         });
@@ -579,25 +575,26 @@ impl DocumentTab {
     pub fn snap_wysiwyg_table_delimiter(&mut self) {
         let cursor = self.cursor_offset();
         let parsed = self.parsed();
-        let target = parsed.line_at_offset(cursor).and_then(|pline| {
-            if !matches!(pline.kind, LineKind::TableDelimiter) {
+        let target = parsed.line_index_at(cursor).and_then(|line_idx| {
+            let pline = &parsed.lines[line_idx];
+            if !matches!(pline.kind(), LineKind::TableDelimiter) {
                 return None;
             }
-            let ending = line_ending_len(&self.content, pline.source.end);
-            if ending > 0 && pline.source.end + ending <= self.content.len() {
-                Some(pline.source.end + ending)
+            let ending = line_ending_len(&self.content, pline.source_end());
+            if ending > 0 && pline.source_end() + ending <= self.content.len() {
+                Some(pline.source_end() + ending)
             } else {
                 // Header-only table at EOF: snap to the header row's first cell.
                 parsed
                     .lines
-                    .get((pline.line_index as usize).saturating_sub(1))
+                    .get(line_idx.saturating_sub(1))
                     .map(|prev| {
-                        if let LineKind::TableRow { ref body, .. } = prev.kind {
-                            body.cells
-                                .first()
-                                .map_or(prev.source.start, |cell| cell.start)
+                        if let Some(row) = parsed.table_row_ref(prev) {
+                            row.cells()
+                                .next()
+                                .map_or(prev.source_start(), |cell| cell.start)
                         } else {
-                            prev.source.start
+                            prev.source_start()
                         }
                     })
                     .or(Some(0))

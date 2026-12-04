@@ -197,7 +197,10 @@ fn raw_mode_outline_and_render_never_trigger_full_parse() {
         let cache = app.outline_cache.as_ref().unwrap();
         assert!(cache.parse_gen.is_none());
         assert_eq!(cache.items.len(), 3);
-        assert_eq!(cache.items[2].text, "Third");
+        assert_eq!(
+            crate::model::outline::heading_display_text(&tab.content, cache.items[2].offset()),
+            "Third"
+        );
     });
 }
 
@@ -220,7 +223,7 @@ fn wysiwyg_paragraph_edit_patches_outline_cache_incrementally() {
         let cache = app.outline_cache.as_ref().unwrap();
         assert_eq!(cache.items.len(), 2);
         assert_eq!(
-            cache.items[1].offset,
+            cache.items[1].offset(),
             app.active_tab().unwrap().content.find("## Second").unwrap()
         );
     });

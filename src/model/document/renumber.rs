@@ -65,16 +65,16 @@ fn line_marker(
     line: &ParsedLine,
 ) -> Option<(usize, crate::markdown::ListMarker)> {
     if line.outer_quote_depth() == 0 {
-        return accepted_list_marker_in(parsed, src, line.source.start).map(|m| (0, m));
+        return accepted_list_marker_in(parsed, src, line.source_start()).map(|m| (0, m));
     }
-    if !matches!(line.kind, LineKind::ListItem { .. }) {
+    if !matches!(line.kind(), LineKind::ListItem { .. }) {
         return None;
     }
-    let text = &src[line.source.clone()];
+    let text = &src[line.source()];
     if let Some((_, q_len)) = crate::markdown::strip_blockquote_markers(text, 64) {
         return crate::markdown::scan_list_marker(&text[q_len..]).map(|m| (q_len, m));
     }
-    accepted_list_marker_in(parsed, src, line.source.start).map(|m| (0, m))
+    accepted_list_marker_in(parsed, src, line.source_start()).map(|m| (0, m))
 }
 
 /// What `line` of `parsed` (a parse of `src`, which starts at `base` in the
@@ -92,7 +92,7 @@ fn classify_run_line(
     if line.outer_quote_depth() != depth {
         return Step::Stop;
     }
-    match line.kind {
+    match line.kind() {
         LineKind::Empty => Step::Skip,
         LineKind::Heading { .. } => Step::Stop,
         LineKind::ListItem { .. } => {
@@ -105,7 +105,7 @@ fn classify_run_line(
             if found.indent_bytes < level || !found.ordered || found.punct != punct {
                 return Step::Stop;
             }
-            let digits_at = line.source.start + q_len + found.indent_bytes;
+            let digits_at = line.source_start() + q_len + found.indent_bytes;
             let digits = src[digits_at..]
                 .bytes()
                 .take_while(u8::is_ascii_digit)
@@ -114,13 +114,13 @@ fn classify_run_line(
                 return Step::Stop;
             }
             Step::Member(Member {
-                line_start: base + line.source.start,
+                line_start: base + line.source_start(),
                 digits: base + digits_at..base + digits_at + digits,
                 number: found.number,
             })
         }
         _ => {
-            let mut text = &src[line.source.clone()];
+            let mut text = &src[line.source()];
             if depth > 0 {
                 // Inside a quote, measure past the `>` markers; a bare `>`
                 // line is a blank line of the quote.
@@ -260,7 +260,7 @@ impl DocumentTab {
         };
         if self.reads_lines_locally() {
             let parsed = self.parsed();
-            let start = parsed.lines.get(from).map(|l| l.source.start);
+            let start = parsed.lines.get(from).map(|l| l.source_start());
             return self.scan_run_local(start, forward, level, punct, depth);
         }
         let parsed = self.parsed();
@@ -299,8 +299,7 @@ impl DocumentTab {
     /// Index of the line starting at `offset`.
     fn line_index_at(&mut self, offset: usize) -> Option<usize> {
         let parsed = self.parsed();
-        let line = parsed.line_at_offset(offset)?;
-        Some(line.line_index as usize)
+        parsed.line_index_at(offset)
     }
 
     /// The whole list the numbered item at `line_start` belongs to, with the
@@ -325,15 +324,15 @@ impl DocumentTab {
             return (run.get(at)?.line_start == line_start).then_some((run, at));
         }
         let parsed = self.parsed();
-        let line = parsed.line_at_offset(line_start)?;
-        if line.source.start != line_start {
+        let index = parsed.line_index_at(line_start)?;
+        let line = &parsed.lines[index];
+        if line.source_start() != line_start {
             return None;
         }
         let (_, marker) = line_marker(&self.content, &parsed, line)?;
         if !marker.ordered {
             return None;
         }
-        let index = line.line_index as usize;
         let (level, punct, depth) = (marker.indent_bytes, marker.punct, line.outer_quote_depth());
         let mut run = self.scan_run(index.checked_sub(1), false, level, punct, depth);
         let at = run.len();
@@ -425,22 +424,22 @@ impl DocumentTab {
             found
         } else {
             let parsed = self.parsed();
-            let Some(index) = parsed.line_at_offset(range.start).map(|l| l.line_index) else {
+            let Some(index) = parsed.line_index_at(range.start) else {
                 return;
             };
             let mut found = None;
-            for line in parsed.lines.iter().skip(index as usize) {
-                if line.source.start >= range.end {
+            for line in parsed.lines.iter().skip(index) {
+                if line.source_start() >= range.end {
                     break;
                 }
-                if !matches!(line.kind, LineKind::ListItem { .. }) {
+                if !matches!(line.kind(), LineKind::ListItem { .. }) {
                     continue;
                 }
                 let Some(marker) = line_marker(&self.content, &parsed, line) else {
                     continue;
                 };
-                if takes_marker(line.source.start, marker) {
-                    found = Some(line.source.start);
+                if takes_marker(line.source_start(), marker) {
+                    found = Some(line.source_start());
                     break;
                 }
             }

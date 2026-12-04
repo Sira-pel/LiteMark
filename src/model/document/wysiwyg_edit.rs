@@ -20,7 +20,7 @@ fn link_source<'a>(content: &'a str, parsed: &ParsedDocument, range: Range<usize
         .iter()
         .filter_map(|line| {
             let start = range.start.max(line.prefix_end());
-            let end = range.end.min(line.source.end);
+            let end = range.end.min(line.source_end());
             (start <= end).then(|| &content[start..end])
         })
         .collect();
@@ -48,7 +48,7 @@ fn uses_label_as_reference_key(suffix: &str) -> bool {
 }
 
 /// Flags of all non-link pairs on `line` that strictly enclose `span`.
-fn enclosing_non_link_flags(line: &ParsedLine, span: &Range<usize>) -> FormatFlags {
+fn enclosing_non_link_flags(line: &ResolvedLine, span: &Range<usize>) -> FormatFlags {
     let mut flags = FormatFlags::default();
     for p in line.inline_pairs() {
         if p.kind == InlineTagKind::Link {
@@ -105,12 +105,11 @@ fn subtract_flags(mut flags: FormatFlags, strip: FormatFlags) -> FormatFlags {
     flags
 }
 
-fn line_at_offset_or_ending(parsed: &ParsedDocument, offset: usize) -> Option<&ParsedLine> {
-    let idx = parsed
+fn line_index_at_offset_or_ending(parsed: &ParsedDocument, offset: usize) -> Option<usize> {
+    parsed
         .lines
-        .partition_point(|l| l.source.start <= offset)
-        .checked_sub(1)?;
-    parsed.lines.get(idx)
+        .partition_point(|l| l.source_start() <= offset)
+        .checked_sub(1)
 }
 
 fn merge_touching_delimiters(left: &str, right: &str) -> Option<(usize, usize)> {
@@ -138,7 +137,7 @@ fn merge_touching_delimiters(left: &str, right: &str) -> Option<(usize, usize)> 
 fn styled_slices_for_subrange_minus(
     content: &str,
     parsed: &ParsedDocument,
-    line: &ParsedLine,
+    line: &ResolvedLine,
     keep_range: Range<usize>,
     strip_flags: FormatFlags,
 ) -> Vec<StyledSlice> {
@@ -204,7 +203,7 @@ fn styled_slices_for_subrange_minus(
 fn rewrite_styled_subrange_minus(
     content: &str,
     parsed: &ParsedDocument,
-    line: &ParsedLine,
+    line: &ResolvedLine,
     keep_range: Range<usize>,
     glued_left: bool,
     strip_flags: FormatFlags,
@@ -230,7 +229,7 @@ fn rewrite_styled_subrange_minus(
 fn boundary_styled_survivor(
     content: &str,
     parsed: &ParsedDocument,
-    line: &ParsedLine,
+    line: &ResolvedLine,
     boundary: usize,
     keep_left: bool,
 ) -> (usize, Vec<StyledSlice>) {
@@ -240,7 +239,7 @@ fn boundary_styled_survivor(
     let probe = if keep_left {
         boundary.saturating_sub(1)..boundary
     } else {
-        boundary..(boundary + 1).min(line.source.end)
+        boundary..(boundary + 1).min(line.source_end())
     };
     let crossed = line.inline_pairs().any(|p| {
         p.kind != InlineTagKind::Link
@@ -306,7 +305,7 @@ fn boundary_styled_survivor(
 fn line_fragment_to_markdown(
     content: &str,
     parsed: &ParsedDocument,
-    line: &ParsedLine,
+    line: &ResolvedLine,
     frag: Range<usize>,
     multiline: &[InlinePair],
 ) -> String {
@@ -428,30 +427,33 @@ fn partially_covers_pair(pair: &InlinePair, range: &Range<usize>) -> bool {
 fn multiline_pairs_on_line(
     content: &str,
     parsed: &ParsedDocument,
-    line: &ParsedLine,
+    index: usize,
+    line: &ResolvedLine,
 ) -> Vec<InlinePair> {
     // The projection of a cross-line pair has visible style or hidden syntax
     // on this line. Skip reparsing the paragraph for an unstyled line.
-    if line.styled_segments().is_empty() && line.hidden_ranges.is_empty() {
+    if line.inline.is_none() {
         return Vec::new();
     }
-    let index = line.line_index as usize;
     parsed.multiline_inline_pairs_for_lines(content, index..index + 1)
 }
 
 /// The line-local and cross-line pairs available to a WYSIWYG text edit.
-pub(super) fn pairs_for_wysiwyg_edit<'a>(
+pub(super) fn pairs_for_wysiwyg_edit(
     content: &str,
-    parsed: &'a ParsedDocument,
+    parsed: &ParsedDocument,
     offset: usize,
-) -> impl Iterator<Item = InlinePair> + 'a {
-    let line = parsed.line_at_offset(offset);
-    let multiline = line.map_or_else(Vec::new, |line| {
-        multiline_pairs_on_line(content, parsed, line)
+) -> impl Iterator<Item = InlinePair> {
+    let resolved = parsed
+        .line_index_at(offset)
+        .map(|idx| (idx, parsed.resolve_line(idx, content)));
+    let multiline = resolved.as_ref().map_or_else(Vec::new, |(idx, line)| {
+        multiline_pairs_on_line(content, parsed, *idx, line)
     });
-    multiline
-        .into_iter()
-        .chain(line.into_iter().flat_map(ParsedLine::inline_pairs))
+    let local: Vec<InlinePair> = resolved
+        .as_ref()
+        .map_or_else(Vec::new, |(_, line)| line.inline_pairs().collect());
+    multiline.into_iter().chain(local)
 }
 
 fn paste_breaks_paragraph(text: &str) -> bool {
@@ -473,12 +475,14 @@ fn paste_breaks_paragraph(text: &str) -> bool {
 fn multiline_pairs_at_edges(
     content: &str,
     parsed: &ParsedDocument,
-    first: &ParsedLine,
-    last: &ParsedLine,
+    first_idx: usize,
+    first: &ResolvedLine,
+    last_idx: usize,
+    last: &ResolvedLine,
 ) -> Vec<InlinePair> {
-    let mut pairs = multiline_pairs_on_line(content, parsed, first);
-    if first.line_index != last.line_index {
-        pairs.extend(multiline_pairs_on_line(content, parsed, last));
+    let mut pairs = multiline_pairs_on_line(content, parsed, first_idx, first);
+    if first_idx != last_idx {
+        pairs.extend(multiline_pairs_on_line(content, parsed, last_idx, last));
         pairs.sort_unstable_by_key(pair_id);
         pairs.dedup_by_key(|pair| pair_id(pair));
     }
@@ -494,25 +498,28 @@ fn balanced_markdown_for_range(
     if range.is_empty() {
         return String::new();
     }
-    let Some(first) = line_at_offset_or_ending(parsed, range.start) else {
+    let Some(first_idx) = line_index_at_offset_or_ending(parsed, range.start) else {
         return content[range].to_string();
     };
-    let Some(last) = line_at_offset_or_ending(parsed, range.end - 1) else {
+    let Some(last_idx) = line_index_at_offset_or_ending(parsed, range.end - 1) else {
         return content[range].to_string();
     };
-    let render = |line, part| line_fragment_to_markdown(content, parsed, line, part, &[]);
+    let render =
+        |line: &ResolvedLine, part| line_fragment_to_markdown(content, parsed, line, part, &[]);
     if !multiline
         .iter()
         .any(|pair| partially_covers_pair(pair, &range))
     {
-        let first_end = range.end.min(first.source.end).max(range.start);
-        let mut markdown = render(first, range.start..first_end);
-        if first.line_index == last.line_index {
+        let first = parsed.resolve_line(first_idx, content);
+        let first_end = range.end.min(first.source_end()).max(range.start);
+        let mut markdown = render(&first, range.start..first_end);
+        if first_idx == last_idx {
             markdown.push_str(&content[first_end..range.end]);
         } else {
-            markdown.push_str(&content[first_end..last.source.start]);
-            let last_end = range.end.min(last.source.end);
-            markdown.push_str(&render(last, last.source.start..last_end));
+            let last = parsed.resolve_line(last_idx, content);
+            markdown.push_str(&content[first_end..last.source_start()]);
+            let last_end = range.end.min(last.source_end());
+            markdown.push_str(&render(&last, last.source_start()..last_end));
             markdown.push_str(&content[last_end..range.end]);
         }
         return markdown;
@@ -522,15 +529,16 @@ fn balanced_markdown_for_range(
     // the included pieces while carrying the original block prefixes and EOLs.
     let mut markdown = String::new();
     let mut cursor = range.start;
-    for line in parsed.lines_overlapping(range.clone()) {
+    for idx in parsed.overlapping_line_span(range.clone(), 0) {
+        let line = parsed.resolve_line(idx, content);
         let start = range.start.max(line.prefix_end());
-        let end = range.end.min(line.source.end);
+        let end = range.end.min(line.source_end());
         if start < end {
             markdown.push_str(&content[cursor..start]);
             markdown.push_str(&line_fragment_to_markdown(
                 content,
                 parsed,
-                line,
+                &line,
                 start..end,
                 multiline,
             ));
@@ -625,6 +633,64 @@ pub struct EditableLink {
 }
 
 impl DocumentTab {
+    /// Protect the enclosing Markdown before writing a composition update.
+    /// Otherwise a preedit can break the span before the commit can find it.
+    /// `selection` is relative to the unescaped preedit in UTF-8 bytes.
+    pub(crate) fn escape_ime_text<'a>(
+        &mut self,
+        range: &Range<usize>,
+        text: &'a str,
+        selection: &mut Option<Range<usize>>,
+        mode: ViewMode,
+    ) -> Cow<'a, str> {
+        if mode != ViewMode::Wysiwyg
+            || !self.file_type.supports_markdown_features()
+            || !text.contains(['*', '_', '~', '=', '[', ']', '\\'])
+            || text.contains(['\r', '\n'])
+        {
+            return Cow::Borrowed(text);
+        }
+
+        let parsed = self.parsed();
+        let mut flags = FormatFlags::default();
+        let mut in_link = false;
+        for pair in pairs_for_wysiwyg_edit(&self.content, &parsed, range.start)
+            .filter(|pair| range.start >= pair.inner.start && range.end <= pair.inner.end)
+        {
+            in_link |= is_bracket_link(&self.content, &pair);
+            apply_toggle(&mut flags, pair.kind, true);
+        }
+        if flags.code {
+            return Cow::Borrowed(text);
+        }
+        let emphasis = flags.bold || flags.italic;
+        let needs_escape = |ch| match ch {
+            '*' | '_' => emphasis,
+            '~' => flags.strike,
+            '=' => flags.highlight,
+            '[' | ']' => in_link,
+            '\\' => in_link || emphasis || flags.strike || flags.highlight,
+            _ => false,
+        };
+        if !text.contains(needs_escape) {
+            return Cow::Borrowed(text);
+        }
+
+        let original_selection = selection.clone();
+        let mut escaped = String::with_capacity(text.len() + 1);
+        for (offset, ch) in text.char_indices() {
+            if needs_escape(ch) {
+                escaped.push('\\');
+                if let (Some(original), Some(mapped)) = (&original_selection, &mut *selection) {
+                    mapped.start += usize::from(offset < original.start);
+                    mapped.end += usize::from(offset < original.end);
+                }
+            }
+            escaped.push(ch);
+        }
+        Cow::Owned(escaped)
+    }
+
     /// Edit the visible text and carry an implicit reference's original key
     /// as a trailing patch in the same undo step. Returns any extra suffix bytes.
     pub(super) fn edit_text_in_mode(
@@ -677,13 +743,22 @@ impl DocumentTab {
             return self.selected_text();
         }
         let parsed = self.parsed();
-        let Some(first) = line_at_offset_or_ending(&parsed, range.start) else {
+        let Some(first_idx) = line_index_at_offset_or_ending(&parsed, range.start) else {
             return self.selected_text();
         };
-        let Some(last) = line_at_offset_or_ending(&parsed, range.end - 1) else {
+        let Some(last_idx) = line_index_at_offset_or_ending(&parsed, range.end - 1) else {
             return self.selected_text();
         };
-        let multiline = multiline_pairs_at_edges(&self.content, &parsed, first, last);
+        let first = parsed.resolve_line(first_idx, &self.content);
+        let last_owned;
+        let last = if last_idx == first_idx {
+            &first
+        } else {
+            last_owned = parsed.resolve_line(last_idx, &self.content);
+            &last_owned
+        };
+        let multiline =
+            multiline_pairs_at_edges(&self.content, &parsed, first_idx, &first, last_idx, last);
         balanced_markdown_for_range(&self.content, &parsed, range, &multiline)
     }
 
@@ -706,7 +781,7 @@ impl DocumentTab {
     /// Replace a WYSIWYG selection that overlaps inline markers or links by
     /// rewriting the surrounding spans so unselected text keeps its formats
     /// (`**He**Xld`, `[hel](url)rld`, etc.).
-    pub(super) fn replace_wysiwyg_selection(&mut self, range: Range<usize>, text: &str) -> bool {
+    pub(crate) fn replace_wysiwyg_selection(&mut self, range: Range<usize>, text: &str) -> bool {
         self.replace_wysiwyg_selection_impl(range, text, false, text.is_empty())
     }
 
@@ -764,15 +839,31 @@ impl DocumentTab {
 
         let plan: Option<Plan> = 'plan: {
             let parsed = self.parsed();
-            let first_line = line_at_offset_or_ending(&parsed, range.start);
+            let first_idx = line_index_at_offset_or_ending(&parsed, range.start);
             let last_probe = range.end.saturating_sub(1).max(range.start);
-            let last_line = line_at_offset_or_ending(&parsed, last_probe);
-            let (Some(first_line), Some(last_line)) = (first_line, last_line) else {
+            let last_idx = line_index_at_offset_or_ending(&parsed, last_probe);
+            let (Some(first_idx), Some(last_idx)) = (first_idx, last_idx) else {
                 return false;
             };
-            let single_line = first_line.line_index == last_line.line_index;
+            let first_line_owned = parsed.resolve_line(first_idx, &self.content);
+            let last_line_owned;
+            let first_line = &first_line_owned;
+            let last_line = if first_idx == last_idx {
+                first_line
+            } else {
+                last_line_owned = parsed.resolve_line(last_idx, &self.content);
+                &last_line_owned
+            };
+            let single_line = first_idx == last_idx;
 
-            let multiline = multiline_pairs_at_edges(&self.content, &parsed, first_line, last_line);
+            let multiline = multiline_pairs_at_edges(
+                &self.content,
+                &parsed,
+                first_idx,
+                first_line,
+                last_idx,
+                last_line,
+            );
             if multiline.iter().any(|pair| {
                 let clips_label = range.start < pair.inner.start || range.end > pair.inner.end;
                 let touches_inner_edge =
@@ -1134,8 +1225,8 @@ impl DocumentTab {
                     text
                 };
                 if let Some(link) = implicit_label.as_ref().filter(|link| {
-                    first_line.source.start <= link.inner.start
-                        && link.inner.end <= first_line.source.end
+                    first_line.source_start() <= link.inner.start
+                        && link.inner.end <= first_line.source_end()
                 }) {
                     let outer_flags = enclosing_non_link_flags(
                         first_line,
@@ -1227,7 +1318,7 @@ impl DocumentTab {
                         renumber_range: range,
                     })
                 } else {
-                    let group_pairs = collect_group_pairs(&parsed, range.clone());
+                    let group_pairs = collect_group_pairs(&parsed, &self.content, range.clone());
                     let mut replace_start = group_pairs
                         .iter()
                         .map(|p| p.open_delim.start)
@@ -1421,14 +1512,15 @@ impl DocumentTab {
             return None;
         }
         let parsed = self.parsed();
-        let line = parsed.line_at_offset(offset)?;
+        let idx = parsed.line_index_at(offset)?;
+        let line = parsed.resolve_line(idx, &self.content);
         let contains_offset = |p: &InlinePair| {
             is_bracket_link(&self.content, p)
                 && offset >= p.open_delim.start
                 && offset <= p.close_delim.end
         };
         let pair = line.inline_pairs().find(contains_offset).or_else(|| {
-            multiline_pairs_on_line(&self.content, &parsed, line)
+            multiline_pairs_on_line(&self.content, &parsed, idx, &line)
                 .into_iter()
                 .find(contains_offset)
         })?;
@@ -1452,16 +1544,16 @@ impl DocumentTab {
             }
         } else {
             let url = parsed
-                .lines_overlapping(pair.inner.clone())
-                .iter()
-                .find_map(|line| {
+                .overlapping_line_span(pair.inner.clone(), 0)
+                .find_map(|idx| {
+                    let line = parsed.resolve_line(idx, &self.content);
                     line.link_hits_arc()?.iter().find_map(|(range, url)| {
-                        let range = range.to_abs(line.source.start);
+                        let range = range.to_abs(line.source_start());
                         (range.start >= pair.inner.start && range.end <= pair.inner.end)
-                            .then_some(url)
+                            .then(|| url.to_string())
                     })
                 })?;
-            (url.to_string(), String::new())
+            (url, String::new())
         };
         let label_range = pair.open_delim.end..pair.close_delim.start;
         Some(EditableLink {
@@ -1666,10 +1758,13 @@ mod tests {
 
     fn display(tab: &mut DocumentTab) -> String {
         let parsed = tab.parsed();
-        parsed
-            .lines
-            .iter()
-            .map(|l| l.display_text(&tab.content))
+        (0..parsed.lines.len())
+            .map(|i| {
+                parsed
+                    .resolve_line(i, &tab.content)
+                    .display_text(&tab.content)
+                    .to_string()
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -1707,10 +1802,9 @@ mod tests {
         assert_eq!(display(&mut tab), "Herld");
         assert!(!tab.content.contains("***"));
         let parsed = tab.parsed();
-        assert!(parsed.lines[0]
-            .inline_pairs()
-            .any(|p| p.kind == InlineTagKind::Bold));
-        assert!(parsed.lines[0]
+        let line0 = parsed.resolve_line(0, &tab.content);
+        assert!(line0.inline_pairs().any(|p| p.kind == InlineTagKind::Bold));
+        assert!(line0
             .inline_pairs()
             .any(|p| p.kind == InlineTagKind::Italic));
     }
@@ -1967,7 +2061,9 @@ mod tests {
         type_text(&mut tab, "_");
         assert_eq!(tab.content, "_he\\_llo_");
         assert_eq!(display(&mut tab), "he_llo");
-        assert!(tab.parsed().lines[0]
+        let parsed = tab.parsed();
+        assert!(parsed
+            .resolve_line(0, &tab.content)
             .inline_pairs()
             .any(|p| p.kind == InlineTagKind::Italic));
 
@@ -1976,7 +2072,9 @@ mod tests {
         type_text(&mut tab2, "_");
         assert_eq!(tab2.content, "__he\\_llo__");
         assert_eq!(display(&mut tab2), "he_llo");
-        assert!(tab2.parsed().lines[0]
+        let parsed2 = tab2.parsed();
+        assert!(parsed2
+            .resolve_line(0, &tab2.content)
             .inline_pairs()
             .any(|p| p.kind == InlineTagKind::Bold));
 

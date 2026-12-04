@@ -173,6 +173,7 @@ impl LiteMarkApp {
             return false;
         }
         let parsed = self.wysiwyg_parsed();
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let mut paint = self.editor_paint.borrow_mut();
         if paint.painted_len != key.3
             || paint.painted_selection != key.2
@@ -180,7 +181,7 @@ impl LiteMarkApp {
         {
             return false;
         }
-        let row_y = paint.row_y_for_offset(cursor, parsed.as_deref());
+        let row_y = paint.row_y_for_offset(cursor, parsed.as_deref(), content);
         let view = self.editor_scroll.bounds();
         let mut scrolled = false;
         if let Some((row_top, row_height)) = row_y {
@@ -210,8 +211,11 @@ impl LiteMarkApp {
             return false;
         };
         let parsed = self.wysiwyg_parsed();
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let mut paint = self.editor_paint.borrow_mut();
-        let Some((row_top, row_height)) = paint.row_y_for_offset(cursor, parsed.as_deref()) else {
+        let Some((row_top, row_height)) =
+            paint.row_y_for_offset(cursor, parsed.as_deref(), content)
+        else {
             return false;
         };
         let view = self.editor_scroll.bounds();
@@ -250,8 +254,10 @@ impl LiteMarkApp {
             return false;
         };
         let parsed = self.wysiwyg_parsed();
+        let content = self.active_tab().map(DocumentTab::tab_text);
         let mut paint = self.editor_paint.borrow_mut();
-        let Some((row_top, row_height)) = paint.row_y_for_offset(start, parsed.as_deref()) else {
+        let Some((row_top, row_height)) = paint.row_y_for_offset(start, parsed.as_deref(), content)
+        else {
             return false;
         };
         let view = self.editor_scroll.bounds();

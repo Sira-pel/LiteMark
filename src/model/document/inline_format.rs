@@ -101,8 +101,8 @@ impl DocumentTab {
                 let word_end = crate::model::text_ops::word_right(&self.content, cursor);
                 let line_s = home_offset(&self.content, cursor);
                 let line_e = parsed
-                    .line_at_offset(cursor)
-                    .map(|line| visible_line_end(line, self.view_mode))
+                    .resolve_line_at_offset(cursor, &self.content)
+                    .map(|line| visible_line_end(&line, self.view_mode))
                     .unwrap_or_else(|| line_end(&self.content, cursor));
                 let w_start = word_start.max(line_s);
                 let w_end = word_end.min(line_e);
@@ -324,12 +324,12 @@ impl DocumentTab {
             let mut candidate_ranges: Vec<Range<usize>> = Vec::new();
 
             for pline in parsed.lines_overlapping(range.clone()) {
-                let line_start = range.start.max(pline.source.start);
-                let line_end = range.end.min(pline.source.end);
+                let line_start = range.start.max(pline.source_start());
+                let line_end = range.end.min(pline.source_end());
                 if line_start >= line_end {
                     continue;
                 }
-                match &pline.kind {
+                match pline.kind() {
                     // Code block bodies show markers literally, so a select-all
                     // toggle leaves them alone like the fences around them.
                     LineKind::TableDelimiter
@@ -339,45 +339,45 @@ impl DocumentTab {
                     | LineKind::Frontmatter { .. } => {
                         continue;
                     }
-                    LineKind::TableRow { ref body, .. } => {
-                        let TableRowBody {
-                            cells, raw_cells, ..
-                        } = &**body;
-                        let cell_ranges = if raw_cells.is_empty() {
-                            cells
-                        } else {
-                            raw_cells
-                        };
-                        for c_range in cell_ranges {
-                            let c_start = range.start.max(c_range.start);
-                            let c_end = range.end.min(c_range.end);
-                            if c_start >= c_end {
-                                continue;
+                    LineKind::TableRow { .. } => {
+                        if let Some(row) = parsed.table_row_ref(pline) {
+                            let cell_ranges = if row.raw_cells_rel.is_empty() {
+                                row.cells_rel
+                            } else {
+                                row.raw_cells_rel
+                            };
+                            for rel in cell_ranges {
+                                let c_range = rel.to_abs(row.line_start);
+                                let c_start = range.start.max(c_range.start);
+                                let c_end = range.end.min(c_range.end);
+                                if c_start >= c_end {
+                                    continue;
+                                }
+                                let slice = &self.content[c_start..c_end];
+                                let trimmed = slice.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let lead = slice.len() - slice.trim_start().len();
+                                let trail = slice.len() - slice.trim_end().len();
+                                let part_start = c_start + lead;
+                                let part_end = c_end - trail;
+                                candidate_ranges.push(part_start..part_end);
                             }
-                            let slice = &self.content[c_start..c_end];
-                            let trimmed = slice.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            let lead = slice.len() - slice.trim_start().len();
-                            let trail = slice.len() - slice.trim_end().len();
-                            let part_start = c_start + lead;
-                            let part_end = c_end - trail;
-                            candidate_ranges.push(part_start..part_end);
                         }
                     }
                     _ => {
-                        let content_start = pline.prefix_end().max(pline.source.start);
+                        let content_start = pline.prefix_end().max(pline.source_start());
                         // A heading's closing-hash run (`# Title #`) is hidden
                         // syntax; wrapping it would make the `#` visible text.
-                        let content_end = match pline.kind {
+                        let content_end = match pline.kind() {
                             LineKind::Heading { .. } => {
-                                let text = self.content[pline.source.clone()]
-                                    .trim_end_matches(['\n', '\r']);
+                                let text =
+                                    self.content[pline.source()].trim_end_matches(['\n', '\r']);
                                 crate::markdown::parser::atx_content_range(text)
-                                    .map_or(pline.source.end, |c| pline.source.start + c.end)
+                                    .map_or(pline.source_end(), |c| pline.source_start() + c.end)
                             }
-                            _ => pline.source.end,
+                            _ => pline.source_end(),
                         };
                         let l_start = range.start.max(content_start);
                         let l_end = range.end.min(content_end);
@@ -520,16 +520,11 @@ impl DocumentTab {
                         let close_line = parsed
                             .line_index_at(p_end.saturating_sub(1).max(p.open_delim.start))
                             .unwrap_or(open_line);
-                        for (k, line) in parsed
-                            .lines
-                            .iter()
-                            .enumerate()
-                            .take(close_line + 1)
-                            .skip(open_line)
-                        {
-                            let body_start = line.prefix_end().max(line.source.start);
-                            let body_end = (line.source.start + line.content_end as usize)
-                                .min(line.source.end);
+                        for k in open_line..=close_line.min(parsed.lines.len().saturating_sub(1)) {
+                            let line = parsed.resolve_line(k, &self.content);
+                            let body_start = line.prefix_end().max(line.source_start());
+                            let body_end = (line.source_start() + line.content_end() as usize)
+                                .min(line.source_end());
                             let seg_start = p.open_delim.start.max(body_start);
                             let seg_end = p_end.min(body_end);
                             if seg_start >= seg_end {
@@ -598,7 +593,8 @@ impl DocumentTab {
                                 item.selected.clone().unwrap_or(anchor.start..anchor.start);
                             let p_start = p_range.start;
                             let p_end = p_range.end;
-                            let pline = parsed.line_at_offset(anchor.start)?;
+                            let pline =
+                                parsed.resolve_line_at_offset(anchor.start, &self.content)?;
 
                             let seed = match &item.ml_cover {
                                 Some(cover) if item.selected.is_some() => {
@@ -607,7 +603,8 @@ impl DocumentTab {
                                 Some(cover) => cover.clone(),
                                 None => p_start..p_end,
                             };
-                            let mut group_pairs = collect_group_pairs(&parsed, seed.clone());
+                            let mut group_pairs =
+                                collect_group_pairs(&parsed, &self.content, seed.clone());
 
                             let (mut replace_start, mut replace_end) = if group_pairs.is_empty() {
                                 (seed.start, seed.end)
@@ -630,7 +627,7 @@ impl DocumentTab {
                                 (replace_start, replace_end) = expand_replace_to_matching_neighbors(
                                     &self.content,
                                     &parsed,
-                                    pline,
+                                    &pline,
                                     p_start..p_end,
                                     replace_start..replace_end,
                                     tag_kind,
@@ -642,6 +639,7 @@ impl DocumentTab {
                             // delimiters so they are rewritten instead of kept as text.
                             add_contained_pairs(
                                 &parsed,
+                                &self.content,
                                 replace_start..replace_end,
                                 &mut group_pairs,
                             );
@@ -666,13 +664,21 @@ impl DocumentTab {
                                     .flat_map(|p| [p.open_delim.clone(), p.close_delim.clone()])
                                     .collect();
                                 skip.extend(item.ml_skips.iter().cloned());
-                                let segs: Vec<AbsStyledSegment> = parsed
-                                    .lines_overlapping(replace_start..replace_end)
-                                    .iter()
-                                    .flat_map(|l| l.abs_styled_segments())
-                                    .collect();
-                                let mut local_pairs =
-                                    nearby_pair_refs(&parsed, replace_start..replace_end);
+                                let mut segs: Vec<AbsStyledSegment> = Vec::new();
+                                for idx in
+                                    parsed.overlapping_line_span(replace_start..replace_end, 0)
+                                {
+                                    segs.extend(
+                                        parsed
+                                            .resolve_line(idx, &self.content)
+                                            .abs_styled_segments(),
+                                    );
+                                }
+                                let mut local_pairs = nearby_pair_refs(
+                                    &parsed,
+                                    &self.content,
+                                    replace_start..replace_end,
+                                );
                                 local_pairs.extend(touched_ml_pairs.iter().cloned());
                                 let toggle = item.selected.is_some().then_some((tag_kind, on));
                                 collect_rewrite_slices(
@@ -759,7 +765,9 @@ impl DocumentTab {
                     .zip(&can_format)
                     .filter_map(|(it, ok)| if *ok { it.selected.as_ref() } else { None })
                     .all(|p_range| {
-                        let Some(pline) = parsed.line_at_offset(p_range.start) else {
+                        let Some(pline) =
+                            parsed.resolve_line_at_offset(p_range.start, &self.content)
+                        else {
                             return false;
                         };
                         let mut segs = pline.abs_styled_segments().filter(|s| {
@@ -921,32 +929,35 @@ impl DocumentTab {
                 let p_end = p_range.end;
                 let part_text = &self.content[p_start..p_end];
 
-                let (has_format, edit_range, unwrapped_text, split_inner) = if tag_kind
-                    == InlineTagKind::Link
-                {
-                    if let Some(inner) = is_single_link(part_text) {
-                        (true, p_start..p_end, inner.to_string(), None)
-                    } else if let Some(pair) = line_pair_refs(&parsed, p_start).iter().find(|p| {
-                        p.kind == InlineTagKind::Link
-                            && (p.inner == (p_start..p_end)
-                                || (p.open_delim.start == p_start && p.close_delim.end == p_end))
-                    }) {
-                        (
-                            true,
-                            pair.open_delim.start..pair.close_delim.end,
-                            self.content[pair.inner.clone()].to_string(),
-                            None,
-                        )
-                    } else if let Some((outer_range, inner)) =
-                        unwrap_outer_link(&self.content, p_start, p_end)
-                    {
-                        (true, outer_range, inner, None)
+                let (has_format, edit_range, unwrapped_text, split_inner) =
+                    if tag_kind == InlineTagKind::Link {
+                        if let Some(inner) = is_single_link(part_text) {
+                            (true, p_start..p_end, inner.to_string(), None)
+                        } else if let Some(pair) = line_pair_refs(&parsed, &self.content, p_start)
+                            .iter()
+                            .find(|p| {
+                                p.kind == InlineTagKind::Link
+                                    && (p.inner == (p_start..p_end)
+                                        || (p.open_delim.start == p_start
+                                            && p.close_delim.end == p_end))
+                            })
+                        {
+                            (
+                                true,
+                                pair.open_delim.start..pair.close_delim.end,
+                                self.content[pair.inner.clone()].to_string(),
+                                None,
+                            )
+                        } else if let Some((outer_range, inner)) =
+                            unwrap_outer_link(&self.content, p_start, p_end)
+                        {
+                            (true, outer_range, inner, None)
+                        } else {
+                            (false, p_start..p_end, String::new(), None)
+                        }
                     } else {
                         (false, p_start..p_end, String::new(), None)
-                    }
-                } else {
-                    (false, p_start..p_end, String::new(), None)
-                };
+                    };
 
                 let wrapped_text = format!("{}{}{}", prefix, part_text, suffix);
                 parts.push(InlinePartInfo {
@@ -1063,34 +1074,33 @@ impl DocumentTab {
             let range = self.selection_range();
             let parsed = self.parsed();
 
-            // Check if cursor is currently inside an existing table
-            let in_table = parsed.lines.iter().find(|l| {
-                if let LineKind::TableRow { ref body, .. } = l.kind {
-                    let TableRowBody { table_source, .. } = &**body;
-                    range.start >= table_source.start && range.start <= table_source.end
-                } else {
-                    false
+            // Check if cursor is currently inside an existing table (O(log T)).
+            let table_hit = parsed.line_index_at(range.start).and_then(|line_idx| {
+                let tr_idx = parsed
+                    .meta
+                    .table_ranges
+                    .partition_point(|r| r.end <= line_idx);
+                let tr = parsed.meta.table_ranges.get(tr_idx)?;
+                if line_idx < tr.start || line_idx >= tr.end {
+                    return None;
                 }
+                parsed.lines[tr.clone()].iter().find_map(|l| {
+                    let row = parsed.table_row_ref(l)?;
+                    (range.start >= row.table_source.start && range.start <= row.table_source.end)
+                        .then_some((row.col_count(), row.table_source.end))
+                })
             });
 
-            if let Some(table_line) = in_table {
-                if let LineKind::TableRow { ref body, .. } = table_line.kind {
-                    let TableRowBody {
-                        cells,
-                        table_source,
-                        ..
-                    } = &**body;
-                    let col_count = cells.len().max(2);
-                    let insert_pos = table_source.end;
-                    let nl = self.line_break(insert_pos);
-                    let row_str = format!("{nl}|{}", "  |".repeat(col_count));
-                    self.edit(insert_pos..insert_pos, &row_str);
-                    let target_pos = (insert_pos + nl.len() + 2).min(self.content.len());
-                    self.caret
-                        .move_to(floor_boundary(&self.content, target_pos));
-                    self.refresh_cursor();
-                    return;
-                }
+            if let Some((cols, insert_pos)) = table_hit {
+                let col_count = cols.max(2);
+                let nl = self.line_break(insert_pos);
+                let row_str = format!("{nl}|{}", "  |".repeat(col_count));
+                self.edit(insert_pos..insert_pos, &row_str);
+                let target_pos = (insert_pos + nl.len() + 2).min(self.content.len());
+                self.caret
+                    .move_to(floor_boundary(&self.content, target_pos));
+                self.refresh_cursor();
+                return;
             }
 
             // Outside table: insert clean standard 2-column table template
@@ -1162,8 +1172,9 @@ impl DocumentTab {
     /// True when any text in `range` carries the inline format `kind`.
     pub(super) fn range_has_format(&mut self, range: &Range<usize>, kind: InlineTagKind) -> bool {
         let parsed = self.parsed();
-        parsed.lines_overlapping(range.clone()).iter().any(|line| {
-            let base = line.source.start;
+        parsed.overlapping_line_span(range.clone(), 0).any(|idx| {
+            let line = parsed.resolve_line(idx, &self.content);
+            let base = line.source_start();
             line.styled_segments().iter().any(|seg| {
                 let src = seg.source(base);
                 src.start < range.end
@@ -1204,7 +1215,7 @@ impl DocumentTab {
             !overlapping.is_empty()
                 && overlapping
                     .iter()
-                    .all(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+                    .all(|l| matches!(l.kind(), LineKind::Frontmatter { .. }))
         };
         if all_frontmatter {
             return;
@@ -1221,25 +1232,25 @@ impl DocumentTab {
             let mut win_end = parsed
                 .lines
                 .get((last_idx + 1).min(parsed.lines.len().saturating_sub(1)))
-                .map_or(self.content.len(), |l| l.source.end);
+                .map_or(self.content.len(), |l| l.source_end());
             if let Some(last_line) = parsed.lines.get(last_idx) {
-                if let LineKind::TableRow { ref body, .. } = last_line.kind {
-                    win_end = win_end.max(body.table_source.end);
+                if let Some(row) = parsed.table_row_ref(last_line) {
+                    win_end = win_end.max(row.table_source.end);
                 }
             }
             if win_start == 0
                 && parsed
                     .lines
                     .first()
-                    .is_some_and(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+                    .is_some_and(|l| matches!(l.kind(), LineKind::Frontmatter { .. }))
             {
                 if let Some(fm_last) = parsed
                     .lines
                     .iter()
-                    .take_while(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+                    .take_while(|l| matches!(l.kind(), LineKind::Frontmatter { .. }))
                     .last()
                 {
-                    win_end = win_end.max(fm_last.source.end);
+                    win_end = win_end.max(fm_last.source_end());
                 }
             }
             (
@@ -1283,9 +1294,9 @@ impl DocumentTab {
             .parsed()
             .lines
             .iter()
-            .take_while(|l| matches!(l.kind, LineKind::Frontmatter { .. }))
+            .take_while(|l| matches!(l.kind(), LineKind::Frontmatter { .. }))
             .last()
-            .map_or(0, |l| l.source.end);
+            .map_or(0, |l| l.source_end());
         let clear_start = sel.start.max(fm_end).min(sel.end);
         if clear_start < sel.end {
             let selected = tmp.content[clear_start..sel.end].to_string();
@@ -1387,7 +1398,7 @@ pub(super) fn is_delimiter_markup(s: &str) -> bool {
 
 pub(super) fn covering_span(
     parsed: &ParsedDocument,
-    pline: &ParsedLine,
+    pline: &ResolvedLine,
     seg: &AbsStyledSegment,
 ) -> Option<(usize, usize)> {
     let overlapping: Vec<InlinePair> = pline
@@ -1424,7 +1435,7 @@ pub(super) fn covering_span(
 pub(super) fn expand_replace_to_matching_neighbors(
     content: &str,
     parsed: &ParsedDocument,
-    pline: &ParsedLine,
+    pline: &ResolvedLine,
     p_range: Range<usize>,
     mut replace: Range<usize>,
     tag_kind: InlineTagKind,
@@ -1459,7 +1470,7 @@ pub(super) fn expand_replace_to_matching_neighbors(
         return (replace.start, replace.end);
     }
 
-    let line_start = pline.source.start;
+    let line_start = pline.source_start();
     // The accessor also covers a `# `/`- ` prefix stored as `prefix_hidden`.
     let mut hidden_scratch = [LineRange::new(0, 0); 1];
     let hidden = pline.hidden_ranges_slice(&mut hidden_scratch);
@@ -1517,21 +1528,33 @@ pub(super) fn span_open_start(_parsed: &ParsedDocument, pair: &InlinePair) -> us
     pair.group_open_start
 }
 
-pub(super) fn nearby_pair_refs(parsed: &ParsedDocument, range: Range<usize>) -> Vec<InlinePair> {
-    parsed
-        .lines_near(range)
-        .iter()
-        .flat_map(|l| l.inline_pairs())
-        .collect()
+pub(super) fn nearby_pair_refs(
+    parsed: &ParsedDocument,
+    content: &str,
+    range: Range<usize>,
+) -> Vec<InlinePair> {
+    let mut out = Vec::new();
+    for idx in parsed.overlapping_line_span(range, 1) {
+        out.extend(parsed.resolve_line(idx, content).inline_pairs());
+    }
+    out
 }
 
 /// A code line that comes from indentation, not from inside a fence.
 pub(super) fn is_indented_code(parsed: &ParsedDocument, line: &ParsedLine) -> bool {
-    matches!(line.kind, LineKind::CodeLine)
-        && !parsed
-            .code_blocks
-            .iter()
-            .any(|(open, close)| line.source.start >= open.start && line.source.start <= close.end)
+    if !matches!(line.kind(), LineKind::CodeLine) {
+        return false;
+    }
+    let start = line.source_start();
+    let idx = parsed
+        .code_blocks
+        .partition_point(|(open, _)| (open.start as usize) <= start);
+    if let Some((open, close)) = idx.checked_sub(1).and_then(|i| parsed.code_blocks.get(i)) {
+        if start >= open.start as usize && start <= close.end as usize {
+            return false;
+        }
+    }
+    true
 }
 
 /// The indented code block around `offset`: its consecutive code lines plus
@@ -1541,13 +1564,13 @@ pub(super) fn indented_code_block_at(
     parsed: &ParsedDocument,
     offset: usize,
 ) -> Option<&[ParsedLine]> {
-    let at = parsed.line_at_offset(offset)?.line_index as usize;
+    let at = parsed.line_index_at(offset)?;
     let lines = &parsed.lines;
     let code = |index: usize| is_indented_code(parsed, &lines[index]);
     if !code(at) {
         return None;
     }
-    let blank = |index: usize| matches!(lines[index].kind, LineKind::Empty);
+    let blank = |index: usize| matches!(lines[index].kind(), LineKind::Empty);
     let mut first = at;
     let mut probe = at;
     while probe > 0 && (code(probe - 1) || blank(probe - 1)) {
@@ -1567,9 +1590,13 @@ pub(super) fn indented_code_block_at(
     Some(&lines[first..=last])
 }
 
-pub(super) fn line_pair_refs(parsed: &ParsedDocument, offset: usize) -> Vec<InlinePair> {
+pub(super) fn line_pair_refs(
+    parsed: &ParsedDocument,
+    content: &str,
+    offset: usize,
+) -> Vec<InlinePair> {
     parsed
-        .line_at_offset(offset)
+        .resolve_line_at_offset(offset, content)
         .map(|l| l.inline_pairs().collect())
         .unwrap_or_default()
 }
@@ -1587,7 +1614,7 @@ pub(super) fn pair_refs_at(
         .into_iter()
         .filter(|p| offset >= p.open_delim.start && offset <= span_close_end(parsed, p))
         .collect();
-    pairs.extend(line_pair_refs(parsed, offset));
+    pairs.extend(line_pair_refs(parsed, content, offset));
     pairs
 }
 
@@ -1599,7 +1626,7 @@ pub(super) fn pair_id(p: &InlinePair) -> (usize, usize, InlineTagKind) {
 /// different lines have disjoint source ranges, so a document-wide expansion
 /// is the union of per-line expansions.
 pub(super) fn expand_line_group_pairs(
-    line: &ParsedLine,
+    line: &ResolvedLine,
     parsed: &ParsedDocument,
     range: Range<usize>,
     group_pairs: &mut Vec<InlinePair>,
@@ -1641,26 +1668,30 @@ pub(super) fn expand_line_group_pairs(
     }
 }
 
-pub(super) fn collect_group_pairs(parsed: &ParsedDocument, range: Range<usize>) -> Vec<InlinePair> {
-    let lines = parsed.lines_near(range.clone());
-    let mut group_pairs =
-        Vec::with_capacity(lines.iter().map(|l| l.line_inline_pairs().len()).sum());
-    let mut seen = HashSet::with_capacity(group_pairs.capacity());
-    for line in lines {
-        expand_line_group_pairs(line, parsed, range.clone(), &mut group_pairs, &mut seen);
+pub(super) fn collect_group_pairs(
+    parsed: &ParsedDocument,
+    content: &str,
+    range: Range<usize>,
+) -> Vec<InlinePair> {
+    let mut group_pairs = Vec::new();
+    let mut seen = HashSet::new();
+    for idx in parsed.overlapping_line_span(range.clone(), 1) {
+        let line = parsed.resolve_line(idx, content);
+        expand_line_group_pairs(&line, parsed, range.clone(), &mut group_pairs, &mut seen);
     }
     group_pairs
 }
 
 pub(super) fn add_contained_pairs(
     parsed: &ParsedDocument,
+    content: &str,
     replace: Range<usize>,
     group_pairs: &mut Vec<InlinePair>,
 ) {
     let mut seen: HashSet<(usize, usize, InlineTagKind)> =
         group_pairs.iter().map(pair_id).collect();
-    for line in parsed.lines_near(replace.clone()) {
-        for p in line.inline_pairs() {
+    for idx in parsed.overlapping_line_span(replace.clone(), 1) {
+        for p in parsed.resolve_line(idx, content).inline_pairs() {
             if p.kind == InlineTagKind::Link {
                 continue;
             }
@@ -1682,18 +1713,18 @@ pub(super) fn parsed_line_col(
     offset: usize,
 ) -> (usize, usize) {
     let offset = crate::model::text_ops::floor_char_boundary(content, offset.min(content.len()));
-    let idx = parsed.lines.partition_point(|l| l.source.start <= offset);
+    let idx = parsed.lines.partition_point(|l| l.source_start() <= offset);
     let Some(line) = idx.checked_sub(1).map(|i| &parsed.lines[i]) else {
         return line_col(content, offset);
     };
-    let end = offset.min(line.source.end);
-    (idx, content[line.source.start..end].chars().count() + 1)
+    let end = offset.min(line.source_end());
+    (idx, content[line.source_start()..end].chars().count() + 1)
 }
 
 /// The next source position at or after `pos` that is not inside a hidden
 /// (WYSIWYG-invisible) range.
-pub(super) fn next_visible_pos(parsed: &ParsedDocument, mut pos: usize) -> usize {
-    while let Some(r) = hidden_range_at(parsed, pos, |r| pos >= r.start && pos < r.end) {
+pub(super) fn next_visible_pos(parsed: &ParsedDocument, content: &str, mut pos: usize) -> usize {
+    while let Some(r) = hidden_range_at(parsed, content, pos, |r| pos >= r.start && pos < r.end) {
         pos = r.end;
     }
     pos
@@ -1703,11 +1734,12 @@ pub(super) fn next_visible_pos(parsed: &ParsedDocument, mut pos: usize) -> usize
 /// Hidden ranges never cover the newline, so the line is enough.
 pub(super) fn hidden_range_at(
     parsed: &ParsedDocument,
+    content: &str,
     pos: usize,
     pred: impl Fn(&std::ops::Range<usize>) -> bool,
 ) -> Option<std::ops::Range<usize>> {
     parsed
-        .line_at_offset(pos)?
+        .resolve_line_at_offset(pos, content)?
         .hidden_ranges_abs()
         .find(|r| pred(r))
 }

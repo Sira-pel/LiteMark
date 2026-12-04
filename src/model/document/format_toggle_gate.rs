@@ -62,10 +62,11 @@ fn observe(content: &str) -> Observed {
     let parsed = parse_document(content);
     let mut display_len = 0usize;
     let mut flags = String::new();
-    for (li, line) in parsed.lines.iter().enumerate() {
+    for li in 0..parsed.lines.len() {
+        let line = parsed.resolve_line(li, content);
         display_len += line.display_len();
         for seg in line.styled_segments() {
-            let src = seg.source(line.source.start);
+            let src = seg.source(line.source_start());
             let text = content.get(src.start..src.end).unwrap_or("");
             let link = line.segment_link_url(seg).unwrap_or("-");
             flags.push_str(&format!(
