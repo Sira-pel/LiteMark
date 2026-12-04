@@ -723,7 +723,7 @@ impl DocumentTab {
     /// Replace a WYSIWYG selection that overlaps inline markers or links by
     /// rewriting the surrounding spans so unselected text keeps its formats
     /// (`**He**Xld`, `[hel](url)rld`, etc.).
-    pub(super) fn replace_wysiwyg_selection(&mut self, range: Range<usize>, text: &str) -> bool {
+    pub(crate) fn replace_wysiwyg_selection(&mut self, range: Range<usize>, text: &str) -> bool {
         self.replace_wysiwyg_selection_impl(range, text, false, text.is_empty())
     }
 

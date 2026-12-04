@@ -230,6 +230,36 @@ fn committing_ime_punctuation_replaces_the_preedit_literally() {
 }
 
 #[std_test]
+fn committing_ime_bracket_preserves_wysiwyg_link_labels() {
+    let url = "https://example.com";
+    for content in [
+        "[label](https://example.com)",
+        "**[label](https://example.com)**",
+        "[label][dest]\n\n[dest]: https://example.com",
+    ] {
+        let cursor = content.find("label").unwrap() + 2;
+        let (view, mut cx) = cx_new_wysiwyg(content, cursor);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.replace_and_mark_text_in_range(None, "x", None, window, cx);
+                let marked = app.marked_text_range(window, cx).unwrap();
+                app.replace_text_in_range(Some(marked), "]", window, cx);
+
+                let tab = app.active_tab().unwrap();
+                let parsed = crate::markdown::parse_document(&tab.content);
+                let line = parsed.resolve_line(0, &tab.content);
+                assert_eq!(line.display_text(&tab.content), "la]bel", "{content}");
+                assert!(line
+                    .link_hits()
+                    .iter()
+                    .any(|(_, target)| target.as_ref() == url));
+                assert!(tab.marked_range.is_none());
+            });
+        });
+    }
+}
+
+#[std_test]
 fn platform_newline_replaces_the_requested_utf16_range() {
     let (view, mut cx) = cx_new_wysiwyg("🦀 text\r\nsecond", 0);
     cx.update(|window, cx| {

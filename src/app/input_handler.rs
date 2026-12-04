@@ -189,6 +189,7 @@ impl EntityInputHandler for LiteMarkApp {
         let composing = self
             .active_tab()
             .is_some_and(|tab| tab.marked_range.is_some() || tab.ime_opened_line.is_some());
+        let mode = self.effective_view_mode();
         if composing || (text == "\n" && range_utf16.is_some()) {
             // Platform replacements already specify the text and destination.
             // Key-driven pairing, list continuation, and block insertion would
@@ -199,7 +200,18 @@ impl EntityInputHandler for LiteMarkApp {
                 } else {
                     text
                 };
-                tab.edit(range, replacement);
+                // A changed composition still needs WYSIWYG's selection rules
+                // to preserve enclosing links and inline formatting.
+                let applied = composing
+                    && mode == ViewMode::Wysiwyg
+                    && !range.is_empty()
+                    && !text.is_empty()
+                    && !text.contains(['\r', '\n'])
+                    && tab.content.get(range.clone()) != Some(replacement)
+                    && tab.replace_wysiwyg_selection(range.clone(), replacement);
+                if !applied {
+                    tab.edit(range, replacement);
+                }
                 if composing {
                     if text.is_empty() {
                         tab.cancel_picture_ime_line();
@@ -216,7 +228,6 @@ impl EntityInputHandler for LiteMarkApp {
         }
 
         // 1. In WYSIWYG mode, preserve block prefixes when typing at start of line
-        let mode = self.effective_view_mode();
         if mode == ViewMode::Wysiwyg && range.is_empty() && text != "\n" {
             let cursor = range.start;
             if let Some(tab) = self.active_tab_mut() {
