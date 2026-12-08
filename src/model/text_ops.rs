@@ -796,16 +796,13 @@ pub fn line_start(content: &str, line_1: usize) -> usize {
     let mut line = 1usize;
     let mut index = 0usize;
     let bytes = content.as_bytes();
-    while index < bytes.len() {
-        let ending = line_ending_len(content, index);
-        if ending > 0 {
-            line += 1;
-            index += ending;
-            if line == line_1 {
-                return index;
-            }
-        } else {
-            index += 1;
+    while let Some(rel) = memchr::memchr2(b'\n', b'\r', &bytes[index..]) {
+        let at = index + rel;
+        let crlf = bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n');
+        index = at + 1 + usize::from(crlf);
+        line += 1;
+        if line == line_1 {
+            return index;
         }
     }
     content.len()
@@ -1138,9 +1135,11 @@ pub fn find_matches(content: &str, term: &str, match_case: bool) -> Vec<Range<us
         return Vec::new();
     }
     if match_case {
+        let finder = memchr::memmem::Finder::new(term.as_bytes());
+        let bytes = content.as_bytes();
         let mut hits = Vec::new();
         let mut from = 0usize;
-        while let Some(rel) = content[from..].find(term) {
+        while let Some(rel) = finder.find(&bytes[from..]) {
             let start = from + rel;
             let end = start + term.len();
             hits.push(start..end);
@@ -1162,6 +1161,8 @@ pub fn find_matches_lowered(content: &str, needle: &str) -> Vec<Range<usize>> {
     let mut start = 0usize;
     let first_ch = needle.chars().next().unwrap();
     if first_ch.is_ascii() {
+        let nb = needle.as_bytes();
+        let needle_ascii = nb.is_ascii();
         let lower = first_ch as u8;
         let upper = lower.to_ascii_uppercase();
         // Only two non-ASCII Unicode scalar values lowercase to a sequence
@@ -1185,10 +1186,41 @@ pub fn find_matches_lowered(content: &str, needle: &str) -> Vec<Range<usize>> {
                 break;
             };
             let pos = start + rel;
+            if needle_ascii && bytes[pos] < 0x80 {
+                let mut j = 1usize;
+                let mut saw_non_ascii = false;
+                let mut mismatch = false;
+                while j < nb.len() {
+                    let Some(&b) = bytes.get(pos + j) else {
+                        mismatch = true;
+                        break;
+                    };
+                    if b >= 0x80 {
+                        saw_non_ascii = true;
+                        break;
+                    }
+                    if b.to_ascii_lowercase() != nb[j] {
+                        mismatch = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if !saw_non_ascii {
+                    if !mismatch {
+                        hits.push(pos..pos + nb.len());
+                        start = pos + nb.len();
+                    } else {
+                        start = pos + 1;
+                    }
+                    continue;
+                }
+            }
             let rest = &content[pos..];
             if let Some(len) = caseless_match_len(rest, needle) {
                 hits.push(pos..pos + len);
                 start = pos + len;
+            } else if bytes[pos] < 0x80 {
+                start = pos + 1;
             } else {
                 start = pos + rest.chars().next().map_or(1, char::len_utf8);
             }
@@ -1214,6 +1246,12 @@ pub(super) struct Matcher {
     term: String,
     needle: String,
     match_case: bool,
+    finder: Option<memchr::memmem::Finder<'static>>,
+    first_is_ascii: bool,
+    needle_ascii: bool,
+    first_lower: u8,
+    first_upper: u8,
+    extra_lead: Option<u8>,
 }
 
 impl Matcher {
@@ -1226,10 +1264,39 @@ impl Matcher {
         if term.is_empty() || (!match_case && needle.is_empty()) {
             return None;
         }
+        let finder = if match_case {
+            Some(memchr::memmem::Finder::new(term.as_bytes()).into_owned())
+        } else {
+            None
+        };
+        let first_ch = needle.chars().next();
+        let first_is_ascii = first_ch.is_some_and(|c| c.is_ascii());
+        let first_lower = if first_is_ascii {
+            first_ch.unwrap() as u8
+        } else {
+            0
+        };
+        let first_upper = first_lower.to_ascii_uppercase();
+        let extra_lead = if first_is_ascii {
+            match first_lower {
+                b'i' => Some(0xC4u8),
+                b'k' => Some(0xE2u8),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let needle_ascii = !match_case && needle.is_ascii();
         Some(Self {
             term: term.to_string(),
             needle,
             match_case,
+            finder,
+            first_is_ascii,
+            needle_ascii,
+            first_lower,
+            first_upper,
+            extra_lead,
         })
     }
 
@@ -1254,32 +1321,66 @@ impl Matcher {
 
     pub(super) fn next(&self, content: &str, from: usize) -> Option<Range<usize>> {
         if self.match_case {
-            let rel = content.get(from..)?.find(&self.term)?;
+            let bytes = content.as_bytes().get(from..)?;
+            let rel = self.finder.as_ref()?.find(bytes)?;
             let start = from + rel;
             return Some(start..start + self.term.len());
         }
-        // Same scan as `find_matches_lowered`, stopping at the first hit.
+        let bytes = content.as_bytes();
         let mut start = from;
-        while start < content.len() {
-            let rest = &content[start..];
-            // Skip to a byte that can begin a match when that is cheap.
-            let first = self.needle.chars().next()?;
-            if first.is_ascii() {
-                let lower = first as u8;
-                let upper = lower.to_ascii_uppercase();
-                let extra_lead = match lower {
-                    b'i' => Some(0xC4u8),
-                    b'k' => Some(0xE2u8),
-                    _ => None,
-                };
-                let bytes = rest.as_bytes();
-                let rel = match extra_lead {
-                    Some(lead) => memchr::memchr3(lower, upper, lead, bytes),
-                    None if lower == upper => memchr::memchr(lower, bytes),
-                    None => memchr::memchr2(lower, upper, bytes),
+        if self.first_is_ascii {
+            let nb = self.needle.as_bytes();
+            while start < bytes.len() {
+                let rel = match self.extra_lead {
+                    Some(lead) => {
+                        memchr::memchr3(self.first_lower, self.first_upper, lead, &bytes[start..])
+                    }
+                    None if self.first_lower == self.first_upper => {
+                        memchr::memchr(self.first_lower, &bytes[start..])
+                    }
+                    None => memchr::memchr2(self.first_lower, self.first_upper, &bytes[start..]),
                 }?;
-                start += rel;
+                let pos = start + rel;
+                if self.needle_ascii && bytes[pos] < 0x80 {
+                    let mut j = 1usize;
+                    let mut saw_non_ascii = false;
+                    let mut mismatch = false;
+                    while j < nb.len() {
+                        let Some(&b) = bytes.get(pos + j) else {
+                            mismatch = true;
+                            break;
+                        };
+                        if b >= 0x80 {
+                            saw_non_ascii = true;
+                            break;
+                        }
+                        if b.to_ascii_lowercase() != nb[j] {
+                            mismatch = true;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if !saw_non_ascii {
+                        if !mismatch {
+                            return Some(pos..pos + nb.len());
+                        }
+                        start = pos + 1;
+                        continue;
+                    }
+                }
+                let rest = &content[pos..];
+                if let Some(len) = caseless_match_len(rest, &self.needle) {
+                    return Some(pos..pos + len);
+                }
+                start = if bytes[pos] < 0x80 {
+                    pos + 1
+                } else {
+                    pos + rest.chars().next().map_or(1, char::len_utf8)
+                };
             }
+            return None;
+        }
+        while start < content.len() {
             let rest = &content[start..];
             if let Some(len) = caseless_match_len(rest, &self.needle) {
                 return Some(start..start + len);
@@ -1596,6 +1697,7 @@ pub fn visual_rows_tabbed(
 
 /// Like `visual_rows_tabbed`, but `wrap_cols` is a width budget in the units
 /// of `widths`, so narrow letters pack more to a row than wide ones.
+#[cfg(test)]
 pub fn visual_rows_measured(
     content: &str,
     wrap_cols: usize,
@@ -1638,10 +1740,7 @@ pub(crate) fn line_start_at(content: &str, at: usize) -> usize {
     if at < bytes.len() && bytes[at] == b'\n' && at > 0 && bytes[at - 1] == b'\r' {
         at -= 1;
     }
-    bytes[..at]
-        .iter()
-        .rposition(|&b| b == b'\n' || b == b'\r')
-        .map_or(0, |i| i + 1)
+    memchr::memrchr2(b'\n', b'\r', &bytes[..at]).map_or(0, |i| i + 1)
 }
 
 /// `rows` (the rows of the text before an edit) brought up to date after
@@ -2546,6 +2645,7 @@ fn count_wrapped_line(
     }
 }
 
+#[cfg(test)]
 pub fn visual_row_count_measured(
     content: &str,
     wrap_cols: usize,
@@ -2578,8 +2678,56 @@ pub fn visual_row_count_measured(
     count
 }
 
+/// Number of wrapped rows for a single line guaranteed to contain no `\n`/`\r`.
+#[inline]
+pub fn visual_row_count_single_line_measured(
+    line: &str,
+    wrap_cols: usize,
+    tab_width: usize,
+    widths: &CharWidths,
+) -> usize {
+    if wrap_cols == 0 || wrap_cols == usize::MAX || line.is_empty() {
+        return 1;
+    }
+    count_wrapped_line(line, 0, line.len(), wrap_cols, tab_width, widths).max(1)
+}
+
+/// Wrapped row spans for a single line (no `\n`/`\r`), returning `None` with
+/// zero heap allocations when the line fits on a single row.
+#[inline]
+pub fn visual_rows_single_line_if_wrapped(
+    line: &str,
+    wrap_cols: usize,
+    tab_width: usize,
+    widths: &CharWidths,
+) -> Option<Vec<(usize, usize)>> {
+    if wrap_cols == 0
+        || wrap_cols == usize::MAX
+        || line.is_empty()
+        || fits_one_row(line, 0, line.len(), wrap_cols, tab_width, widths)
+    {
+        return None;
+    }
+    let mut first: Option<(usize, usize)> = None;
+    let mut rows: Option<Vec<(usize, usize)>> = None;
+    for_each_wrapped(line, 0, line.len(), wrap_cols, tab_width, widths, |row| {
+        if let Some(vec) = rows.as_mut() {
+            vec.push(row);
+        } else if let Some(prev) = first {
+            let mut vec = Vec::with_capacity(4);
+            vec.push(prev);
+            vec.push(row);
+            rows = Some(vec);
+        } else {
+            first = Some(row);
+        }
+    });
+    rows
+}
+
 /// A line of `n` bytes has at most `n` chars, each at most `widths.max` wide,
 /// so it fits unless a tab widens it.
+#[inline]
 fn fits_one_row(
     content: &str,
     start: usize,
@@ -2589,7 +2737,7 @@ fn fits_one_row(
     widths: &CharWidths,
 ) -> bool {
     (end - start).saturating_mul(widths.max) <= wrap_cols
-        && (tab_width == 0 || !content[start..end].contains('\t'))
+        && (tab_width == 0 || memchr::memchr(b'\t', &content.as_bytes()[start..end]).is_none())
 }
 
 /// Width of each char in the units of a wrap budget. `uniform` is one unit
@@ -2706,6 +2854,7 @@ fn joins_previous(prev: char, ch: char) -> bool {
         || prev == '\u{17D2}'
 }
 
+#[cfg(test)]
 fn push_wrapped(
     rows: &mut Vec<(usize, usize)>,
     content: &str,
@@ -2756,72 +2905,78 @@ fn for_each_wrapped(
         return;
     }
     let bytes = content.as_bytes();
-    // Fast path for ASCII lines: avoids UTF-8 decoding, Khmer/combining-mark
-    // cluster checks, and reverse whitespace scanning (tracks last whitespace
-    // during the single forward scan). Exact parity with `char::is_whitespace`
-    // for all ASCII bytes (including 0x0B vertical tab and 0x0C form feed).
-    if bytes[start..end].is_ascii() {
-        let ascii = &widths.ascii;
-        let stop = tab_width * widths.unit;
-        let mut pos = start;
-        if tab_width == 0 {
-            while pos < end {
-                let mut col = 0usize;
-                let mut i = pos;
-                let mut last_ws_end = 0usize;
-                while i < end {
-                    let b = bytes[i];
-                    let width = usize::from(ascii[b as usize]);
-                    if col + width > wrap_cols && i > pos {
-                        break;
-                    }
-                    col += width;
-                    i += 1;
-                    if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
-                        last_ws_end = i;
-                    }
+    // Fused ASCII fast path: scans bytes once (no upfront `is_ascii()` pass),
+    // avoiding UTF-8 decoding, cluster checks, and reverse whitespace scanning.
+    // On the first non-ASCII byte (including at a row's overflow boundary where
+    // a combining mark could join the preceding char), seamlessly falls through
+    // to the Unicode loop starting at `pos` (the start of the un-emitted row).
+    let ascii = &widths.ascii;
+    let stop = tab_width * widths.unit;
+    let mut pos = start;
+    if tab_width == 0 {
+        'ascii_notab: while pos < end {
+            let mut col = 0usize;
+            let mut i = pos;
+            let mut last_ws_end = 0usize;
+            while i < end {
+                let b = bytes[i];
+                if b >= 0x80 {
+                    break 'ascii_notab;
                 }
-                if i == end {
-                    emit((pos, end));
+                let width = usize::from(ascii[b as usize]);
+                if col + width > wrap_cols && i > pos {
                     break;
                 }
-                let next = if last_ws_end != 0 { last_ws_end } else { i };
-                emit((pos, next));
-                pos = next;
-            }
-        } else {
-            while pos < end {
-                let mut col = 0usize;
-                let mut i = pos;
-                let mut last_ws_end = 0usize;
-                while i < end {
-                    let b = bytes[i];
-                    let width = if b == b'\t' {
-                        stop - col % stop
-                    } else {
-                        usize::from(ascii[b as usize])
-                    };
-                    if col + width > wrap_cols && i > pos {
-                        break;
-                    }
-                    col += width;
-                    i += 1;
-                    if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
-                        last_ws_end = i;
-                    }
+                col += width;
+                i += 1;
+                if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
+                    last_ws_end = i;
                 }
-                if i == end {
-                    emit((pos, end));
-                    break;
-                }
-                let next = if last_ws_end != 0 { last_ws_end } else { i };
-                emit((pos, next));
-                pos = next;
             }
+            if i == end {
+                emit((pos, end));
+                return;
+            }
+            let next = if last_ws_end != 0 { last_ws_end } else { i };
+            emit((pos, next));
+            pos = next;
         }
+    } else {
+        'ascii_tab: while pos < end {
+            let mut col = 0usize;
+            let mut i = pos;
+            let mut last_ws_end = 0usize;
+            while i < end {
+                let b = bytes[i];
+                if b >= 0x80 {
+                    break 'ascii_tab;
+                }
+                let width = if b == b'\t' {
+                    stop - col % stop
+                } else {
+                    usize::from(ascii[b as usize])
+                };
+                if col + width > wrap_cols && i > pos {
+                    break;
+                }
+                col += width;
+                i += 1;
+                if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
+                    last_ws_end = i;
+                }
+            }
+            if i == end {
+                emit((pos, end));
+                return;
+            }
+            let next = if last_ws_end != 0 { last_ws_end } else { i };
+            emit((pos, next));
+            pos = next;
+        }
+    }
+    if pos >= end {
         return;
     }
-    let mut pos = start;
     while pos < end {
         let row_start = pos;
         // The furthest char that still fits in `wrap_cols` columns; a row
@@ -4174,6 +4329,49 @@ mod update_matches_tests {
                 find_matches(&after, term, match_case),
                 "{before:?} -> {after:?} edit {a}..{b} {inserted:?} term {term:?} case {match_case}"
             );
+        }
+    }
+
+    #[test]
+    fn single_line_wrap_fast_paths_match_visual_rows_measured() {
+        let cases = [
+            "",
+            "short",
+            "abcdefgh",
+            "abc\tdef\tghi",
+            "abcd\u{0301}efgh", // combining mark immediately after ASCII wrap boundary
+            "abcd\u{17B7}efgh", // Khmer combining vowel right after ASCII wrap boundary
+            "hello world សួស្តី កម្ពុជា",
+            "日本語テストabcdef",
+            "   leading spaces and trailing   ",
+            "a\tb\tc\td\te\tf",
+        ];
+        let widths = CharWidths::default();
+        for &line in &cases {
+            for wrap_cols in [0, 1, 3, 4, 5, 8, 12, 80, usize::MAX] {
+                for tab_width in [2, 4, 8] {
+                    let expected = visual_rows_measured(line, wrap_cols, tab_width, &widths);
+                    assert_eq!(
+                        visual_row_count_single_line_measured(line, wrap_cols, tab_width, &widths),
+                        expected.len(),
+                        "count mismatch for {line:?} wrap={wrap_cols} tab={tab_width}"
+                    );
+                    let wrapped =
+                        visual_rows_single_line_if_wrapped(line, wrap_cols, tab_width, &widths);
+                    if expected.len() <= 1 {
+                        assert!(
+                            wrapped.is_none(),
+                            "expected None for single-row {line:?} wrap={wrap_cols} tab={tab_width}, got {wrapped:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            wrapped.as_deref(),
+                            Some(expected.as_slice()),
+                            "rows mismatch for {line:?} wrap={wrap_cols} tab={tab_width}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

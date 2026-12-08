@@ -2294,6 +2294,37 @@ impl InlineCache {
     }
 }
 
+/// RAII guard holding at most one non-blocking borrow of [`InlineCache`] for
+/// tight height-estimation loops over `ParsedDocument::lines`.
+pub struct DisplayTextFastGuard<'a> {
+    doc: &'a ParsedDocument,
+    content: &'a str,
+    cache: Option<std::sync::MutexGuard<'a, InlineCache>>,
+}
+
+impl<'a> DisplayTextFastGuard<'a> {
+    /// Best zero-parse display text slice of line `idx`: uses cached inline
+    /// `display_text_owned` if already cached, else borrows zero-copy from
+    /// `content` without invoking `pulldown-cmark`.
+    #[inline]
+    pub fn display_text(&self, idx: usize) -> &str {
+        let line = self.doc.lines[idx];
+        if line.needs_inline_resolve_standalone() {
+            if let Some(cache) = self.cache.as_deref() {
+                if let Some((_, Some(inl))) = cache.entries.get(&idx) {
+                    if let Some(owned) = inl.display_text_owned.as_deref() {
+                        return owned;
+                    }
+                }
+            }
+        }
+        let start = line.prefix_end().min(line.source_end());
+        let end =
+            (line.source_start() + line.heading_content_end() as usize).min(line.source_end());
+        self.content.get(start..end).unwrap_or("")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedDocument {
     pub lines: Vec<ParsedLine>,
@@ -2532,36 +2563,24 @@ impl ParsedDocument {
             .map(|i| self.resolve_line(i, content))
     }
 
-    /// Pass the best zero-parse display text slice of line `idx` to `f`:
-    /// uses cached inline `display_text_owned` if already cached, else borrows
-    /// `&content[prefix_end..heading_content_end]` zero-copy without invoking
-    /// `pulldown-cmark`. Intended for off-screen height estimation only.
+    /// Borrow the cached inline entries once (non-blocking) for tight loops like
+    /// `HeightEstimates::fill_stale`, avoiding a per-line mutex `try_lock`.
     #[inline]
-    pub fn with_display_text_fast<R>(
-        &self,
-        idx: usize,
-        content: &str,
-        f: impl FnOnce(&str) -> R,
-    ) -> R {
-        let line = self.lines[idx];
-        if line.needs_inline_resolve_standalone()
-            && self
-                .meta
-                .inline_cache_nonempty
-                .load(std::sync::atomic::Ordering::Relaxed)
+    pub fn display_text_fast_guard<'a>(&'a self, content: &'a str) -> DisplayTextFastGuard<'a> {
+        let cache = if self
+            .meta
+            .inline_cache_nonempty
+            .load(std::sync::atomic::Ordering::Relaxed)
         {
-            if let Ok(cache) = self.meta.inline_cache.try_lock() {
-                if let Some((_, Some(inl))) = cache.entries.get(&idx) {
-                    if let Some(owned) = inl.display_text_owned.as_deref() {
-                        return f(owned);
-                    }
-                }
-            }
+            self.meta.inline_cache.try_lock().ok()
+        } else {
+            None
+        };
+        DisplayTextFastGuard {
+            doc: self,
+            content,
+            cache,
         }
-        let start = line.prefix_end().min(line.source_end());
-        let end =
-            (line.source_start() + line.heading_content_end() as usize).min(line.source_end());
-        f(content.get(start..end).unwrap_or(""))
     }
 
     #[cfg(all(test, feature = "heap-count"))]
@@ -3321,7 +3340,7 @@ const INLINE_BYTE_CLASS: [u8; 256] = {
 /// no `~~` strikethrough delimiter, no `==` highlight delimiter, and no
 /// `&...;` HTML entity candidate.
 #[inline]
-fn is_plain_inline(input: &str) -> bool {
+pub(crate) fn is_plain_inline(input: &str) -> bool {
     let bytes = input.as_bytes();
     let mut prev_eq = false;
     let mut prev_tilde = false;

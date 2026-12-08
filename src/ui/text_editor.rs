@@ -20,8 +20,8 @@ use crate::markdown::{
 };
 use crate::model::document::visible_line_end;
 use crate::model::text_ops::{
-    count_line_endings, visual_row_count_measured, visual_rows_measured, Caret, CharWidths,
-    RawRowIndex,
+    count_line_endings, visual_row_count_single_line_measured, visual_rows_single_line_if_wrapped,
+    Caret, CharWidths, RawRowIndex,
 };
 use crate::model::{TabText, ViewMode};
 use crate::theme::sz;
@@ -675,8 +675,8 @@ pub const SHAPED_LINE_CACHE_MAX: usize = 512;
 #[derive(Clone, Default)]
 pub struct ShapedLineCache {
     env_hash: u64,
-    current: std::collections::HashMap<u64, Rc<ShapedLine>>,
-    previous: std::collections::HashMap<u64, Rc<ShapedLine>>,
+    current: crate::fxhash::IdentityHashMap<u64, Rc<ShapedLine>>,
+    previous: crate::fxhash::IdentityHashMap<u64, Rc<ShapedLine>>,
 }
 
 impl ShapedLineCache {
@@ -710,7 +710,7 @@ impl ShapedLineCache {
 
 fn raw_shaped_key(slice: &str, is_empty: bool, font_size: Pixels) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = crate::fxhash::FxHasher::default();
     0u8.hash(&mut h);
     is_empty.hash(&mut h);
     f32::from(font_size).to_bits().hash(&mut h);
@@ -720,7 +720,7 @@ fn raw_shaped_key(slice: &str, is_empty: bool, font_size: Pixels) -> u64 {
 
 fn gutter_shaped_key(line_number: usize, is_current: bool, font_size: Pixels) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = crate::fxhash::FxHasher::default();
     1u8.hash(&mut h);
     line_number.hash(&mut h);
     is_current.hash(&mut h);
@@ -730,7 +730,7 @@ fn gutter_shaped_key(line_number: usize, is_current: bool, font_size: Pixels) ->
 
 fn ordered_marker_shaped_key(number: u32, font_size: Pixels) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = crate::fxhash::FxHasher::default();
     3u8.hash(&mut h);
     number.hash(&mut h);
     f32::from(font_size).to_bits().hash(&mut h);
@@ -759,7 +759,7 @@ fn wysiwyg_shaped_key(
     row_font_size: Pixels,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = crate::fxhash::FxHasher::default();
     2u8.hash(&mut h);
     (disp_range.end == disp_range.start).hash(&mut h);
     wysiwyg_kind_tag(&parsed_line.kind()).hash(&mut h);
@@ -791,7 +791,7 @@ pub struct LayoutCache {
     generation: u64,
     /// WYSIWYG: bounded per-line cache of wrapped visual rows for recently
     /// painted lines (`<= LINE_ROWS_CACHE_MAX` entries instead of an O(N) Vec).
-    lines: std::collections::HashMap<usize, CachedRows>,
+    lines: crate::fxhash::FxHashMap<usize, CachedRows>,
     /// Per parsed line, its share of `request_layout`'s height estimate in px,
     /// for `(content_width_bits, font_size_bits, word_wrap)` in `estimate_key`.
     estimate: HeightEstimates,
@@ -878,7 +878,7 @@ impl LayoutCache {
         if self.lines.capacity() == 0 && self.estimate.slots.capacity() == 0 {
             return;
         }
-        self.lines = std::collections::HashMap::new();
+        self.lines = crate::fxhash::FxHashMap::default();
         self.estimate = HeightEstimates::default();
         // No parse has this generation, so `keep_for` starts over.
         self.generation = u64::MAX;
@@ -2495,51 +2495,74 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         paint_borrow.layout_cache.keep_for(&self.parsed);
         let estimated_height = if self.view_mode == ViewMode::Wysiwyg {
             paint_borrow.layout_cache.raw_rows = None;
-            let content = self.entity.read(cx).editor_content();
             let cache = &mut paint_borrow.layout_cache;
             let est_content_w = cache.content_width;
-            let key = (
-                f32::from(est_content_w).to_bits(),
-                f32::from(self.font_size).to_bits(),
-                self.word_wrap,
-            );
-            if cache.estimate_key != key || cache.estimate.len() != self.parsed.lines.len() {
-                cache.estimate.reset(self.parsed.lines.len());
-                cache.estimate_key = key;
-            }
             let font_size = self.font_size;
-            let word_wrap = self.word_wrap;
-            let LayoutCache {
-                estimate,
-                widths,
-                mono_widths,
-                ..
-            } = cache;
-            estimate.fill_stale(|i| {
-                let line = &self.parsed.lines[i];
-                let kind = line.kind();
-                if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
-                    return 0.0;
+            if est_content_w <= px(0.0) {
+                // Before the first prepaint establishes `content_width`, every line
+                // estimates as 1 visual row; sum directly without populating
+                // `cache.estimate` (which prepaint would immediately reset).
+                let mut total = 0.0f32;
+                for line in &self.parsed.lines {
+                    let kind = line.kind();
+                    if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
+                        continue;
+                    }
+                    let (_, line_h, top_gap, _) =
+                        wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
+                    total += f32::from(top_gap + line_h);
                 }
-                let (row_fs, line_h, top_gap, indent_x) =
-                    wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
-                let row_wrap_cols =
-                    wysiwyg_line_wrap_cols(word_wrap, est_content_w, indent_x, row_fs, font_size);
-                let widths = if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
-                    &*mono_widths
-                } else {
-                    &*widths
-                };
-                let wrapped = self.parsed.with_display_text_fast(i, content, |disp| {
-                    if disp.is_empty() {
+                (px(16.0 + total) + px(32.0)).max(px(64.0))
+            } else {
+                let content = self.entity.read(cx).editor_content();
+                let key = (
+                    f32::from(est_content_w).to_bits(),
+                    f32::from(font_size).to_bits(),
+                    self.word_wrap,
+                );
+                if cache.estimate_key != key || cache.estimate.len() != self.parsed.lines.len() {
+                    cache.estimate.reset(self.parsed.lines.len());
+                    cache.estimate_key = key;
+                }
+                let word_wrap = self.word_wrap;
+                let fast_guard = self.parsed.display_text_fast_guard(content);
+                let LayoutCache {
+                    estimate,
+                    widths,
+                    mono_widths,
+                    ..
+                } = cache;
+                estimate.fill_stale(|i| {
+                    let line = &self.parsed.lines[i];
+                    let kind = line.kind();
+                    if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
+                        return 0.0;
+                    }
+                    let (row_fs, line_h, top_gap, indent_x) =
+                        wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
+                    let row_wrap_cols = wysiwyg_line_wrap_cols(
+                        word_wrap,
+                        est_content_w,
+                        indent_x,
+                        row_fs,
+                        font_size,
+                    );
+                    let wrapped = if row_wrap_cols == usize::MAX {
                         1
                     } else {
-                        visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
-                    }
+                        let widths =
+                            if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
+                                &*mono_widths
+                            } else {
+                                &*widths
+                            };
+                        let disp = fast_guard.display_text(i);
+                        visual_row_count_single_line_measured(disp, row_wrap_cols, 0, widths)
+                    };
+                    f32::from(top_gap + line_h * wrapped as f32)
                 });
-                f32::from(top_gap + line_h * wrapped as f32)
-            });
-            (px(16.0 + estimate.total()) + px(32.0)).max(px(64.0))
+                (px(16.0 + estimate.total()) + px(32.0)).max(px(64.0))
+            }
         } else {
             paint_borrow.layout_cache.release_wysiwyg();
             // Build the rows here, not just count them: prepaint reuses them
@@ -3047,6 +3070,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             let content = self.entity.read(cx).editor_content();
             let font_size = self.font_size;
             let word_wrap = self.word_wrap;
+            let fast_guard = self.parsed.display_text_fast_guard(content);
             let LayoutCache {
                 estimate,
                 widths,
@@ -3063,18 +3087,18 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
                 let row_wrap_cols =
                     wysiwyg_line_wrap_cols(word_wrap, content_width, indent_x, row_fs, font_size);
-                let widths = if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
-                    &*mono_widths
+                let wrapped = if row_wrap_cols == usize::MAX {
+                    1
                 } else {
-                    &*widths
+                    let widths =
+                        if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
+                            &*mono_widths
+                        } else {
+                            &*widths
+                        };
+                    let disp = fast_guard.display_text(i);
+                    visual_row_count_single_line_measured(disp, row_wrap_cols, 0, widths)
                 };
-                let wrapped = self.parsed.with_display_text_fast(i, content, |disp| {
-                    if disp.is_empty() {
-                        1
-                    } else {
-                        visual_row_count_measured(disp, row_wrap_cols, 0, widths).max(1)
-                    }
-                });
                 f32::from(top_gap + line_h * wrapped as f32)
             });
         }
@@ -3194,16 +3218,22 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             }
         }
         let initial_intervals = merge_line_intervals(intervals);
-        let mut expanded_intervals = initial_intervals.clone();
-        for tbl_range in &self.parsed.meta.table_ranges {
-            if initial_intervals
-                .iter()
-                .any(|iv| iv.start < tbl_range.end && tbl_range.start < iv.end)
-            {
-                expanded_intervals.push(tbl_range.clone());
+        let intervals = if self.parsed.meta.table_ranges.is_empty() {
+            initial_intervals
+        } else {
+            let mut expanded_intervals = initial_intervals.clone();
+            let tr = &self.parsed.meta.table_ranges;
+            for iv in &initial_intervals {
+                let first = tr.partition_point(|r| r.end <= iv.start);
+                for tbl_range in &tr[first..] {
+                    if tbl_range.start >= iv.end {
+                        break;
+                    }
+                    expanded_intervals.push(tbl_range.clone());
+                }
             }
-        }
-        let intervals = merge_line_intervals(expanded_intervals);
+            merge_line_intervals(expanded_intervals)
+        };
         let needed_rows: usize = intervals.iter().map(|r| r.len()).sum();
         if rows.capacity() < needed_rows {
             rows.reserve(needed_rows - rows.capacity());
@@ -3242,14 +3272,24 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         // Collect table rows only for tables intersecting materialized intervals.
         let mut table_rows: std::collections::HashMap<Range<usize>, Vec<usize>> =
             std::collections::HashMap::new();
-        for tbl_range in &self.parsed.meta.table_ranges {
-            if intervals
-                .iter()
-                .any(|iv| iv.start < tbl_range.end && tbl_range.start < iv.end)
-            {
-                for idx in tbl_range.clone() {
-                    if let Some(row) = self.parsed.table_row_ref(&self.parsed.lines[idx]) {
-                        table_rows.entry(row.table_source).or_default().push(idx);
+        if !self.parsed.meta.table_ranges.is_empty() {
+            let tr = &self.parsed.meta.table_ranges;
+            let mut last_added_tbl = usize::MAX;
+            for iv in &intervals {
+                let first = tr.partition_point(|r| r.end <= iv.start);
+                for (offset, tbl_range) in tr[first..].iter().enumerate() {
+                    if tbl_range.start >= iv.end {
+                        break;
+                    }
+                    let tbl_idx = first + offset;
+                    if tbl_idx == last_added_tbl {
+                        continue;
+                    }
+                    last_added_tbl = tbl_idx;
+                    for idx in tbl_range.clone() {
+                        if let Some(row) = self.parsed.table_row_ref(&self.parsed.lines[idx]) {
+                            table_rows.entry(row.table_source).or_default().push(idx);
+                        }
                     }
                 }
             }
@@ -3259,18 +3299,18 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         // populated as tables enter the materialized intervals so off-screen
         // tables are not hashed until visited, and every visited table gets
         // its own key instead of colliding on 0.
-        let font_key = table_width_key(
-            "",
-            &self.font_family,
-            &self.mono_font_family,
-            self.font_size,
-        );
         let mut table_width_cache = std::mem::take(&mut self.paint.borrow_mut().table_width_cache);
-        let table_keys: Rc<TableKeys> = if self.parsed.meta.table_ranges.is_empty() {
+        let table_keys: Option<Rc<TableKeys>> = if self.parsed.meta.table_ranges.is_empty() {
             table_width_cache.clear_and_shrink();
             layout_cache.table_keys = None;
-            Rc::new(TableKeys::new())
+            None
         } else {
+            let font_key = table_width_key(
+                "",
+                &self.font_family,
+                &self.mono_font_family,
+                self.font_size,
+            );
             let reuse = matches!(
                 &layout_cache.table_keys,
                 Some((generation, fonts, _))
@@ -3304,7 +3344,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     .entries
                     .retain(|k, _| live_keys.contains(k));
             }
-            keys
+            Some(keys)
         };
         // Cell and row entries are kept across frames (an idle frame measures
         // nothing, and the next keystroke still needs them) and cleared only
@@ -3382,8 +3422,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         let alignments: &[TableColumnAlign] = row.alignments;
                         // Every table has a key by now. If one is somehow missing,
                         // derive its own instead of sharing key 0 with other tables.
-                        let table_key =
-                            table_keys.get(table_source).copied().unwrap_or_else(|| {
+                        let table_key = table_keys
+                            .as_deref()
+                            .and_then(|keys| keys.get(table_source).copied())
+                            .unwrap_or_else(|| {
                                 table_width_key(
                                     self.entity
                                         .read(cx)
@@ -4679,7 +4721,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             let res = resolved_line
                                 .get_or_insert_with(|| self.parsed.resolve_line(line_idx, content));
                             let disp = res.display_text(content);
-                            let computed = visual_rows_measured(
+                            let computed = visual_rows_single_line_if_wrapped(
                                 disp,
                                 row_wrap_cols,
                                 0,
@@ -4695,23 +4737,26 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             if layout_cache.lines.len() >= LINE_ROWS_CACHE_MAX {
                                 layout_cache.lines.clear();
                             }
-                            if computed.len() <= 1 {
-                                layout_cache.lines.insert(
-                                    line_idx,
-                                    CachedRows::Single {
-                                        wrap_cols: row_wrap_key,
-                                    },
-                                );
-                                None
-                            } else {
-                                let built = Rc::new(LineRows {
-                                    wrap_cols: row_wrap_cols,
-                                    rows: computed,
-                                });
-                                layout_cache
-                                    .lines
-                                    .insert(line_idx, CachedRows::Wrapped(built.clone()));
-                                Some(built)
+                            match computed {
+                                None => {
+                                    layout_cache.lines.insert(
+                                        line_idx,
+                                        CachedRows::Single {
+                                            wrap_cols: row_wrap_key,
+                                        },
+                                    );
+                                    None
+                                }
+                                Some(rows_vec) => {
+                                    let built = Rc::new(LineRows {
+                                        wrap_cols: row_wrap_cols,
+                                        rows: rows_vec,
+                                    });
+                                    layout_cache
+                                        .lines
+                                        .insert(line_idx, CachedRows::Wrapped(built.clone()));
+                                    Some(built)
+                                }
                             }
                         }
                     };
@@ -5226,7 +5271,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
 
         for (source, heights) in table_heights {
             let entry = table_keys
-                .get(&source)
+                .as_deref()
+                .and_then(|keys| keys.get(&source))
                 .and_then(|key| table_width_cache.entries.get_mut(key));
             if let Some(entry) = entry {
                 entry.2 = heights;

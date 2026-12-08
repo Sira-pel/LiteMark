@@ -79,15 +79,12 @@ impl Hasher for FxHasher {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) type FxBuildHasher = BuildHasherDefault<FxHasher>;
-#[allow(dead_code)]
 pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 #[allow(dead_code)]
 pub(crate) type FxHashSet<K> = HashSet<K, FxBuildHasher>;
 
 /// Identity hasher for keys that are already well-avalanched 64-bit hashes.
-#[allow(dead_code)]
 #[derive(Default, Clone)]
 pub(crate) struct IdentityHasher {
     hash: u64,
@@ -112,5 +109,4 @@ impl Hasher for IdentityHasher {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) type IdentityHashMap<K, V> = HashMap<K, V, BuildHasherDefault<IdentityHasher>>;

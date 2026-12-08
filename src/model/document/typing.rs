@@ -216,10 +216,14 @@ impl DocumentTab {
         // longer backtick run instead.
         let mut escaped: Option<String> = None;
         let mut refence_pair: Option<InlinePair> = None;
+        let has_escapable_delim = text
+            .as_bytes()
+            .iter()
+            .any(|&b| matches!(b, b'`' | b'*' | b'_' | b'~' | b'=' | b'[' | b']' | b'\\'));
         if mode == ViewMode::Wysiwyg
             && self.file_type.supports_markdown_features()
             && range.is_empty()
-            && !text.is_empty()
+            && has_escapable_delim
         {
             let parsed = self.parsed();
             let pairs: Vec<_> =
@@ -281,49 +285,58 @@ impl DocumentTab {
         if mode == ViewMode::Wysiwyg
             && self.file_type.supports_markdown_features()
             && range.is_empty()
+            && text.len() <= 4
             && text.chars().count() == 1
         {
-            let in_code = {
-                let parsed = self.parsed();
-                line_pair_refs(&parsed, &self.content, range.start)
-                    .iter()
-                    .any(|p| {
-                        p.kind == InlineTagKind::Code
-                            && range.start > p.inner.start
-                            && range.start < p.inner.end
-                    })
-            };
-            if !in_code {
-                let next_char = self.content[range.start..].chars().next();
-                let starts_tag = next_char.is_some_and(|c| c.is_ascii_alphabetic() || c == '/');
-                let prev_is_lt = range.start > 0
-                    && self.content[..range.start].ends_with('<')
-                    && !self.content[..range.start].ends_with("\\<");
-                let typed_tag_cont = text
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '/');
-                if text == "<" && starts_tag {
-                    let escaped = format!("\\{text}");
-                    let start = range.start;
-                    self.pending_formats = ActiveFormats::default();
-                    self.edit_text_in_mode(start..start, &escaped, mode);
-                    self.caret
-                        .move_to(floor_boundary(&self.content, start + escaped.len()));
-                    self.refresh_cursor();
-                    return;
-                }
-                if typed_tag_cont && prev_is_lt {
-                    // The `<` right before the caret becomes `\<` and the
-                    // typed character follows it, in one edit.
-                    let lt = range.start - 1;
-                    let repl = format!("\\<{text}");
-                    let caret = lt + repl.len();
-                    self.pending_formats = ActiveFormats::default();
-                    self.edit_text_in_mode(lt..range.start, &repl, mode);
-                    self.caret.move_to(floor_boundary(&self.content, caret));
-                    self.refresh_cursor();
-                    return;
+            let is_lt = text == "<";
+            let typed_tag_cont = !is_lt
+                && text
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'/');
+            let starts_tag = is_lt
+                && self.content[range.start..]
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'/');
+            let prev_is_lt = typed_tag_cont
+                && range.start > 0
+                && self.content[..range.start].ends_with('<')
+                && !self.content[..range.start].ends_with("\\<");
+            if starts_tag || prev_is_lt {
+                let in_code = {
+                    let parsed = self.parsed();
+                    line_pair_refs(&parsed, &self.content, range.start)
+                        .iter()
+                        .any(|p| {
+                            p.kind == InlineTagKind::Code
+                                && range.start > p.inner.start
+                                && range.start < p.inner.end
+                        })
+                };
+                if !in_code {
+                    if starts_tag {
+                        let escaped = format!("\\{text}");
+                        let start = range.start;
+                        self.pending_formats = ActiveFormats::default();
+                        self.edit_text_in_mode(start..start, &escaped, mode);
+                        self.caret
+                            .move_to(floor_boundary(&self.content, start + escaped.len()));
+                        self.refresh_cursor();
+                        return;
+                    }
+                    if prev_is_lt {
+                        // The `<` right before the caret becomes `\<` and the
+                        // typed character follows it, in one edit.
+                        let lt = range.start - 1;
+                        let repl = format!("\\<{text}");
+                        let caret = lt + repl.len();
+                        self.pending_formats = ActiveFormats::default();
+                        self.edit_text_in_mode(lt..range.start, &repl, mode);
+                        self.caret.move_to(floor_boundary(&self.content, caret));
+                        self.refresh_cursor();
+                        return;
+                    }
                 }
             }
         }
