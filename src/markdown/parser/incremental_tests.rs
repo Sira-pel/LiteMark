@@ -670,3 +670,202 @@ fn bench_typing_realistic_large_note() {
     eprintln!("(b) 100k lines, one paragraph: type at top = {top:?}, in middle = {middle:?}");
     assert_eq!(doc, parse_document(&text));
 }
+
+#[test]
+fn many_highlights_and_ref_links_stay_linear_and_exact() {
+    let mut line = String::new();
+    for i in 0..500 {
+        if i > 0 {
+            line.push(' ');
+        }
+        line.push_str(&format!("==w{i}=="));
+    }
+    let doc = parse_document(&line);
+    let t = std::time::Instant::now();
+    let resolved = doc.resolve_line(0, &line);
+    let elapsed = t.elapsed();
+    assert_eq!(resolved.inline_pairs().count(), 500);
+    let hl_segs = resolved
+        .styled_segments()
+        .iter()
+        .filter(|s| s.highlight())
+        .count();
+    assert_eq!(hl_segs, 500);
+    assert!(
+        elapsed.as_millis() < 2000,
+        "500 highlights took {elapsed:?} (should be linear)"
+    );
+
+    // 400 ref links + footnotes on a single line.
+    let mut ref_doc = String::from("[r]: https://example.com\n[^1]: note\n\n");
+    for i in 0..400 {
+        if i > 0 {
+            ref_doc.push(' ');
+        }
+        if i % 2 == 0 {
+            ref_doc.push_str("[r]");
+        } else {
+            ref_doc.push_str("[^1]");
+        }
+    }
+    let parsed = parse_document(&ref_doc);
+    let t = std::time::Instant::now();
+    let res = parsed.resolve_line(3, &ref_doc);
+    let elapsed = t.elapsed();
+    assert_eq!(res.link_hits().len(), 200);
+    assert!(
+        elapsed.as_millis() < 2000,
+        "400 ref-links/footnotes took {elapsed:?} (should be linear)"
+    );
+}
+
+#[test]
+fn adversarial_unclosed_brackets_and_backticks_stay_linear() {
+    let mut doc_text = String::from("[ok]: https://example.com\n\n");
+    for i in 0..3000 {
+        doc_text.push('[');
+        if i % 5 == 0 {
+            doc_text.push('`');
+        }
+        if i % 11 == 0 {
+            doc_text.push_str("``");
+        }
+    }
+    doc_text.push_str(" tail [ok] end");
+    let doc = parse_document(&doc_text);
+    let t = std::time::Instant::now();
+    let resolved = doc.resolve_line(2, &doc_text);
+    let elapsed = t.elapsed();
+    assert_eq!(resolved.link_hits().len(), 1);
+    assert_eq!(resolved.link_hits()[0].1.as_ref(), "https://example.com");
+    assert!(
+        elapsed.as_millis() < 2000,
+        "3000 unclosed brackets + unmatched backticks took {elapsed:?}"
+    );
+
+    // Adversarial unmatched backticks inside a GFM table row.
+    let mut tbl = String::from("| a | b |\n| --- | --- |\n| ");
+    for i in 0..1500 {
+        tbl.push('`');
+        if i % 3 == 0 {
+            tbl.push('x');
+        }
+    }
+    tbl.push_str(" | right |");
+    let t = std::time::Instant::now();
+    let parsed_tbl = parse_document(&tbl);
+    let elapsed = t.elapsed();
+    assert_eq!(parsed_tbl.tables.len(), 1);
+    assert_eq!(parsed_tbl.table_rows.len(), 2);
+    assert!(
+        elapsed.as_millis() < 2000,
+        "adversarial table backticks took {elapsed:?}"
+    );
+}
+
+#[test]
+fn incremental_cascading_ref_defs_and_fence_edits_match_full_parse() {
+    // Cascading adjacent link reference definitions toggled by line 0.
+    let mut text = String::from(
+        "prose\n[a]: https://a.test\n[b]: https://b.test\n[^fn]: footnote\n[c]: https://c.test\n\nUse [a] [b] [c] [^fn].\n",
+    );
+    let mut doc = parse_document(&text);
+    let check = |doc: &ParsedDocument, text: &str| {
+        let full = parse_document(text);
+        assert_eq!(*doc, full);
+        assert_eq!(doc.meta.ref_index, full.meta.ref_index);
+        for i in 0..doc.lines.len() {
+            assert_eq!(doc.resolve_line(i, text), full.resolve_line(i, text));
+        }
+    };
+    check(&doc, &text);
+
+    // Clear "prose" on line 0 -> [a] and [b] both cascade into accepted ref defs!
+    text.replace_range(0..5, "");
+    doc.apply_edit(&text, 0..5, 0);
+    check(&doc, &text);
+    assert!(doc.meta.ref_index.links.contains_key("a"));
+    assert!(doc.meta.ref_index.links.contains_key("b"));
+
+    // Type "hello" back on line 0 -> [a] and [b] both cascade back out, while [^fn] and [c] stay!
+    text.replace_range(0..0, "hello");
+    doc.apply_edit(&text, 0..0, 5);
+    check(&doc, &text);
+    assert!(!doc.meta.ref_index.links.contains_key("a"));
+    assert!(!doc.meta.ref_index.links.contains_key("b"));
+    assert!(doc.meta.ref_index.footnotes.contains("fn"));
+    assert!(doc.meta.ref_index.links.contains_key("c"));
+
+    // Edit URL of [c] in-place -> ref_index updates and cache invalidates.
+    let c_pos = text.find("c.test").unwrap();
+    text.replace_range(c_pos..c_pos + 6, "d.test");
+    doc.apply_edit(&text, c_pos..c_pos + 6, 6);
+    check(&doc, &text);
+    assert_eq!(
+        doc.meta.ref_index.links.get("c").map(AsRef::as_ref),
+        Some("https://d.test")
+    );
+
+    // Top-level and quoted fenced code block edits preserve exact `code_blocks`.
+    let mut code_doc_text = String::from(
+        "intro\n\n```rs\nfn a() {}\n```\n\n> ```py\n> print(1)\n> ```\n\n```js\nlet x = 1;\n```\n",
+    );
+    let mut code_doc = parse_document(&code_doc_text);
+    // Break and restore first fence, then second quoted fence.
+    let f1 = code_doc_text.find("```rs").unwrap();
+    code_doc_text.replace_range(f1..f1 + 1, "x");
+    code_doc.apply_edit(&code_doc_text, f1..f1 + 1, 1);
+    assert_eq!(code_doc, parse_document(&code_doc_text));
+    code_doc_text.replace_range(f1..f1 + 1, "`");
+    code_doc.apply_edit(&code_doc_text, f1..f1 + 1, 1);
+    assert_eq!(code_doc, parse_document(&code_doc_text));
+
+    let f2 = code_doc_text.find("> ```py").unwrap();
+    code_doc_text.replace_range(f2..f2 + 2, "");
+    code_doc.apply_edit(&code_doc_text, f2..f2 + 2, 0);
+    assert_eq!(code_doc, parse_document(&code_doc_text));
+}
+
+#[test]
+fn soft_run_long_chain_hint_consistent_across_64_and_65_line_boundary() {
+    // 64 lines: multi-line span across first and last line IS active on every line.
+    let mut text64 = String::from("**start\n");
+    for _ in 0..62 {
+        text64.push_str("middle\n");
+    }
+    text64.push_str("end**");
+    let doc64 = parse_document(&text64);
+    assert_eq!(doc64.lines.len(), 64);
+    for i in 0..64 {
+        let r = doc64.resolve_line(i, &text64);
+        assert!(
+            r.styled_segments().iter().any(|s| s.bold()),
+            "line {i} of 64-line run should be bold"
+        );
+    }
+
+    // 65 lines: strictly exceeds MAX_SOFT_RUN_LINES (64), so NO line (including
+    // line 64) enters a cross-line soft-break span.
+    let mut text65 = String::from("**start\n");
+    for _ in 0..63 {
+        text65.push_str("middle\n");
+    }
+    text65.push_str("end**");
+    let doc65 = parse_document(&text65);
+    assert_eq!(doc65.lines.len(), 65);
+    for i in (0..65).rev() {
+        let r = doc65.resolve_line(i, &text65);
+        assert!(
+            !r.styled_segments().iter().any(|s| s.bold()),
+            "line {i} of 65-line chain must stay standalone"
+        );
+    }
+    // Forward order on fresh parse yields identical result.
+    let doc65_fwd = parse_document(&text65);
+    for i in 0..65 {
+        assert_eq!(
+            doc65_fwd.resolve_line(i, &text65),
+            doc65.resolve_line(i, &text65)
+        );
+    }
+}
