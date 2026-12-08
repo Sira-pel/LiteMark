@@ -56,25 +56,33 @@ impl ListMarker {
 }
 
 pub fn scan_list_marker(line: &str) -> Option<ListMarker> {
-    let bytes = line.as_bytes();
     let (indent_bytes, _) = split_indent(line);
-    let mut col = ColScan::new(bytes);
-    col.skip_indent(indent_bytes);
-    if col.ix >= bytes.len() {
+    scan_list_marker_pre(line, indent_bytes)
+}
+
+#[inline]
+pub(super) fn scan_list_marker_pre(line: &str, indent_bytes: usize) -> Option<ListMarker> {
+    let bytes = line.as_bytes();
+    if indent_bytes >= bytes.len() {
         return None;
     }
-    let (ordered, number, punct) = if matches!(bytes[col.ix], b'-' | b'+' | b'*') {
-        let punct = bytes[col.ix];
+    let first = bytes[indent_bytes];
+    if !matches!(first, b'-' | b'+' | b'*' | b'0'..=b'9') {
+        return None;
+    }
+    let mut col = ColScan::new(bytes);
+    if indent_bytes > 0 {
+        col.skip_indent(indent_bytes);
+    }
+    let (ordered, number, punct) = if matches!(first, b'-' | b'+' | b'*') {
         col.ix += 1;
         if col.scan_space(1) || col.is_at_eol() {
-            (false, 0, punct)
+            (false, 0, first)
         } else {
             return None;
         }
-    } else if bytes[col.ix].is_ascii_digit() {
-        parse_ordered_marker(&mut col)?
     } else {
-        return None;
+        parse_ordered_marker(&mut col)?
     };
     let marker_end = finish_list_padding(&mut col);
     let task = task_marker_at(bytes, marker_end);
@@ -292,11 +300,20 @@ impl ListWalk {
         parent_para && (empty || (item.ordered && item.number != 1))
     }
 
+    #[inline]
     pub(super) fn prepare(&mut self, line: &str) {
         if self.nested.is_none() || line_is_blank(line) {
             return;
         }
         let column = leading_column(line);
+        self.prepare_for(line, column, false);
+    }
+
+    #[inline]
+    pub(super) fn prepare_for(&mut self, line: &str, column: usize, is_blank: bool) {
+        if self.nested.is_none() || is_blank {
+            return;
+        }
         while self
             .nested
             .as_deref()
@@ -327,11 +344,31 @@ impl ListWalk {
     /// indented code unless it sits in a parent item (examples 1, 2, 107, and
     /// the nested marker in 296).
     pub(super) fn take_list(&mut self, line: &str) -> Option<ListMarker> {
-        self.prepare(line);
-        let item = scan_list_marker(line)?;
-        let marker_col = leading_column(line);
+        let (indent_bytes, indent_cols) = split_indent(line);
+        let first_byte = line.as_bytes().get(indent_bytes).copied();
+        let is_blank = first_byte.is_none()
+            || (first_byte.is_some_and(|b| b < b' ' || b >= 0x80) && line_is_blank(line));
+        self.take_list_pre(line, indent_bytes, indent_cols, first_byte, is_blank)
+    }
+
+    #[inline]
+    pub(super) fn take_list_pre(
+        &mut self,
+        line: &str,
+        indent_bytes: usize,
+        indent_cols: usize,
+        first_byte: Option<u8>,
+        is_blank: bool,
+    ) -> Option<ListMarker> {
+        if self.nested.is_some() {
+            self.prepare_for(line, indent_cols, is_blank);
+        }
+        if !matches!(first_byte, Some(b'-' | b'+' | b'*' | b'0'..=b'9')) {
+            return None;
+        }
+        let item = scan_list_marker_pre(line, indent_bytes)?;
         let nested = self.nested.is_some();
-        if marker_col > 3 && !nested && !single_tab_marker(line) {
+        if indent_cols > 3 && !nested && !single_tab_marker(line) {
             return None;
         }
         let empty = marker_is_empty(line, &item);
@@ -347,26 +384,47 @@ impl ListWalk {
         Some(item)
     }
 
+    #[inline]
     pub(super) fn note_block(&mut self, line: &str) {
         self.prepare(line);
         self.set_paragraph(false);
     }
 
+    #[inline]
+    pub(super) fn note_block_for(&mut self, line: &str, column: usize, is_blank: bool) {
+        if self.nested.is_some() {
+            self.prepare_for(line, column, is_blank);
+            self.set_paragraph(false);
+        } else {
+            self.root_para = false;
+        }
+    }
+
+    #[inline]
     pub(super) fn note_blank(&mut self) {
         self.set_paragraph(false);
     }
 
+    #[inline]
     pub(super) fn note_paragraph(&mut self) {
         self.set_paragraph(true);
     }
 
     /// Content column of the deepest open item this line is indented into.
     /// Document level is 0, so four leading spaces stay indented text.
+    #[inline]
     pub(super) fn thematic_parent_col(&self, line: &str) -> usize {
+        if self.nested.is_none() {
+            return 0;
+        }
+        self.thematic_parent_col_for(leading_column(line))
+    }
+
+    #[inline]
+    pub(super) fn thematic_parent_col_for(&self, column: usize) -> usize {
         let Some(stack) = self.nested.as_deref() else {
             return 0;
         };
-        let column = leading_column(line);
         stack
             .iter()
             .rev()

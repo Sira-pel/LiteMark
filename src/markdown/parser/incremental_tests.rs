@@ -173,7 +173,7 @@ fn all_states(text: &str) -> Vec<ParseState> {
     let mut raw = LineSource::all(text);
     let mut lines = Vec::new();
     let mut tables = Vec::new();
-    let mut table_rows = Vec::new();
+    let mut table_rows = TableRows::default();
     let mut state = ParseState::default();
     let mut states = Vec::new();
     parse_lines(
@@ -183,6 +183,7 @@ fn all_states(text: &str) -> Vec<ParseState> {
         &mut lines,
         &mut tables,
         &mut table_rows,
+        None,
         |_, _, now| {
             states.push(now.clone());
             Step::Parse

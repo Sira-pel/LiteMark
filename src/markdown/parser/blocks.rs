@@ -25,7 +25,16 @@ pub(super) struct OpenFence {
 /// a rule.
 pub(crate) fn exact_thematic_break(line: &str, parent_col: usize) -> bool {
     let (start, column) = split_indent(line);
-    if !is_thematic_break(&line[start..]) {
+    exact_thematic_break_pre(&line[start..], column, parent_col)
+}
+
+#[inline]
+pub(super) fn exact_thematic_break_pre(
+    after_indent: &str,
+    column: usize,
+    parent_col: usize,
+) -> bool {
+    if !is_thematic_break(after_indent) {
         return false;
     }
     if column <= 3 {
@@ -35,6 +44,7 @@ pub(crate) fn exact_thematic_break(line: &str, parent_col: usize) -> bool {
 }
 
 /// `(bytes, column)` of the first non-space, non-tab. Tabs advance to the next multiple of 4.
+#[inline]
 pub(crate) fn split_indent(line: &str) -> (usize, usize) {
     let bytes = line.as_bytes();
     let mut column = 0usize;
@@ -97,6 +107,16 @@ pub(super) fn strict_fence_open(line: &str) -> Option<(u8, usize, usize, LineRan
     if indent > 3 {
         return None;
     }
+    strict_fence_open_at(line, indent)
+}
+
+/// [`strict_fence_open`] when the caller already verified `indent <= 3` with no tabs
+/// (any tab in the indent advances column to >= 4).
+#[inline]
+pub(super) fn strict_fence_open_at(
+    line: &str,
+    indent: usize,
+) -> Option<(u8, usize, usize, LineRange)> {
     let bytes = line.as_bytes();
     let marker = *bytes.get(indent)?;
     if marker != b'`' && marker != b'~' {
@@ -110,8 +130,7 @@ pub(super) fn strict_fence_open(line: &str) -> Option<(u8, usize, usize, LineRan
     if len < 3 {
         return None;
     }
-    let rest = &line[end..];
-    if marker == b'`' && rest.contains('`') {
+    if marker == b'`' && memchr::memchr(b'`', &bytes[end..]).is_some() {
         return None;
     }
     let mut info_start = end;
@@ -128,25 +147,6 @@ pub(super) fn strict_fence_open(line: &str) -> Option<(u8, usize, usize, LineRan
         LineRange::new(0, 0)
     };
     Some((marker, len, indent, lang))
-}
-
-/// ` ``` aa ``` ` at column 0–3 is not a fence. Callers must not fall through to red's trim rule.
-pub(super) fn backtick_info_rejects_fence(line: &str) -> bool {
-    let Some(indent) = leading_spaces(line) else {
-        return false;
-    };
-    if indent > 3 {
-        return false;
-    }
-    let bytes = line.as_bytes();
-    if indent >= bytes.len() || bytes[indent] != b'`' {
-        return false;
-    }
-    let mut end = indent;
-    while end < bytes.len() && bytes[end] == b'`' {
-        end += 1;
-    }
-    end - indent >= 3 && line[end..].contains('`')
 }
 
 pub(super) fn is_closing_fence(line: &str, marker: u8, min_len: usize, max_indent: usize) -> bool {
@@ -239,9 +239,17 @@ pub(super) fn atx_heading_within(
     line: &str,
     max_indent: usize,
 ) -> Option<(u8, std::ops::Range<usize>)> {
+    let (index, column) = split_indent(line);
+    if column > max_indent {
+        return None;
+    }
+    atx_heading_at(line, index)
+}
+
+#[inline]
+pub(super) fn atx_heading_at(line: &str, mut index: usize) -> Option<(u8, std::ops::Range<usize>)> {
     let bytes = line.as_bytes();
-    let (mut index, column) = split_indent(line);
-    if column > max_indent || index >= bytes.len() {
+    if index >= bytes.len() || bytes[index] != b'#' {
         return None;
     }
     let mut level = 0u8;
@@ -305,7 +313,19 @@ pub(crate) fn atx_content_range(line: &str) -> Option<std::ops::Range<usize>> {
 /// content, so typing at the end of a heading keeps them visible. A tail that
 /// contains a non-space byte is a closing-hash run and stays hidden.
 pub(crate) fn atx_display_content_range(line: &str) -> Option<(u8, std::ops::Range<usize>)> {
-    atx_heading(line).map(|(level, content)| {
+    let (index, column) = split_indent(line);
+    if column > 3 {
+        return None;
+    }
+    atx_display_content_range_at(line, index)
+}
+
+#[inline]
+pub(super) fn atx_display_content_range_at(
+    line: &str,
+    indent_bytes: usize,
+) -> Option<(u8, std::ops::Range<usize>)> {
+    atx_heading_at(line, indent_bytes).map(|(level, content)| {
         let tail_is_space = line[content.end..].bytes().all(|b| b == b' ' || b == b'\t');
         if tail_is_space {
             (level, content.start..line.len())
@@ -317,12 +337,26 @@ pub(crate) fn atx_display_content_range(line: &str) -> Option<(u8, std::ops::Ran
 
 /// A Setext underline is a run of `=` or `-` with up to three columns of
 /// indentation. Leave a single `-` available for typing an empty bullet.
+#[inline]
 pub(crate) fn setext_underline_level(line: &str) -> Option<u8> {
-    let (indent, columns) = split_indent(line);
+    let bytes = line.as_bytes();
+    let first = *bytes.first()?;
+    if !matches!(first, b'=' | b'-' | b' ' | b'\t') {
+        return None;
+    }
+    let (indent, columns) = if first == b' ' || first == b'\t' {
+        split_indent(line)
+    } else {
+        (0, 0)
+    };
     if columns > 3 {
         return None;
     }
-    let underline = line[indent..].trim_end_matches([' ', '\t']).as_bytes();
+    let mut end = bytes.len();
+    while end > indent && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    let underline = &bytes[indent..end];
     let marker = *underline.first()?;
     let level = match marker {
         b'=' => 1,
