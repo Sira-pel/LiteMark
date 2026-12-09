@@ -2638,11 +2638,7 @@ fn count_wrapped_line(
     tab_width: usize,
     widths: &CharWidths,
 ) -> usize {
-    if fits_one_row(content, start, end, wrap_cols, tab_width, widths) {
-        1
-    } else {
-        count_wrapped(content, start, end, wrap_cols, tab_width, widths)
-    }
+    count_wrapped(content, start, end, wrap_cols, tab_width, widths)
 }
 
 #[cfg(test)]
@@ -2905,78 +2901,101 @@ fn for_each_wrapped(
         return;
     }
     let bytes = content.as_bytes();
-    // Fused ASCII fast path: scans bytes once (no upfront `is_ascii()` pass),
-    // avoiding UTF-8 decoding, cluster checks, and reverse whitespace scanning.
-    // On the first non-ASCII byte (including at a row's overflow boundary where
-    // a combining mark could join the preceding char), seamlessly falls through
-    // to the Unicode loop starting at `pos` (the start of the un-emitted row).
-    let ascii = &widths.ascii;
-    let stop = tab_width * widths.unit;
-    let mut pos = start;
-    if tab_width == 0 {
-        'ascii_notab: while pos < end {
-            let mut col = 0usize;
-            let mut i = pos;
-            let mut last_ws_end = 0usize;
-            while i < end {
-                let b = bytes[i];
-                if b >= 0x80 {
-                    break 'ascii_notab;
+    // Fast path for ASCII lines: SIMD `is_ascii()` avoids per-byte high-bit
+    // branches and lets LLVM drop array bounds checks on `ascii[(b & 0x7F)]`,
+    // while power-of-two tab stops replace integer division with a bitmask.
+    if bytes[start..end].is_ascii() {
+        let ascii = &widths.ascii;
+        let stop = tab_width * widths.unit;
+        let mut pos = start;
+        if tab_width == 0 {
+            while pos < end {
+                let mut col = 0usize;
+                let mut i = pos;
+                let mut last_ws_end = 0usize;
+                while i < end {
+                    let b = bytes[i];
+                    let width = usize::from(ascii[(b & 0x7F) as usize]);
+                    if col + width > wrap_cols && i > pos {
+                        break;
+                    }
+                    col += width;
+                    i += 1;
+                    if b <= b' ' && (b == b' ' || (b'\t'..=b'\r').contains(&b)) {
+                        last_ws_end = i;
+                    }
                 }
-                let width = usize::from(ascii[b as usize]);
-                if col + width > wrap_cols && i > pos {
-                    break;
+                if i == end {
+                    emit((pos, end));
+                    return;
                 }
-                col += width;
-                i += 1;
-                if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
-                    last_ws_end = i;
-                }
+                let next = if last_ws_end != 0 { last_ws_end } else { i };
+                emit((pos, next));
+                pos = next;
             }
-            if i == end {
-                emit((pos, end));
-                return;
+        } else if stop.is_power_of_two() {
+            let mask = stop - 1;
+            while pos < end {
+                let mut col = 0usize;
+                let mut i = pos;
+                let mut last_ws_end = 0usize;
+                while i < end {
+                    let b = bytes[i];
+                    let width = if b == b'\t' {
+                        stop - (col & mask)
+                    } else {
+                        usize::from(ascii[(b & 0x7F) as usize])
+                    };
+                    if col + width > wrap_cols && i > pos {
+                        break;
+                    }
+                    col += width;
+                    i += 1;
+                    if b <= b' ' && (b == b' ' || (b'\t'..=b'\r').contains(&b)) {
+                        last_ws_end = i;
+                    }
+                }
+                if i == end {
+                    emit((pos, end));
+                    return;
+                }
+                let next = if last_ws_end != 0 { last_ws_end } else { i };
+                emit((pos, next));
+                pos = next;
             }
-            let next = if last_ws_end != 0 { last_ws_end } else { i };
-            emit((pos, next));
-            pos = next;
+        } else {
+            while pos < end {
+                let mut col = 0usize;
+                let mut i = pos;
+                let mut last_ws_end = 0usize;
+                while i < end {
+                    let b = bytes[i];
+                    let width = if b == b'\t' {
+                        stop - col % stop
+                    } else {
+                        usize::from(ascii[(b & 0x7F) as usize])
+                    };
+                    if col + width > wrap_cols && i > pos {
+                        break;
+                    }
+                    col += width;
+                    i += 1;
+                    if b <= b' ' && (b == b' ' || (b'\t'..=b'\r').contains(&b)) {
+                        last_ws_end = i;
+                    }
+                }
+                if i == end {
+                    emit((pos, end));
+                    return;
+                }
+                let next = if last_ws_end != 0 { last_ws_end } else { i };
+                emit((pos, next));
+                pos = next;
+            }
         }
-    } else {
-        'ascii_tab: while pos < end {
-            let mut col = 0usize;
-            let mut i = pos;
-            let mut last_ws_end = 0usize;
-            while i < end {
-                let b = bytes[i];
-                if b >= 0x80 {
-                    break 'ascii_tab;
-                }
-                let width = if b == b'\t' {
-                    stop - col % stop
-                } else {
-                    usize::from(ascii[b as usize])
-                };
-                if col + width > wrap_cols && i > pos {
-                    break;
-                }
-                col += width;
-                i += 1;
-                if matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r') {
-                    last_ws_end = i;
-                }
-            }
-            if i == end {
-                emit((pos, end));
-                return;
-            }
-            let next = if last_ws_end != 0 { last_ws_end } else { i };
-            emit((pos, next));
-            pos = next;
-        }
-    }
-    if pos >= end {
         return;
     }
+    let mut pos = start;
     while pos < end {
         let row_start = pos;
         // The furthest char that still fits in `wrap_cols` columns; a row
