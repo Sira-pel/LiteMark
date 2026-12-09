@@ -81,7 +81,6 @@ impl Hasher for FxHasher {
 
 pub(crate) type FxBuildHasher = BuildHasherDefault<FxHasher>;
 pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
-#[allow(dead_code)]
 pub(crate) type FxHashSet<K> = HashSet<K, FxBuildHasher>;
 
 /// Identity hasher for keys that are already well-avalanched 64-bit hashes.

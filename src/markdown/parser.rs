@@ -5469,8 +5469,8 @@ impl ParsedDocument {
                 && !(def_p_start > 0
                     && ref_index.def_lines[def_p_start - 1] as usize == restart - 1);
             let mut new_local_defs: Vec<u32> = Vec::new();
-            for idx in restart..restart + inserted {
-                let line = self.lines[idx];
+            for (off, &line) in self.lines[restart..restart + inserted].iter().enumerate() {
+                let idx = restart + off;
                 if line.kind() != LineKind::Paragraph || line.quote_depth != 0 {
                     prev_is_prose_para = false;
                     continue;
@@ -5994,7 +5994,7 @@ impl ParseExtras {
         }
         let is_image = match first_byte {
             Some(b'!') => after_indent.as_bytes().get(1) == Some(&b'['),
-            Some(b) if b < b' ' || b >= 0x80 => after_indent.trim_start().starts_with("!["),
+            Some(b) if !(b' '..0x80).contains(&b) => after_indent.trim_start().starts_with("!["),
             _ => false,
         };
         if is_image {
@@ -6022,16 +6022,7 @@ impl ParseExtras {
         self.prev_is_prose_para = true;
     }
 
-    fn finish(
-        mut self,
-        line_count: usize,
-        text_len: usize,
-    ) -> (
-        Vec<(LineRange, LineRange)>,
-        Vec<std::ops::Range<usize>>,
-        Vec<u32>,
-        RefIndex,
-    ) {
+    fn finish(mut self, line_count: usize, text_len: usize) -> FinishedExtras {
         if let Some((open_range, _)) = self.open_code_block {
             let end = u32::try_from(text_len).unwrap_or(u32::MAX);
             self.code_blocks
@@ -6050,6 +6041,13 @@ impl ParseExtras {
     }
 }
 
+type FinishedExtras = (
+    Vec<(LineRange, LineRange)>,
+    Vec<std::ops::Range<usize>>,
+    Vec<u32>,
+    RefIndex,
+);
+
 /// Fast equivalent of `line.trim().starts_with("```")` / `"~~~"` using the
 /// pre-split indent slice and first non-space/tab byte.
 #[inline]
@@ -6059,7 +6057,7 @@ fn trimmed_starts_with_triple(after_indent: &str, first_byte: Option<u8>, marker
             let bytes = after_indent.as_bytes();
             bytes.len() >= 3 && bytes[1] == marker && bytes[2] == marker
         }
-        Some(b) if b < b' ' || b >= 0x80 => {
+        Some(b) if !(b' '..0x80).contains(&b) => {
             let t = after_indent.trim_start().as_bytes();
             t.len() >= 3 && t[0] == marker && t[1] == marker && t[2] == marker
         }

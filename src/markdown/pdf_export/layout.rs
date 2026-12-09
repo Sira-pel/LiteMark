@@ -7,6 +7,8 @@ use super::model::{
 };
 use crate::model::{PdfExportSettings, PdfTheme};
 use krilla::image::Image as KrillaImage;
+use std::borrow::Cow;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Maximum number of pages produced by one PDF export, keeping memory and CPU
@@ -579,16 +581,29 @@ impl LayoutEngine {
         let pad_x = 10.0;
         let pad_y = 8.0;
         let inner_w = (width - 2.0 * pad_x).max(40.0);
+        let ascent = fonts.ascent(FontRole::MonoRegular, font_size);
+        let descent = fonts.descent(FontRole::MonoRegular, font_size);
+        let max_w = inner_w.max(24.0);
+        let text_color = self.palette.code_block_text;
 
-        let wrapped = self.wrap_monospace_lines(
-            code.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)),
-            inner_w,
-            font_size,
-            line_h,
-            self.palette.code_block_text,
-            fonts,
-        );
-        if wrapped.is_empty() {
+        let mut src_lines = code.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+        let mut pending: Vec<WrappedLine> = Vec::new();
+        let mut chunk_scratch = String::new();
+        if let Some(first_raw) = src_lines.next() {
+            wrap_monospace_line_into(
+                first_raw,
+                max_w,
+                font_size,
+                line_h,
+                text_color,
+                ascent,
+                descent,
+                fonts,
+                &mut chunk_scratch,
+                &mut pending,
+            );
+        }
+        if pending.is_empty() {
             return;
         }
 
@@ -599,9 +614,8 @@ impl LayoutEngine {
             (runs, w, sz)
         });
 
-        let mut cursor = 0usize;
         let mut first_slice = true;
-        while cursor < wrapped.len() {
+        while !pending.is_empty() {
             if self.truncated {
                 return;
             }
@@ -619,9 +633,27 @@ impl LayoutEngine {
             let avail = self.remaining_height();
             let max_lines =
                 (((avail - 2.0 * pad_y - lang_header_h) / line_h).floor() as usize).max(1);
-            let end = (cursor + max_lines).min(wrapped.len());
-            let slice = &wrapped[cursor..end];
-            let box_h = 2.0 * pad_y + lang_header_h + slice.len() as f32 * line_h;
+            // Pull just enough wrapped lines to fill this page plus 1 lookahead
+            // line so we know whether a page break is needed.
+            while pending.len() <= max_lines {
+                let Some(raw) = src_lines.next() else {
+                    break;
+                };
+                wrap_monospace_line_into(
+                    raw,
+                    max_w,
+                    font_size,
+                    line_h,
+                    text_color,
+                    ascent,
+                    descent,
+                    fonts,
+                    &mut chunk_scratch,
+                    &mut pending,
+                );
+            }
+            let take = max_lines.min(pending.len());
+            let box_h = 2.0 * pad_y + lang_header_h + take as f32 * line_h;
             let box_y = self.y;
 
             self.push_cmd(DrawCmd::Rect(DrawRect {
@@ -656,16 +688,16 @@ impl LayoutEngine {
             // Each line is drawn at `self.y`, so set it before (not after)
             // emitting; otherwise the first line ignores the top padding.
             let mut cur_y = box_y + pad_y + lang_header_h;
-            for line in slice {
+            for line in &pending[..take] {
                 self.y = cur_y;
                 self.emit_wrapped_line(line, left + pad_x, inner_w, TableAlign::Left);
                 cur_y += line_h;
             }
             self.y = box_y + box_h;
 
-            cursor = end;
+            pending.drain(..take);
             first_slice = false;
-            if cursor < wrapped.len() && !self.new_page() {
+            if !pending.is_empty() && !self.new_page() {
                 return;
             }
         }
@@ -680,20 +712,37 @@ impl LayoutEngine {
     ) {
         let font_size = (self.body_pt * 0.85).max(7.5);
         let line_h = font_size * 1.42;
-        let wrapped = self.wrap_monospace_lines(
-            lines.iter().map(String::as_str),
-            width,
-            font_size,
-            line_h,
-            self.palette.text,
-            fonts,
-        );
-        for line in &wrapped {
-            if !self.ensure_space(line.height) {
+        let ascent = fonts.ascent(FontRole::MonoRegular, font_size);
+        let descent = fonts.descent(FontRole::MonoRegular, font_size);
+        let max_w = width.max(24.0);
+        let text_color = self.palette.text;
+        let mut wrapped = Vec::new();
+        let mut chunk_scratch = String::new();
+
+        for raw in lines {
+            if self.truncated {
                 return;
             }
-            self.emit_wrapped_line(line, left, width, TableAlign::Left);
-            self.y += line.height;
+            wrapped.clear();
+            wrap_monospace_line_into(
+                raw,
+                max_w,
+                font_size,
+                line_h,
+                text_color,
+                ascent,
+                descent,
+                fonts,
+                &mut chunk_scratch,
+                &mut wrapped,
+            );
+            for line in &wrapped {
+                if !self.ensure_space(line.height) {
+                    return;
+                }
+                self.emit_wrapped_line(line, left, width, TableAlign::Left);
+                self.y += line.height;
+            }
         }
     }
 
@@ -1133,31 +1182,15 @@ impl LayoutEngine {
             .collect();
         let header_h = table_row_height(&wrapped_header, cell_pt, pad_y);
 
-        // Pre-wrap body rows.
-        let wrapped_rows: Vec<(Vec<Vec<WrappedLine>>, f32)> = rows
-            .iter()
-            .map(|row| {
-                let cells: Vec<Vec<WrappedLine>> = (0..num_cols)
-                    .map(|c| {
-                        let spans = row.get(c).map(Vec::as_slice).unwrap_or(&[]);
-                        let inner_w = (col_widths[c] - 2.0 * pad_x).max(16.0);
-                        self.wrap_inline_spans(
-                            spans,
-                            inner_w,
-                            cell_pt,
-                            1.38,
-                            self.palette.text,
-                            fonts,
-                        )
-                    })
-                    .collect();
-                let h = table_row_height(&cells, cell_pt, pad_y);
-                (cells, h)
-            })
-            .collect();
+        // Wrap only the first body row upfront to avoid stranding the header
+        // row alone at the bottom of a page; remaining rows wrap lazily so peak
+        // memory stays O(1) row and truncation stops immediately.
+        let mut first_wrapped = rows.first().map(|row| {
+            self.wrap_table_body_row(row, num_cols, &col_widths, pad_x, pad_y, cell_pt, fonts)
+        });
 
         // Avoid stranding the header row alone at the bottom of a page.
-        let first_body_h = wrapped_rows.first().map_or(0.0, |(_, h)| *h);
+        let first_body_h = first_wrapped.as_ref().map_or(0.0, |(_, h)| *h);
         if !self.at_page_top()
             && self.y + header_h + first_body_h > self.content_bottom
             && !self.new_page()
@@ -1206,10 +1239,25 @@ impl LayoutEngine {
         let header_reserve = if header.is_empty() { 0.0 } else { header_h };
 
         // Emit body rows, repeating the header row whenever a page break occurs.
-        for (row_idx, (cells, row_h)) in wrapped_rows.iter().enumerate() {
+        for (row_idx, row) in rows.iter().enumerate() {
             if self.truncated {
                 return;
             }
+            let (cells, row_h) = if row_idx == 0 {
+                first_wrapped.take().unwrap_or_else(|| {
+                    self.wrap_table_body_row(
+                        row,
+                        num_cols,
+                        &col_widths,
+                        pad_x,
+                        pad_y,
+                        cell_pt,
+                        fonts,
+                    )
+                })
+            } else {
+                self.wrap_table_body_row(row, num_cols, &col_widths, pad_x, pad_y, cell_pt, fonts)
+            };
             let bg = if row_idx % 2 == 1 {
                 Some(self.palette.table_stripe_bg)
             } else {
@@ -1218,7 +1266,7 @@ impl LayoutEngine {
 
             // A row taller than a whole page (below the repeated header) is
             // split line by line across pages instead of running off the bottom.
-            if *row_h > self.content_height() - header_reserve {
+            if row_h > self.content_height() - header_reserve {
                 let mut rest: Vec<&[WrappedLine]> = cells.iter().map(Vec::as_slice).collect();
                 let mut fresh_page = false;
                 while rest.iter().any(|lines| !lines.is_empty()) {
@@ -1271,23 +1319,45 @@ impl LayoutEngine {
             }
 
             if !self.at_page_top()
-                && self.y + *row_h > self.content_bottom
+                && self.y + row_h > self.content_bottom
                 && !table_page_break(self)
             {
                 return;
             }
             self.emit_table_row(
-                cells,
+                &cells,
                 &col_widths,
                 alignments,
                 left,
-                *row_h,
+                row_h,
                 pad_x,
                 pad_y,
                 bg,
             );
-            self.y += *row_h;
+            self.y += row_h;
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_table_body_row(
+        &self,
+        row: &[Vec<InlineSpan>],
+        num_cols: usize,
+        col_widths: &[f32],
+        pad_x: f32,
+        pad_y: f32,
+        cell_pt: f32,
+        fonts: &mut FontBook,
+    ) -> (Vec<Vec<WrappedLine>>, f32) {
+        let cells: Vec<Vec<WrappedLine>> = (0..num_cols)
+            .map(|c| {
+                let spans = row.get(c).map(Vec::as_slice).unwrap_or(&[]);
+                let inner_w = (col_widths[c] - 2.0 * pad_x).max(16.0);
+                self.wrap_inline_spans(spans, inner_w, cell_pt, 1.38, self.palette.text, fonts)
+            })
+            .collect();
+        let h = table_row_height(&cells, cell_pt, pad_y);
+        (cells, h)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1379,7 +1449,9 @@ impl LayoutEngine {
                 let inner_w = (width - 2.0 * pad_x).max(40.0);
                 let style = InlineStyle {
                     italic: true,
-                    link: remote_uri.clone().map(LinkTarget::Uri),
+                    link: remote_uri
+                        .as_deref()
+                        .map(|uri| LinkTarget::Uri(Arc::from(uri))),
                     ..Default::default()
                 };
                 let color = if remote_uri.is_some() {
@@ -1424,7 +1496,7 @@ impl LayoutEngine {
                         y: box_y,
                         w: width,
                         h: box_h,
-                        target: LinkTarget::Uri(uri.clone()),
+                        target: LinkTarget::Uri(Arc::from(uri.as_str())),
                         alt: label,
                     });
                 }
@@ -1542,109 +1614,116 @@ impl LayoutEngine {
         base_color: Rgb,
         fonts: &mut FontBook,
     ) -> Vec<WrappedLine> {
-        #[derive(Clone)]
-        enum Token {
-            Newline,
-            Space {
-                text: String,
-                style: InlineStyle,
-            },
-            Piece {
-                text: String,
-                style: InlineStyle,
-            },
-            InlineImage {
-                image: Box<PdfImage>,
-                style: InlineStyle,
-            },
-        }
-
-        #[derive(Clone)]
-        enum LineItem {
-            Text(String, InlineStyle),
+        enum LineItem<'a> {
+            Text(String, &'a InlineStyle),
             Image {
                 image: KrillaImage,
                 w: f32,
                 h: f32,
-                alt: String,
-                style: InlineStyle,
+                alt: &'a str,
+                style: &'a InlineStyle,
             },
         }
 
-        // Tokenize into whitespace, hard newlines, inline images, and breakable word/CJK pieces.
-        let mut tokens: Vec<Token> = Vec::new();
-        for span in spans {
-            if let Some(img) = &span.image {
-                tokens.push(Token::InlineImage {
-                    image: img.clone(),
-                    style: span.style.clone(),
-                });
-                continue;
-            }
-            let mut rem = span.text.as_str();
-            while !rem.is_empty() {
-                if let Some(nl) = rem.find('\n') {
-                    let before = &rem[..nl];
-                    tokenize_text_into(before, &span.style, &mut tokens);
-                    tokens.push(Token::Newline);
-                    rem = &rem[nl + 1..];
-                } else {
-                    tokenize_text_into(rem, &span.style, &mut tokens);
-                    break;
-                }
-            }
-        }
+        #[allow(clippy::too_many_arguments)]
+        fn shape_line_items(
+            items: &mut Vec<LineItem<'_>>,
+            palette: &ThemePalette,
+            base_font_size: f32,
+            base_line_h: f32,
+            base_color: Rgb,
+            default_ascent: f32,
+            default_descent: f32,
+            fonts: &mut FontBook,
+        ) -> WrappedLine {
+            let mut segments = Vec::with_capacity(items.len());
+            let mut total_w = 0.0f32;
+            let mut max_ascent = default_ascent;
+            let mut max_descent = default_descent;
 
-        fn tokenize_text_into(text: &str, style: &InlineStyle, out: &mut Vec<Token>) {
-            let mut i = 0usize;
-            let bytes = text.as_bytes();
-            while i < bytes.len() {
-                let ch = text[i..].chars().next().unwrap();
-                if ch == ' ' || ch == '\t' {
-                    let start = i;
-                    while i < text.len() {
-                        let c = text[i..].chars().next().unwrap();
-                        if c == ' ' || c == '\t' {
-                            i += c.len_utf8();
+            for item in items.drain(..) {
+                match item {
+                    LineItem::Text(text, style) => {
+                        let role = FontRole::from_style(style.bold, style.italic, style.code);
+                        let font_size = if style.code {
+                            base_font_size * 0.88
                         } else {
-                            break;
-                        }
+                            base_font_size
+                        };
+                        let color = if style.link.is_some() {
+                            palette.link
+                        } else if style.code {
+                            palette.inline_code_text
+                        } else {
+                            base_color
+                        };
+                        let runs = fonts.shape_text(&text, role, font_size);
+                        let text_w: f32 = runs.iter().map(|r| r.width).sum();
+                        let pad_x = if style.code { 2.2 } else { 0.0 };
+                        let seg_w = text_w + 2.0 * pad_x;
+                        let asc = fonts.ascent(role, font_size);
+                        let desc = fonts.descent(role, font_size);
+                        max_ascent = max_ascent.max(asc);
+                        max_descent = max_descent.max(desc);
+                        total_w += seg_w;
+
+                        segments.push(StyledLineSegment {
+                            style: style.clone(),
+                            font_size,
+                            color,
+                            runs,
+                            inline_image: None,
+                            width: seg_w,
+                            pad_x,
+                            ascent: asc,
+                            descent: desc,
+                        });
                     }
-                    out.push(Token::Space {
-                        text: text[start..i].replace('\t', "    "),
-                        style: style.clone(),
-                    });
-                } else if is_cjk_breakable(ch) {
-                    // CJK ideographs can wrap cleanly between characters.
-                    let end = i + ch.len_utf8();
-                    out.push(Token::Piece {
-                        text: text[i..end].to_string(),
-                        style: style.clone(),
-                    });
-                    i = end;
-                } else {
-                    let start = i;
-                    while i < text.len() {
-                        let c = text[i..].chars().next().unwrap();
-                        if c == ' ' || c == '\t' || is_cjk_breakable(c) {
-                            break;
-                        }
-                        i += c.len_utf8();
+                    LineItem::Image {
+                        image,
+                        w,
+                        h,
+                        alt,
+                        style,
+                    } => {
+                        max_ascent = max_ascent.max(h);
+                        total_w += w;
+                        segments.push(StyledLineSegment {
+                            style: style.clone(),
+                            font_size: base_font_size,
+                            color: base_color,
+                            runs: Vec::new(),
+                            inline_image: Some((image, w, h, alt.to_string())),
+                            width: w,
+                            pad_x: 0.0,
+                            ascent: h,
+                            descent: 0.0,
+                        });
                     }
-                    out.push(Token::Piece {
-                        text: text[start..i].to_string(),
-                        style: style.clone(),
-                    });
                 }
+            }
+
+            let height = base_line_h.max((max_ascent + max_descent) * 1.18);
+            WrappedLine {
+                segments,
+                width: total_w,
+                ascent: max_ascent,
+                descent: max_descent,
+                height,
             }
         }
 
-        // Pack tokens into lines, coalescing adjacent same-style text before final shaping.
-        let mut raw_lines: Vec<Vec<LineItem>> = Vec::new();
-        let mut cur_line: Vec<LineItem> = Vec::new();
+        // Pack streamed tokens into lines, coalescing adjacent same-style text
+        // before shaping each completed line directly into `out`.
+        let mut out: Vec<WrappedLine> = Vec::new();
+        let mut cur_line: Vec<LineItem<'_>> = Vec::new();
         let mut cur_w = 0.0f32;
         let max_w = max_width.max(16.0);
         let max_inline_img_h = (self.content_height() * 0.65).max(base_font_size * 4.0);
+        let default_ascent = fonts.ascent(FontRole::Regular, base_font_size);
+        let default_descent = fonts.descent(FontRole::Regular, base_font_size);
+        let base_line_h = base_font_size * line_mult;
+        let palette = &self.palette;
 
         let measure_piece = |text: &str, style: &InlineStyle, fonts: &mut FontBook| -> f32 {
             let role = FontRole::from_style(style.bold, style.italic, style.code);
@@ -1660,8 +1739,8 @@ impl LayoutEngine {
         // coalesced segment, so only a piece that starts a new code segment
         // on the line pays for it.
         const CODE_PAD: f32 = 4.4;
-        let segment_pad = |line: &[LineItem], style: &InlineStyle| -> f32 {
-            let continues = matches!(line.last(), Some(LineItem::Text(_, last)) if last == style);
+        let segment_pad = |line: &[LineItem<'_>], style: &InlineStyle| -> f32 {
+            let continues = matches!(line.last(), Some(LineItem::Text(_, last)) if *last == style);
             if style.code && !continues {
                 CODE_PAD
             } else {
@@ -1670,20 +1749,20 @@ impl LayoutEngine {
         };
         let fresh_pad = |style: &InlineStyle| if style.code { CODE_PAD } else { 0.0 };
 
-        let push_to_line = |line: &mut Vec<LineItem>, text: &str, style: &InlineStyle| {
+        fn push_to_line<'a>(line: &mut Vec<LineItem<'a>>, text: &str, style: &'a InlineStyle) {
             if text.is_empty() {
                 return;
             }
             if let Some(LineItem::Text(last_text, last_style)) = line.last_mut() {
-                if last_style == style {
+                if *last_style == style {
                     last_text.push_str(text);
                     return;
                 }
             }
-            line.push(LineItem::Text(text.to_string(), style.clone()));
-        };
+            line.push(LineItem::Text(text.to_string(), style));
+        }
 
-        let trim_line_trailing_space = |line: &mut Vec<LineItem>| {
+        fn trim_line_trailing_space(line: &mut Vec<LineItem<'_>>) {
             while let Some(LineItem::Text(text, _)) = line.last_mut() {
                 let trimmed_len = text.trim_end_matches(' ').len();
                 if trimmed_len == 0 {
@@ -1693,311 +1772,251 @@ impl LayoutEngine {
                     break;
                 }
             }
-        };
+        }
 
         // Leading spaces are kept at the start of the text and after a hard
         // newline (indentation in plain text), but dropped on soft-wrapped lines.
         let mut keep_leading_space = true;
+        let mut chunk_scratch = String::new();
 
-        for token in tokens {
-            match token {
-                Token::Newline => {
-                    raw_lines.push(std::mem::take(&mut cur_line));
-                    cur_w = 0.0;
-                    keep_leading_space = true;
-                }
-                Token::Space { text, style } => {
-                    if cur_line.is_empty() && !keep_leading_space {
-                        continue;
-                    }
-                    let w = measure_piece(&text, &style, fonts) + segment_pad(&cur_line, &style);
-                    if cur_w + w <= max_w {
-                        push_to_line(&mut cur_line, &text, &style);
-                        cur_w += w;
-                    } else {
+        for span in spans {
+            if let Some(image) = &span.image {
+                if let PdfImageSource::Embedded {
+                    image: krilla_img,
+                    pixel_width,
+                    pixel_height,
+                } = &image.source
+                {
+                    let (draw_w, draw_h) =
+                        fit_image_size(image, *pixel_width, *pixel_height, max_w, max_inline_img_h);
+                    if !cur_line.is_empty() && cur_w + draw_w > max_w {
                         trim_line_trailing_space(&mut cur_line);
                         if !cur_line.is_empty() {
-                            raw_lines.push(std::mem::take(&mut cur_line));
+                            out.push(shape_line_items(
+                                &mut cur_line,
+                                palette,
+                                base_font_size,
+                                base_line_h,
+                                base_color,
+                                default_ascent,
+                                default_descent,
+                                fonts,
+                            ));
                         }
                         cur_w = 0.0;
                         keep_leading_space = false;
                     }
+                    cur_line.push(LineItem::Image {
+                        image: krilla_img.clone(),
+                        w: draw_w,
+                        h: draw_h,
+                        alt: image.alt.as_str(),
+                        style: &span.style,
+                    });
+                    cur_w += draw_w;
                 }
-                Token::InlineImage { image, style } => {
-                    if let PdfImageSource::Embedded {
-                        image: krilla_img,
-                        pixel_width,
-                        pixel_height,
-                    } = &image.source
-                    {
-                        let (draw_w, draw_h) = fit_image_size(
-                            &image,
-                            *pixel_width,
-                            *pixel_height,
-                            max_w,
-                            max_inline_img_h,
-                        );
-                        if !cur_line.is_empty() && cur_w + draw_w > max_w {
+                continue;
+            }
+
+            let style = &span.style;
+            let mut rem = span.text.as_str();
+            while !rem.is_empty() {
+                let (seg, has_nl, next_rem) = match memchr::memchr(b'\n', rem.as_bytes()) {
+                    Some(nl) => (&rem[..nl], true, &rem[nl + 1..]),
+                    None => (rem, false, ""),
+                };
+
+                let mut i = 0usize;
+                let seg_bytes = seg.as_bytes();
+                while i < seg_bytes.len() {
+                    let b = seg_bytes[i];
+                    if b == b' ' || b == b'\t' {
+                        let start = i;
+                        while i < seg_bytes.len() && (seg_bytes[i] == b' ' || seg_bytes[i] == b'\t')
+                        {
+                            i += 1;
+                        }
+                        if cur_line.is_empty() && !keep_leading_space {
+                            continue;
+                        }
+                        let raw_space = &seg[start..i];
+                        let space: Cow<'_, str> =
+                            if memchr::memchr(b'\t', raw_space.as_bytes()).is_some() {
+                                Cow::Owned(raw_space.replace('\t', "    "))
+                            } else {
+                                Cow::Borrowed(raw_space)
+                            };
+                        let w = measure_piece(&space, style, fonts) + segment_pad(&cur_line, style);
+                        if cur_w + w <= max_w {
+                            push_to_line(&mut cur_line, &space, style);
+                            cur_w += w;
+                        } else {
                             trim_line_trailing_space(&mut cur_line);
                             if !cur_line.is_empty() {
-                                raw_lines.push(std::mem::take(&mut cur_line));
+                                out.push(shape_line_items(
+                                    &mut cur_line,
+                                    palette,
+                                    base_font_size,
+                                    base_line_h,
+                                    base_color,
+                                    default_ascent,
+                                    default_descent,
+                                    fonts,
+                                ));
                             }
                             cur_w = 0.0;
                             keep_leading_space = false;
                         }
-                        cur_line.push(LineItem::Image {
-                            image: krilla_img.clone(),
-                            w: draw_w,
-                            h: draw_h,
-                            alt: image.alt.clone(),
-                            style,
-                        });
-                        cur_w += draw_w;
-                    }
-                }
-                Token::Piece { text, style } => {
-                    let text_w = measure_piece(&text, &style, fonts);
-                    let w = text_w + segment_pad(&cur_line, &style);
-                    // Width when the piece starts a fresh line instead.
-                    let w_alone = text_w + fresh_pad(&style);
-                    if cur_w + w <= max_w {
-                        push_to_line(&mut cur_line, &text, &style);
-                        cur_w += w;
-                    } else if w_alone <= max_w && !cur_line.is_empty() {
-                        // Trim trailing space on wrapped line.
-                        trim_line_trailing_space(&mut cur_line);
-                        if !cur_line.is_empty() {
-                            raw_lines.push(std::mem::take(&mut cur_line));
-                        }
-                        keep_leading_space = false;
-                        push_to_line(&mut cur_line, &text, &style);
-                        cur_w = w_alone;
                     } else {
-                        // Word itself exceeds `max_w`: split cleanly on grapheme boundaries.
-                        if !cur_line.is_empty() {
+                        let start = i;
+                        if b < 0x80 {
+                            i += 1;
+                            while i < seg_bytes.len() {
+                                let nb = seg_bytes[i];
+                                if nb == b' ' || nb == b'\t' {
+                                    break;
+                                }
+                                if nb < 0x80 {
+                                    i += 1;
+                                } else {
+                                    let c = seg[i..].chars().next().unwrap();
+                                    if is_cjk_breakable(c) {
+                                        break;
+                                    }
+                                    i += c.len_utf8();
+                                }
+                            }
+                        } else {
+                            let ch = seg[i..].chars().next().unwrap();
+                            if is_cjk_breakable(ch) {
+                                // CJK ideographs can wrap cleanly between characters.
+                                i += ch.len_utf8();
+                            } else {
+                                i += ch.len_utf8();
+                                while i < seg_bytes.len() {
+                                    let nb = seg_bytes[i];
+                                    if nb == b' ' || nb == b'\t' {
+                                        break;
+                                    }
+                                    if nb < 0x80 {
+                                        i += 1;
+                                    } else {
+                                        let c = seg[i..].chars().next().unwrap();
+                                        if is_cjk_breakable(c) {
+                                            break;
+                                        }
+                                        i += c.len_utf8();
+                                    }
+                                }
+                            }
+                        }
+
+                        let piece = &seg[start..i];
+                        let text_w = measure_piece(piece, style, fonts);
+                        let w = text_w + segment_pad(&cur_line, style);
+                        // Width when the piece starts a fresh line instead.
+                        let w_alone = text_w + fresh_pad(style);
+                        if cur_w + w <= max_w {
+                            push_to_line(&mut cur_line, piece, style);
+                            cur_w += w;
+                        } else if w_alone <= max_w && !cur_line.is_empty() {
+                            // Trim trailing space on wrapped line.
                             trim_line_trailing_space(&mut cur_line);
                             if !cur_line.is_empty() {
-                                raw_lines.push(std::mem::take(&mut cur_line));
+                                out.push(shape_line_items(
+                                    &mut cur_line,
+                                    palette,
+                                    base_font_size,
+                                    base_line_h,
+                                    base_color,
+                                    default_ascent,
+                                    default_descent,
+                                    fonts,
+                                ));
                             }
-                            cur_w = 0.0;
-                        }
-                        keep_leading_space = false;
-                        let mut chunk = String::new();
-                        let mut chunk_w = fresh_pad(&style);
-                        for g in text.graphemes(true) {
-                            let gw = measure_piece(g, &style, fonts);
-                            if !chunk.is_empty() && chunk_w + gw > max_w {
-                                push_to_line(&mut cur_line, &chunk, &style);
-                                raw_lines.push(std::mem::take(&mut cur_line));
-                                chunk.clear();
-                                chunk_w = fresh_pad(&style);
+                            keep_leading_space = false;
+                            push_to_line(&mut cur_line, piece, style);
+                            cur_w = w_alone;
+                        } else {
+                            // Word itself exceeds `max_w`: split cleanly on grapheme boundaries.
+                            if !cur_line.is_empty() {
+                                trim_line_trailing_space(&mut cur_line);
+                                if !cur_line.is_empty() {
+                                    out.push(shape_line_items(
+                                        &mut cur_line,
+                                        palette,
+                                        base_font_size,
+                                        base_line_h,
+                                        base_color,
+                                        default_ascent,
+                                        default_descent,
+                                        fonts,
+                                    ));
+                                }
+                                cur_w = 0.0;
                             }
-                            chunk.push_str(g);
-                            chunk_w += gw;
-                        }
-                        if !chunk.is_empty() {
-                            push_to_line(&mut cur_line, &chunk, &style);
-                            cur_w = chunk_w;
+                            keep_leading_space = false;
+                            chunk_scratch.clear();
+                            let mut chunk_w = fresh_pad(style);
+                            for g in piece.graphemes(true) {
+                                let gw = measure_piece(g, style, fonts);
+                                if !chunk_scratch.is_empty() && chunk_w + gw > max_w {
+                                    push_to_line(&mut cur_line, &chunk_scratch, style);
+                                    out.push(shape_line_items(
+                                        &mut cur_line,
+                                        palette,
+                                        base_font_size,
+                                        base_line_h,
+                                        base_color,
+                                        default_ascent,
+                                        default_descent,
+                                        fonts,
+                                    ));
+                                    chunk_scratch.clear();
+                                    chunk_w = fresh_pad(style);
+                                }
+                                chunk_scratch.push_str(g);
+                                chunk_w += gw;
+                            }
+                            if !chunk_scratch.is_empty() {
+                                push_to_line(&mut cur_line, &chunk_scratch, style);
+                                cur_w = chunk_w;
+                            }
                         }
                     }
                 }
+
+                if has_nl {
+                    out.push(shape_line_items(
+                        &mut cur_line,
+                        palette,
+                        base_font_size,
+                        base_line_h,
+                        base_color,
+                        default_ascent,
+                        default_descent,
+                        fonts,
+                    ));
+                    cur_w = 0.0;
+                    keep_leading_space = true;
+                }
+                rem = next_rem;
             }
         }
-        if !cur_line.is_empty() || raw_lines.is_empty() {
+        if !cur_line.is_empty() || out.is_empty() {
             trim_line_trailing_space(&mut cur_line);
-            raw_lines.push(cur_line);
+            out.push(shape_line_items(
+                &mut cur_line,
+                palette,
+                base_font_size,
+                base_line_h,
+                base_color,
+                default_ascent,
+                default_descent,
+                fonts,
+            ));
         }
 
-        // Shape each coalesced line.
-        let default_ascent = fonts.ascent(FontRole::Regular, base_font_size);
-        let default_descent = fonts.descent(FontRole::Regular, base_font_size);
-        let base_line_h = base_font_size * line_mult;
-
-        raw_lines
-            .into_iter()
-            .map(|items| {
-                let mut segments = Vec::with_capacity(items.len());
-                let mut total_w = 0.0f32;
-                let mut max_ascent = default_ascent;
-                let mut max_descent = default_descent;
-
-                for item in items {
-                    match item {
-                        LineItem::Text(text, style) => {
-                            let role = FontRole::from_style(style.bold, style.italic, style.code);
-                            let font_size = if style.code {
-                                base_font_size * 0.88
-                            } else {
-                                base_font_size
-                            };
-                            let color = if style.link.is_some() {
-                                self.palette.link
-                            } else if style.code {
-                                self.palette.inline_code_text
-                            } else {
-                                base_color
-                            };
-                            let runs = fonts.shape_text(&text, role, font_size);
-                            let text_w: f32 = runs.iter().map(|r| r.width).sum();
-                            let pad_x = if style.code { 2.2 } else { 0.0 };
-                            let seg_w = text_w + 2.0 * pad_x;
-                            let asc = fonts.ascent(role, font_size);
-                            let desc = fonts.descent(role, font_size);
-                            max_ascent = max_ascent.max(asc);
-                            max_descent = max_descent.max(desc);
-                            total_w += seg_w;
-
-                            segments.push(StyledLineSegment {
-                                style,
-                                font_size,
-                                color,
-                                runs,
-                                inline_image: None,
-                                width: seg_w,
-                                pad_x,
-                                ascent: asc,
-                                descent: desc,
-                            });
-                        }
-                        LineItem::Image {
-                            image,
-                            w,
-                            h,
-                            alt,
-                            style,
-                        } => {
-                            max_ascent = max_ascent.max(h);
-                            total_w += w;
-                            segments.push(StyledLineSegment {
-                                style,
-                                font_size: base_font_size,
-                                color: base_color,
-                                runs: Vec::new(),
-                                inline_image: Some((image, w, h, alt)),
-                                width: w,
-                                pad_x: 0.0,
-                                ascent: h,
-                                descent: 0.0,
-                            });
-                        }
-                    }
-                }
-
-                let height = base_line_h.max((max_ascent + max_descent) * 1.18);
-                WrappedLine {
-                    segments,
-                    width: total_w,
-                    ascent: max_ascent,
-                    descent: max_descent,
-                    height,
-                }
-            })
-            .collect()
-    }
-
-    /// Wrap monospace lines while preserving leading indentation and whitespace.
-    fn wrap_monospace_lines<'a>(
-        &self,
-        lines: impl Iterator<Item = &'a str>,
-        max_width: f32,
-        font_size: f32,
-        line_h: f32,
-        color: Rgb,
-        fonts: &mut FontBook,
-    ) -> Vec<WrappedLine> {
-        let ascent = fonts.ascent(FontRole::MonoRegular, font_size);
-        let descent = fonts.descent(FontRole::MonoRegular, font_size);
-        let max_w = max_width.max(24.0);
-        let mut out = Vec::new();
-
-        for raw in lines {
-            let expanded = raw.replace('\t', "    ");
-            if expanded.is_empty() {
-                out.push(WrappedLine {
-                    segments: Vec::new(),
-                    width: 0.0,
-                    ascent,
-                    descent,
-                    height: line_h,
-                });
-                continue;
-            }
-            let full_runs = fonts.shape_text(&expanded, FontRole::MonoRegular, font_size);
-            let full_w: f32 = full_runs.iter().map(|r| r.width).sum();
-            if full_w <= max_w {
-                out.push(WrappedLine {
-                    segments: vec![StyledLineSegment {
-                        style: InlineStyle::default(),
-                        font_size,
-                        color,
-                        runs: full_runs,
-                        inline_image: None,
-                        width: full_w,
-                        pad_x: 0.0,
-                        ascent,
-                        descent,
-                    }],
-                    width: full_w,
-                    ascent,
-                    descent,
-                    height: line_h,
-                });
-                continue;
-            }
-
-            // Soft-wrap long code lines cleanly on grapheme boundaries.
-            let mut chunk = String::new();
-            let mut chunk_w = 0.0f32;
-            for g in expanded.graphemes(true) {
-                let gw = fonts.measure_width(g, FontRole::MonoRegular, font_size);
-                if !chunk.is_empty() && chunk_w + gw > max_w {
-                    let runs = fonts.shape_text(&chunk, FontRole::MonoRegular, font_size);
-                    let w: f32 = runs.iter().map(|r| r.width).sum();
-                    out.push(WrappedLine {
-                        segments: vec![StyledLineSegment {
-                            style: InlineStyle::default(),
-                            font_size,
-                            color,
-                            runs,
-                            inline_image: None,
-                            width: w,
-                            pad_x: 0.0,
-                            ascent,
-                            descent,
-                        }],
-                        width: w,
-                        ascent,
-                        descent,
-                        height: line_h,
-                    });
-                    chunk.clear();
-                    chunk_w = 0.0;
-                }
-                chunk.push_str(g);
-                chunk_w += gw;
-            }
-            if !chunk.is_empty() {
-                let runs = fonts.shape_text(&chunk, FontRole::MonoRegular, font_size);
-                let w: f32 = runs.iter().map(|r| r.width).sum();
-                out.push(WrappedLine {
-                    segments: vec![StyledLineSegment {
-                        style: InlineStyle::default(),
-                        font_size,
-                        color,
-                        runs,
-                        inline_image: None,
-                        width: w,
-                        pad_x: 0.0,
-                        ascent,
-                        descent,
-                    }],
-                    width: w,
-                    ascent,
-                    descent,
-                    height: line_h,
-                });
-            }
-        }
         out
     }
 
@@ -2118,6 +2137,113 @@ impl LayoutEngine {
 
             x += seg.width;
         }
+    }
+}
+
+/// Wrap a single monospace line into `out`, preserving leading indentation and
+/// whitespace while reusing `chunk_scratch` when grapheme-wrapping long lines.
+#[allow(clippy::too_many_arguments)]
+fn wrap_monospace_line_into(
+    raw: &str,
+    max_w: f32,
+    font_size: f32,
+    line_h: f32,
+    color: Rgb,
+    ascent: f32,
+    descent: f32,
+    fonts: &mut FontBook,
+    chunk_scratch: &mut String,
+    out: &mut Vec<WrappedLine>,
+) {
+    let expanded: Cow<'_, str> = if memchr::memchr(b'\t', raw.as_bytes()).is_some() {
+        Cow::Owned(raw.replace('\t', "    "))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    if expanded.is_empty() {
+        out.push(WrappedLine {
+            segments: Vec::new(),
+            width: 0.0,
+            ascent,
+            descent,
+            height: line_h,
+        });
+        return;
+    }
+    let full_runs = fonts.shape_text(&expanded, FontRole::MonoRegular, font_size);
+    let full_w: f32 = full_runs.iter().map(|r| r.width).sum();
+    if full_w <= max_w {
+        out.push(WrappedLine {
+            segments: vec![StyledLineSegment {
+                style: InlineStyle::default(),
+                font_size,
+                color,
+                runs: full_runs,
+                inline_image: None,
+                width: full_w,
+                pad_x: 0.0,
+                ascent,
+                descent,
+            }],
+            width: full_w,
+            ascent,
+            descent,
+            height: line_h,
+        });
+        return;
+    }
+
+    // Soft-wrap long code lines cleanly on grapheme boundaries.
+    chunk_scratch.clear();
+    let mut chunk_w = 0.0f32;
+    for g in expanded.graphemes(true) {
+        let gw = fonts.measure_width(g, FontRole::MonoRegular, font_size);
+        if !chunk_scratch.is_empty() && chunk_w + gw > max_w {
+            let runs = fonts.shape_text(chunk_scratch, FontRole::MonoRegular, font_size);
+            let w: f32 = runs.iter().map(|r| r.width).sum();
+            out.push(WrappedLine {
+                segments: vec![StyledLineSegment {
+                    style: InlineStyle::default(),
+                    font_size,
+                    color,
+                    runs,
+                    inline_image: None,
+                    width: w,
+                    pad_x: 0.0,
+                    ascent,
+                    descent,
+                }],
+                width: w,
+                ascent,
+                descent,
+                height: line_h,
+            });
+            chunk_scratch.clear();
+            chunk_w = 0.0;
+        }
+        chunk_scratch.push_str(g);
+        chunk_w += gw;
+    }
+    if !chunk_scratch.is_empty() {
+        let runs = fonts.shape_text(chunk_scratch, FontRole::MonoRegular, font_size);
+        let w: f32 = runs.iter().map(|r| r.width).sum();
+        out.push(WrappedLine {
+            segments: vec![StyledLineSegment {
+                style: InlineStyle::default(),
+                font_size,
+                color,
+                runs,
+                inline_image: None,
+                width: w,
+                pad_x: 0.0,
+                ascent,
+                descent,
+            }],
+            width: w,
+            ascent,
+            descent,
+            height: line_h,
+        });
     }
 }
 

@@ -295,9 +295,10 @@ impl DocumentTab {
                     .first()
                     .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'/');
             let starts_tag = is_lt
-                && self.content[range.start..]
+                && self
+                    .content
                     .as_bytes()
-                    .first()
+                    .get(range.start)
                     .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'/');
             let prev_is_lt = typed_tag_cont
                 && range.start > 0

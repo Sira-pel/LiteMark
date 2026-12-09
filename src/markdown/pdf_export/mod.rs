@@ -44,10 +44,12 @@ pub fn export_to_pdf(
     let mut fonts = fonts::FontBook::new()?;
     let doc_model = model::build_document_model(content, file_type, base_dir, scope);
     let laid_out = layout::layout_document(&doc_model, settings, &mut fonts);
+    drop(doc_model);
+    fonts.clear_width_cache();
     #[cfg(test)]
     let page_count = laid_out.pages.len();
     let truncated = laid_out.truncated;
-    let bytes = render::render_pdf_bytes(title, &laid_out, settings, &mut fonts)?;
+    let bytes = render::render_pdf_bytes(title, laid_out, settings, &mut fonts)?;
     Ok(PdfExportOutput {
         bytes,
         #[cfg(test)]

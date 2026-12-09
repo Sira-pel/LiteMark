@@ -167,6 +167,9 @@ pub(crate) fn normalize_strikethrough<'a>(
     source: &str,
     events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
 ) -> Vec<(Event<'a>, Range<usize>)> {
+    if memchr::memchr(b'~', source.as_bytes()).is_none() {
+        return events.collect();
+    }
     let mut out = Vec::new();
     let mut valid_stack: Vec<bool> = Vec::new();
     for (event, range) in events {
@@ -213,11 +216,10 @@ fn is_inline_end(tag: &TagEnd) -> bool {
 /// (when `emit_html` is true) or strips the `==` markers (for plain text).
 /// Skips code blocks, inline code spans, raw HTML, and image alt text.
 pub(crate) fn apply_highlights<'a>(
-    markdown: &str,
-    events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    markdown: &'a str,
+    items: Vec<(Event<'a>, Range<usize>)>,
     emit_html: bool,
 ) -> Vec<(Event<'a>, Range<usize>)> {
-    let items: Vec<(Event<'a>, Range<usize>)> = events.collect();
     if !markdown.contains("==") {
         return items;
     }
@@ -356,15 +358,18 @@ pub(crate) fn apply_highlights<'a>(
             out.push((event, range));
             continue;
         };
+        let slice_cow = |cow: &CowStr<'a>, start: usize, end: usize| -> CowStr<'a> {
+            match cow {
+                CowStr::Borrowed(s) => CowStr::Borrowed(&s[start..end]),
+                CowStr::Boxed(_) | CowStr::Inlined(_) => CowStr::from(cow[start..end].to_string()),
+            }
+        };
         let mut cursor = 0usize;
         while r_ix < replacements.len() && replacements[r_ix].0 == ev_idx {
             let (_, rel, is_open) = replacements[r_ix];
             r_ix += 1;
             if rel > cursor {
-                out.push((
-                    Event::Text(CowStr::from(text[cursor..rel].to_string())),
-                    range.clone(),
-                ));
+                out.push((Event::Text(slice_cow(&text, cursor, rel)), range.clone()));
             }
             if emit_html {
                 let tag = if is_open { "<mark>" } else { "</mark>" };
@@ -373,7 +378,7 @@ pub(crate) fn apply_highlights<'a>(
             cursor = rel + 2;
         }
         if cursor < text.len() {
-            out.push((Event::Text(CowStr::from(text[cursor..].to_string())), range));
+            out.push((Event::Text(slice_cow(&text, cursor, text.len())), range));
         }
     }
     out
@@ -406,7 +411,7 @@ pub(crate) fn parse_export_events<'a>(
     let options = export_pulldown_options(footnotes);
     let raw = Parser::new_ext(body, options).into_offset_iter();
     let normalized = normalize_strikethrough(body, raw);
-    let events = apply_highlights(body, normalized.into_iter(), emit_highlight_html);
+    let events = apply_highlights(body, normalized, emit_highlight_html);
     (body, events)
 }
 

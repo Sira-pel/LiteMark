@@ -347,7 +347,7 @@ impl ListWalk {
         let (indent_bytes, indent_cols) = split_indent(line);
         let first_byte = line.as_bytes().get(indent_bytes).copied();
         let is_blank = first_byte.is_none()
-            || (first_byte.is_some_and(|b| b < b' ' || b >= 0x80) && line_is_blank(line));
+            || (first_byte.is_some_and(|b| !(b' '..0x80).contains(&b)) && line_is_blank(line));
         self.take_list_pre(line, indent_bytes, indent_cols, first_byte, is_blank)
     }
 

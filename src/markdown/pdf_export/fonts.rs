@@ -1,10 +1,10 @@
 //! Bundled Ubuntu/Ubuntu Mono font loading, lazy system-font fallback, and
 //! `rustybuzz` text shaping for PDF export.
 
+use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::{load_bundled_font_bytes, BundledFont};
 use krilla::text::{Font as KrillaFont, GlyphId, KrillaGlyph};
 use rustybuzz::{Direction, UnicodeBuffer};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Logical font style requested by the PDF layout engine.
@@ -132,36 +132,39 @@ pub(crate) struct ShapedFontRun {
 /// Manages bundled fonts and lazy OS fallback fonts for a single PDF export.
 pub(crate) struct FontBook {
     faces: Vec<LoadedFace>,
-    bundled_map: HashMap<FontRole, usize>,
+    bundled_map: FxHashMap<FontRole, usize>,
     /// Lazily loaded PDF fallback. The inner `None` records a failed load.
     khmer_face: Option<Option<usize>>,
     system_db: Option<fontdb::Database>,
     /// System face IDs already loaded into `self.faces` (`None` = unloadable).
-    system_loaded: HashMap<fontdb::ID, Option<usize>>,
+    system_loaded: FxHashMap<fontdb::ID, Option<usize>>,
     /// Cached face index for `(is_mono, is_bold, is_italic, ch)` fallback queries.
-    char_fallback: HashMap<(bool, bool, bool, char), Option<usize>>,
+    char_fallback: FxHashMap<(bool, bool, bool, char), Option<usize>>,
     /// Characters no installed font covers. Every style probes the same set
     /// of system faces, so one miss means a miss for all styles.
-    uncovered: HashSet<char>,
+    uncovered: FxHashSet<char>,
     /// Ordered candidate system face IDs grouped by `(is_mono, is_bold, is_italic)` priority.
-    system_candidates: HashMap<(bool, bool, bool), Vec<fontdb::ID>>,
+    system_candidates: FxHashMap<(bool, bool, bool), Vec<fontdb::ID>>,
     /// Shape plans reused across runs, keyed by `(face_idx, is_rtl, script)`.
     /// Building a plan is the costliest part of a short shaping call.
-    plans: HashMap<(usize, bool, rustybuzz::Script), rustybuzz::ShapePlan>,
+    plans: FxHashMap<(usize, bool, rustybuzz::Script), rustybuzz::ShapePlan>,
     /// Measured widths of words and spaces, keyed by `(role, font size bits)`
     /// then text. Line wrapping measures every word, and prose repeats most
     /// of them; cleared once it grows past [`WIDTH_CACHE_LIMIT`] entries.
-    width_cache: HashMap<(FontRole, u32), HashMap<String, f32>>,
+    width_cache: FxHashMap<(FontRole, u32), FxHashMap<Box<str>, f32>>,
     width_cache_len: usize,
+    /// Reusable HarfBuzz shaping buffer returned via `GlyphBuffer::clear()`
+    /// so repeated shaping and width measurement don't reallocate per call.
+    unicode_buf: Option<UnicodeBuffer>,
 }
 
 /// Most cached word widths kept before the cache is cleared.
-const WIDTH_CACHE_LIMIT: usize = 100_000;
+const WIDTH_CACHE_LIMIT: usize = 32_768;
 
 impl FontBook {
     pub(crate) fn new() -> Result<Self, String> {
         let mut faces = Vec::with_capacity(9);
-        let mut bundled_map = HashMap::with_capacity(9);
+        let mut bundled_map = FxHashMap::with_capacity_and_hasher(9, Default::default());
         if let Some(bytes) = load_bundled_font_bytes(FontRole::Regular.bundled()) {
             if let Some(face) = LoadedFace::from_bytes(Arc::new(bytes), 0) {
                 faces.push(face);
@@ -176,13 +179,14 @@ impl FontBook {
             bundled_map,
             khmer_face: None,
             system_db: None,
-            system_loaded: HashMap::new(),
-            char_fallback: HashMap::new(),
-            uncovered: HashSet::new(),
-            system_candidates: HashMap::new(),
-            plans: HashMap::new(),
-            width_cache: HashMap::new(),
+            system_loaded: FxHashMap::default(),
+            char_fallback: FxHashMap::default(),
+            uncovered: FxHashSet::default(),
+            system_candidates: FxHashMap::default(),
+            plans: FxHashMap::default(),
+            width_cache: FxHashMap::default(),
             width_cache_len: 0,
+            unicode_buf: Some(UnicodeBuffer::new()),
         })
     }
 
@@ -248,33 +252,8 @@ impl FontBook {
 
         for (byte_idx, ch) in text.char_indices() {
             let char_end = byte_idx + ch.len_utf8();
-            let face_idx = if ch.is_control() || is_neutral_whitespace(ch) {
-                // Keep spaces/controls in the primary face (or current run) so
-                // words don't fragment unnecessarily.
-                if self.faces[prev_face].has_glyph(ch) {
-                    prev_face
-                } else {
-                    primary
-                }
-            } else if is_combining_or_joiner(ch) {
-                // Keep combining marks / ZWJ / variation selectors with the
-                // preceding base character's face when that face supports them.
-                if self.faces[prev_face].has_glyph(ch) {
-                    prev_face
-                } else {
-                    self.resolve_face_for_char(ch, role, primary)
-                }
-            } else {
-                self.resolve_face_for_char(ch, role, primary)
-            };
-
-            let is_rtl = if is_strong_rtl(ch) {
-                true
-            } else if is_strong_ltr(ch) {
-                false
-            } else {
-                prev_rtl
-            };
+            let face_idx = self.pick_face_for_run_char(ch, role, primary, prev_face);
+            let is_rtl = next_rtl_state(ch, prev_rtl);
 
             if let Some(last) = runs.last_mut() {
                 if last.0 == face_idx && last.1 == is_rtl {
@@ -296,16 +275,84 @@ impl FontBook {
             .collect()
     }
 
+    /// Measure the shaped advance width of `text` without allocating
+    /// `ShapedFontRun`, `KrillaGlyph` vectors, or intermediate run lists.
+    fn measure_text_width(&mut self, text: &str, role: FontRole, font_size: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let primary = self.primary_face_idx(role);
+        if text.is_ascii() {
+            return self.measure_single_run(primary, text, font_size, false);
+        }
+
+        let mut total = 0.0f32;
+        let mut prev_face = primary;
+        let mut prev_rtl = false;
+        let mut cur_run: Option<(usize, bool, usize, usize)> = None;
+
+        for (byte_idx, ch) in text.char_indices() {
+            let char_end = byte_idx + ch.len_utf8();
+            let face_idx = self.pick_face_for_run_char(ch, role, primary, prev_face);
+            let is_rtl = next_rtl_state(ch, prev_rtl);
+            prev_face = face_idx;
+            prev_rtl = is_rtl;
+
+            if let Some((rf, rrtl, rstart, rend)) = cur_run {
+                if rf == face_idx && rrtl == is_rtl {
+                    cur_run = Some((rf, rrtl, rstart, char_end));
+                } else {
+                    total += self.measure_single_run(rf, &text[rstart..rend], font_size, rrtl);
+                    cur_run = Some((face_idx, is_rtl, byte_idx, char_end));
+                }
+            } else {
+                cur_run = Some((face_idx, is_rtl, byte_idx, char_end));
+            }
+        }
+        if let Some((rf, rrtl, rstart, rend)) = cur_run {
+            total += self.measure_single_run(rf, &text[rstart..rend], font_size, rrtl);
+        }
+        total
+    }
+
+    #[inline]
+    fn pick_face_for_run_char(
+        &mut self,
+        ch: char,
+        role: FontRole,
+        primary: usize,
+        prev_face: usize,
+    ) -> usize {
+        if ch.is_control() || is_neutral_whitespace(ch) {
+            // Keep spaces/controls in the primary face (or current run) so
+            // words don't fragment unnecessarily.
+            if self.faces[prev_face].has_glyph(ch) {
+                prev_face
+            } else {
+                primary
+            }
+        } else if is_combining_or_joiner(ch) {
+            // Keep combining marks / ZWJ / variation selectors with the
+            // preceding base character's face when that face supports them.
+            if self.faces[prev_face].has_glyph(ch) {
+                prev_face
+            } else {
+                self.resolve_face_for_char(ch, role, primary)
+            }
+        } else {
+            self.resolve_face_for_char(ch, role, primary)
+        }
+    }
+
     pub(crate) fn measure_width(&mut self, text: &str, role: FontRole, font_size: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
         let key = (role, font_size.to_bits());
         if let Some(&w) = self.width_cache.get(&key).and_then(|m| m.get(text)) {
             return w;
         }
-        let w = self
-            .shape_text(text, role, font_size)
-            .iter()
-            .map(|r| r.width)
-            .sum();
+        let w = self.measure_text_width(text, role, font_size);
         if self.width_cache_len >= WIDTH_CACHE_LIMIT {
             self.width_cache.clear();
             self.width_cache_len = 0;
@@ -313,9 +360,15 @@ impl FontBook {
         self.width_cache
             .entry(key)
             .or_default()
-            .insert(text.to_string(), w);
+            .insert(Box::<str>::from(text), w);
         self.width_cache_len += 1;
         w
+    }
+
+    pub(crate) fn clear_width_cache(&mut self) {
+        self.width_cache.clear();
+        self.width_cache.shrink_to_fit();
+        self.width_cache_len = 0;
     }
 
     fn resolve_face_for_char(&mut self, ch: char, role: FontRole, primary: usize) -> usize {
@@ -411,9 +464,12 @@ impl FontBook {
                 .insert(style_key, scored.into_iter().map(|(_, id)| id).collect());
         }
 
+        // Borrow disjoint fields so we never clone the candidate list on misses.
+        let candidates = self.system_candidates.get(&style_key)?;
+        let db = self.system_db.as_ref()?;
+
         // First check system faces we've ALREADY loaded into `self.faces`!
-        let candidates = self.system_candidates.get(&style_key)?.clone();
-        for &id in &candidates {
+        for &id in candidates {
             if let Some(&Some(face_idx)) = self.system_loaded.get(&id) {
                 if self.faces[face_idx].has_glyph(ch) {
                     return Some(face_idx);
@@ -422,11 +478,11 @@ impl FontBook {
         }
 
         // Otherwise probe unloaded system faces until one covers `ch`.
-        for &id in &candidates {
+        for &id in candidates {
             if self.system_loaded.contains_key(&id) {
                 continue;
             }
-            let covers = self.system_db.as_ref()?.with_face_data(id, |data, index| {
+            let covers = db.with_face_data(id, |data, index| {
                 ttf_parser::Face::parse(data, index)
                     .ok()
                     .is_some_and(|f| f.glyph_index(ch).is_some_and(|g| g.0 != 0))
@@ -441,10 +497,7 @@ impl FontBook {
                 continue;
             }
             // Load this face into `self.faces`.
-            let loaded_bytes = self
-                .system_db
-                .as_ref()?
-                .with_face_data(id, |data, index| (data.to_vec(), index));
+            let loaded_bytes = db.with_face_data(id, |data, index| (data.to_vec(), index));
             let Some((bytes, index)) = loaded_bytes else {
                 self.system_loaded.insert(id, None);
                 continue;
@@ -464,17 +517,14 @@ impl FontBook {
         None
     }
 
-    fn shape_single_run(
+    fn measure_single_run(
         &mut self,
         face_idx: usize,
         text: &str,
         font_size: f32,
         is_rtl: bool,
-    ) -> ShapedFontRun {
-        let face = &self.faces[face_idx];
-        let rb_face = face.shaping.borrow_dependent();
-
-        let mut buffer = UnicodeBuffer::new();
+    ) -> f32 {
+        let mut buffer = self.unicode_buf.take().unwrap_or_default();
         buffer.push_str(text);
         buffer.guess_segment_properties();
         if is_rtl {
@@ -484,6 +534,43 @@ impl FontBook {
         }
         let dir = buffer.direction();
         let script = buffer.script();
+        let face = &self.faces[face_idx];
+        let rb_face = face.shaping.borrow_dependent();
+        let plan = self
+            .plans
+            .entry((face_idx, is_rtl, script))
+            .or_insert_with(|| rustybuzz::ShapePlan::new(rb_face, dir, Some(script), None, &[]));
+        let output = rustybuzz::shape_with_plan(rb_face, plan, buffer);
+
+        let upem = face.units_per_em;
+        let mut total_advance = 0.0f32;
+        for pos in output.glyph_positions() {
+            let x_adv = pos.x_advance as f32 / upem;
+            total_advance += x_adv * font_size;
+        }
+        self.unicode_buf = Some(output.clear());
+        total_advance
+    }
+
+    fn shape_single_run(
+        &mut self,
+        face_idx: usize,
+        text: &str,
+        font_size: f32,
+        is_rtl: bool,
+    ) -> ShapedFontRun {
+        let mut buffer = self.unicode_buf.take().unwrap_or_default();
+        buffer.push_str(text);
+        buffer.guess_segment_properties();
+        if is_rtl {
+            buffer.set_direction(Direction::RightToLeft);
+        } else {
+            buffer.set_direction(Direction::LeftToRight);
+        }
+        let dir = buffer.direction();
+        let script = buffer.script();
+        let face = &self.faces[face_idx];
+        let rb_face = face.shaping.borrow_dependent();
         let plan = self
             .plans
             .entry((face_idx, is_rtl, script))
@@ -540,12 +627,25 @@ impl FontBook {
             ));
         }
 
+        self.unicode_buf = Some(output.clear());
+
         ShapedFontRun {
             face_idx,
             text: text.to_string(),
             glyphs,
             width: total_advance,
         }
+    }
+}
+
+#[inline]
+fn next_rtl_state(ch: char, prev_rtl: bool) -> bool {
+    if is_strong_rtl(ch) {
+        true
+    } else if is_strong_ltr(ch) {
+        false
+    } else {
+        prev_rtl
     }
 }
 
@@ -599,24 +699,35 @@ fn is_strong_ltr(ch: char) -> bool {
         )
 }
 
+#[inline]
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 fn is_preferred_fallback_family(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("noto ")
-        || lower.starts_with("segoe ui")
-        || lower.starts_with("leelawadee")
-        || lower.starts_with("sarabun")
-        || lower.starts_with("tahoma")
-        || lower.starts_with("microsoft yahei")
-        || lower.starts_with("yu gothic")
-        || lower.starts_with("malgun gothic")
-        || lower.starts_with("pingfang")
-        || lower.starts_with("hiragino")
-        || lower.starts_with("apple sd gothic")
-        || lower.starts_with("dejavu ")
-        || lower.starts_with("liberation ")
-        || lower.starts_with("arial")
-        || lower.starts_with("sf pro")
-        || lower.starts_with("helvetica")
+    const PREFIXES: &[&str] = &[
+        "noto ",
+        "segoe ui",
+        "leelawadee",
+        "sarabun",
+        "tahoma",
+        "microsoft yahei",
+        "yu gothic",
+        "malgun gothic",
+        "pingfang",
+        "hiragino",
+        "apple sd gothic",
+        "dejavu ",
+        "liberation ",
+        "arial",
+        "sf pro",
+        "helvetica",
+    ];
+    PREFIXES
+        .iter()
+        .any(|p| starts_with_ignore_ascii_case(name, p))
 }
 
 #[cfg(test)]
@@ -652,5 +763,38 @@ mod tests {
         let mono_idx = book.primary_face_idx(FontRole::MonoRegular);
         assert_eq!(mono_idx, 2);
         assert_eq!(book.faces.len(), 3);
+    }
+
+    #[test]
+    fn measure_width_is_bit_exact_with_shape_text() {
+        let mut book = FontBook::new().unwrap();
+        book.system_db = Some(fontdb::Database::new());
+        let samples = [
+            "",
+            "hello world",
+            "café naïve e\u{0301}",
+            "Hello សួស្តី កម្ពុជា world",
+            "mix 123 مرحبا test",
+        ];
+        for sample in samples {
+            for role in [FontRole::Regular, FontRole::Bold, FontRole::MonoRegular] {
+                let measured = book.measure_width(sample, role, 11.5);
+                let shaped: f32 = book
+                    .shape_text(sample, role, 11.5)
+                    .iter()
+                    .map(|r| r.width)
+                    .sum();
+                if sample.is_empty() {
+                    assert_eq!(measured, 0.0);
+                    assert_eq!(shaped, 0.0);
+                } else {
+                    assert_eq!(
+                        measured.to_bits(),
+                        shaped.to_bits(),
+                        "width mismatch for {sample:?} ({role:?}): measured={measured} shaped={shaped}"
+                    );
+                }
+            }
+        }
     }
 }
