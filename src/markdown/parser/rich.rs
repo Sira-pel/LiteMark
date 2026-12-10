@@ -290,6 +290,19 @@ pub(crate) fn apply_ref_links_and_footnotes(
     }
     let blocked = merge_ranges(blocked_list);
     let inline_links = merge_ranges(inline_links);
+    let combined_blocked;
+    let non_code_blocked = if blocked_ranges.is_empty() {
+        &inline_links
+    } else {
+        combined_blocked = merge_ranges(
+            blocked_ranges
+                .iter()
+                .chain(&inline_links)
+                .cloned()
+                .collect(),
+        );
+        &combined_blocked
+    };
     let is_blocked = |abs_pos: usize| -> bool {
         let after = blocked.partition_point(|b| b.start <= abs_pos);
         after > 0 && blocked[after - 1].end > abs_pos
@@ -316,20 +329,7 @@ pub(crate) fn apply_ref_links_and_footnotes(
                 &mut failed_tick_wide,
             );
         }
-        let non_code_blocked;
-        let ranges = if blocked_ranges.is_empty() {
-            &inline_links
-        } else {
-            non_code_blocked = merge_ranges(
-                blocked_ranges
-                    .iter()
-                    .chain(&inline_links)
-                    .cloned()
-                    .collect(),
-            );
-            &non_code_blocked
-        };
-        let table = build_bracket_match_table(bytes, base, ranges);
+        let table = build_bracket_match_table(bytes, base, non_code_blocked);
         let m = table[open];
         bracket_table = Some(table);
         (m != u32::MAX).then_some(m as usize)
