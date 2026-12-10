@@ -320,6 +320,11 @@ pub(super) fn is_empty_table_row(line: &str) -> bool {
 
 #[inline]
 pub(crate) fn line_breaks_table(line: &str) -> bool {
+    line_breaks_table_in_context(line, false)
+}
+
+#[inline]
+fn line_breaks_table_in_context(line: &str, permissive_fences: bool) -> bool {
     let body = strip_all_space_and_tab(line);
     let Some(&first) = body.as_bytes().first() else {
         return true;
@@ -329,12 +334,17 @@ pub(crate) fn line_breaks_table(line: &str) -> bool {
         b'>' => true,
         b'\r' => is_blank_line(body),
         b'#' => atx_heading(body).is_some(),
+        b'`' | b'~' if permissive_fences => trimmed_starts_with_triple(body, Some(first), first),
         b'`' | b'~' => opening_fence(body).is_some(),
         b'-' | b'*' => is_thematic_break(body) || is_list_marker_line(body),
         b'_' => is_thematic_break(body),
         b'+' | b'0'..=b'9' => is_list_marker_line(body),
         b'<' => is_html_block_start(body),
         b'[' => is_footnote_definition(body),
+        b if permissive_fences && (b < b' ' || !b.is_ascii()) => {
+            let trimmed = body.trim_start();
+            trimmed.starts_with("```") || trimmed.starts_with("~~~")
+        }
         _ => false,
     }
 }
@@ -360,6 +370,7 @@ pub(super) fn table_block(
     delimiter: Option<SourceLine<'_>>,
     text: &str,
     start: usize,
+    permissive_fences: bool,
     header_cells: &mut Vec<std::ops::Range<usize>>,
 ) -> Option<TableBlock> {
     // A header row needs a pipe; most lines have none, so check that first.
@@ -405,7 +416,10 @@ pub(super) fn table_block(
             }
         };
         let row_text = &text[pos..text_end];
-        if line_breaks_table(row_text) || is_empty_table_row(row_text) {
+        // Table rows keep the list/quote tracker active. Match the fence
+        // precedence in `parse_lines` so the table cannot resume after a fence.
+        if line_breaks_table_in_context(row_text, permissive_fences) || is_empty_table_row(row_text)
+        {
             break;
         }
         last = index;

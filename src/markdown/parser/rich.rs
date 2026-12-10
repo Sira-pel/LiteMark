@@ -18,8 +18,10 @@ pub(crate) struct RefIndex {
 
 impl RefIndex {
     #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.links.is_empty() && self.footnotes.is_empty()
+    pub(super) fn link(&self, label: &str) -> Option<&Arc<str>> {
+        self.links
+            .get(label)
+            .or_else(|| self.links.get(&normalize_ref_label(label)))
     }
 }
 
@@ -257,380 +259,60 @@ pub(crate) fn rebuild_ref_maps_from_def_lines(
     (links, footnotes)
 }
 
-enum RefStyleEditKind {
-    Code,
-    Link(Arc<str>),
-}
-
-/// Apply resolved reference links (`[text][ref]`, `[ref][]`, `[ref]`) and
-/// footnote references (`[^1]`) on top of `pulldown-cmark`'s inline output.
-pub(crate) fn apply_ref_links_and_footnotes(
+/// Style defined footnote references (`[^label]`) as code pills.
+pub(super) fn apply_footnote_references(
     input: &str,
     base: usize,
     ref_index: &RefIndex,
     blocked_ranges: &[std::ops::Range<usize>],
     raw_hidden: &mut Vec<std::ops::Range<usize>>,
-    inline_pairs: &mut Vec<InlinePair>,
+    inline_pairs: &[InlinePair],
     styled_segments: &mut Vec<RawStyledSegment>,
 ) {
     let bytes = input.as_bytes();
-    if ref_index.is_empty() || memchr::memchr(b'[', bytes).is_none() {
+    if ref_index.footnotes.is_empty() || memchr::memmem::find(bytes, b"[^").is_none() {
         return;
     }
-    let mut blocked_list: Vec<std::ops::Range<usize>> = blocked_ranges.to_vec();
-    let mut inline_links = Vec::new();
-    for p in inline_pairs.iter() {
-        if matches!(p.kind, InlineTagKind::Code | InlineTagKind::Link) {
-            let r = p.open_delim.start..p.close_delim.end;
-            blocked_list.push(r.clone());
-            if p.kind == InlineTagKind::Link {
-                inline_links.push(r);
-            }
-        }
-    }
-    let blocked = merge_ranges(blocked_list);
-    let inline_links = merge_ranges(inline_links);
-    let combined_blocked;
-    let non_code_blocked = if blocked_ranges.is_empty() {
-        &inline_links
-    } else {
-        combined_blocked = merge_ranges(
-            blocked_ranges
-                .iter()
-                .chain(&inline_links)
-                .cloned()
-                .collect(),
-        );
-        &combined_blocked
-    };
-    let is_blocked = |abs_pos: usize| -> bool {
+    let mut blocked = blocked_ranges.to_vec();
+    blocked.extend(
+        inline_pairs
+            .iter()
+            .filter(|p| matches!(p.kind, InlineTagKind::Code | InlineTagKind::Link))
+            .map(|p| p.open_delim.start..p.close_delim.end),
+    );
+    let blocked = merge_ranges(blocked);
+    let is_blocked = |abs_pos: usize| {
         let after = blocked.partition_point(|b| b.start <= abs_pos);
         after > 0 && blocked[after - 1].end > abs_pos
     };
 
-    // Fast zero-alloc O(L) match for the first bracket lookup; if a line makes
-    // >= 2 bracket lookups (e.g. many links or adversarial unclosed `[`), build
-    // a single O(L) bracket-match table once so total work stays strictly O(L).
-    let mut bracket_lookups = 0usize;
-    let mut bracket_table: Option<Vec<u32>> = None;
-    let mut failed_tick_widths: u64 = 0;
-    let mut failed_tick_wide: Vec<usize> = Vec::new();
-    let mut match_close_bracket = |open: usize| -> Option<usize> {
-        if let Some(table) = bracket_table.as_deref() {
-            let m = table[open];
-            return (m != u32::MAX).then_some(m as usize);
-        }
-        bracket_lookups += 1;
-        if bracket_lookups == 1 {
-            return find_matching_close_bracket(
-                bytes,
-                open,
-                &mut failed_tick_widths,
-                &mut failed_tick_wide,
-            );
-        }
-        let table = build_bracket_match_table(bytes, base, non_code_blocked);
-        let m = table[open];
-        bracket_table = Some(table);
-        (m != u32::MAX).then_some(m as usize)
-    };
-
-    let mut pending_edits: Vec<(std::ops::Range<usize>, RefStyleEditKind)> = Vec::new();
-    let mut remaining_inline_links = inline_links.as_slice();
+    let mut pending_edits = Vec::new();
     let mut i = 0usize;
-    while let Some(rel) = memchr::memchr(b'[', &bytes[i..]) {
+    while let Some(rel) = memchr::memmem::find(&bytes[i..], b"[^") {
         i += rel;
-        if is_escaped_at(bytes, i) || is_blocked(base + i) {
-            i += 1;
-            continue;
-        }
-        // Images `![alt][ref]`, `![alt][]`, and `![alt]` are not links.
-        if i > 0 && bytes[i - 1] == b'!' && !is_escaped_at(bytes, i - 1) {
-            if let Some(close_alt) = match_close_bracket(i) {
-                if bytes.get(close_alt + 1) == Some(&b'[') {
-                    if let Some(close_ref) = find_simple_close_bracket(bytes, close_alt + 1) {
-                        let ref_slice = &input[close_alt + 2..close_ref];
-                        let key = if ref_slice.is_empty() {
-                            normalize_ref_label(&input[i + 1..close_alt])
-                        } else {
-                            normalize_ref_label(ref_slice)
-                        };
-                        if ref_index.links.contains_key(&key) {
-                            i = close_ref + 1;
-                            continue;
-                        }
-                    }
-                } else {
-                    let key = normalize_ref_label(&input[i + 1..close_alt]);
-                    if ref_index.links.contains_key(&key) {
-                        i = close_alt + 1;
-                        continue;
-                    }
-                }
-            }
-            i += 1;
-            continue;
-        }
-
-        // 1. Footnote reference `[^label]` (not followed by `:` definition syntax).
-        if !ref_index.footnotes.is_empty() && bytes.get(i + 1) == Some(&b'^') {
+        let image = i > 0 && bytes[i - 1] == b'!' && !is_escaped_at(bytes, i - 1);
+        if !image && !is_escaped_at(bytes, i) && !is_blocked(base + i) {
             if let Some(label_len) = footnote_label_byte_len(&input[i + 2..]) {
                 let close_bracket = i + 2 + label_len - 1;
                 let after = close_bracket + 1;
-                if bytes.get(after) != Some(&b':') && !is_blocked(base + close_bracket) {
-                    let label = &input[i + 2..close_bracket];
-                    if ref_index.footnotes.contains(label) {
-                        // Hide `^` so `[^1]` displays cleanly as `[1]`, styled as a code pill.
-                        let caret_abs = (base + i + 1)..(base + i + 2);
-                        raw_hidden.push(caret_abs);
-                        pending_edits.push(((base + i)..(base + i + 1), RefStyleEditKind::Code));
-                        pending_edits
-                            .push(((base + i + 2)..(base + after), RefStyleEditKind::Code));
-                        i = after;
-                        continue;
-                    }
+                let label = &input[i + 2..close_bracket];
+                if bytes.get(after) != Some(&b':')
+                    && !is_blocked(base + close_bracket)
+                    && ref_index.footnotes.contains(label)
+                {
+                    raw_hidden.push((base + i + 1)..(base + i + 2));
+                    pending_edits.push((base + i)..(base + i + 1));
+                    pending_edits.push((base + i + 2)..(base + after));
+                    i = after;
+                    continue;
                 }
             }
         }
-
-        // 2. Reference link: `[text][ref]`, `[ref][]`, or shortcut `[ref]`.
-        if !ref_index.links.is_empty() {
-            if let Some(close_label) = match_close_bracket(i) {
-                if close_label > i + 1 && !is_blocked(base + close_label) {
-                    let label_slice = &input[i + 1..close_label];
-                    let next = bytes.get(close_label + 1).copied();
-                    let matched: Option<(usize, Arc<str>)> = match next {
-                        Some(b'(') | Some(b':') => None,
-                        Some(b'[') => {
-                            if let Some(close_ref) =
-                                find_simple_close_bracket(bytes, close_label + 1)
-                            {
-                                let ref_slice = &input[close_label + 2..close_ref];
-                                let key = if ref_slice.is_empty() {
-                                    normalize_ref_label(label_slice)
-                                } else {
-                                    normalize_ref_label(ref_slice)
-                                };
-                                ref_index
-                                    .links
-                                    .get(&key)
-                                    .map(|url| (close_ref + 1, Arc::clone(url)))
-                            } else {
-                                None
-                            }
-                        }
-                        _ => {
-                            let key = normalize_ref_label(label_slice);
-                            ref_index
-                                .links
-                                .get(&key)
-                                .map(|url| (close_label + 1, Arc::clone(url)))
-                        }
-                    };
-                    if let Some((link_end, url)) = matched {
-                        // A reference can contain code and images, but must not
-                        // wrap an existing link or overwrite its destination.
-                        // Candidate starts advance, so each existing link is skipped once.
-                        while let Some((link, rest)) = remaining_inline_links.split_first() {
-                            if link.end > base + i {
-                                break;
-                            }
-                            remaining_inline_links = rest;
-                        }
-                        if remaining_inline_links
-                            .first()
-                            .is_some_and(|link| link.start < base + link_end)
-                        {
-                            i += 1;
-                            continue;
-                        }
-                        let open_d = (base + i)..(base + i + 1);
-                        let inner = (base + i + 1)..(base + close_label);
-                        let close_d = (base + close_label)..(base + link_end);
-                        raw_hidden.push(open_d.clone());
-                        raw_hidden.push(close_d.clone());
-                        inline_pairs.push(InlinePair::new(
-                            InlineTagKind::Link,
-                            open_d,
-                            inner.clone(),
-                            close_d,
-                        ));
-                        pending_edits.push((inner, RefStyleEditKind::Link(url)));
-                        i = link_end;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        i += 1;
+        i += 2;
     }
 
     if !pending_edits.is_empty() {
-        apply_ref_style_edits_batch(styled_segments, &pending_edits, raw_hidden);
-    }
-}
-
-/// Find the closing `]` matching `[` at `open`, skipping backslash escapes and
-/// inline code spans while allowing balanced inner `[...]`. Records unmatched
-/// backtick widths so repeated unclosed backticks stay O(L).
-fn find_matching_close_bracket(
-    bytes: &[u8],
-    open: usize,
-    failed_widths: &mut u64,
-    failed_wide: &mut Vec<usize>,
-) -> Option<usize> {
-    let mut i = open + 1;
-    let mut depth = 1usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => i += 2,
-            b'`' => {
-                let tick_start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let width = i - tick_start;
-                let already_failed = if width < 64 {
-                    (*failed_widths & (1u64 << width)) != 0
-                } else {
-                    failed_wide.contains(&width)
-                };
-                if already_failed {
-                    continue;
-                }
-                let mut cur = i;
-                let mut closed = None;
-                while let Some(rel) = memchr::memchr(b'`', &bytes[cur..]) {
-                    let s = cur + rel;
-                    let mut e = s + 1;
-                    while e < bytes.len() && bytes[e] == b'`' {
-                        e += 1;
-                    }
-                    if e - s == width {
-                        closed = Some(e);
-                        break;
-                    }
-                    cur = e;
-                }
-                if let Some(end) = closed {
-                    i = end;
-                } else if width < 64 {
-                    *failed_widths |= 1u64 << width;
-                } else {
-                    failed_wide.push(width);
-                }
-            }
-            b'[' => {
-                depth += 1;
-                i += 1;
-            }
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-/// Precompute matching `]` byte index for every unescaped `[` in `bytes` in a
-/// single O(L) pass, skipping backslash escapes and backtick code spans.
-fn build_bracket_match_table(
-    bytes: &[u8],
-    base: usize,
-    non_code_blocked: &[std::ops::Range<usize>],
-) -> Vec<u32> {
-    let mut matches = vec![u32::MAX; bytes.len()];
-    let mut stack: Vec<usize> = Vec::new();
-    let mut failed_widths: u64 = 0;
-    let mut failed_wide: Vec<usize> = Vec::new();
-    let mut blk_ix = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let abs = base + i;
-        while blk_ix < non_code_blocked.len() && non_code_blocked[blk_ix].end <= abs {
-            blk_ix += 1;
-        }
-        let in_non_code_blocked =
-            blk_ix < non_code_blocked.len() && non_code_blocked[blk_ix].start <= abs;
-        match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => i += 2,
-            b'`' if !in_non_code_blocked => {
-                let tick_start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let width = i - tick_start;
-                let already_failed = if width < 64 {
-                    (failed_widths & (1u64 << width)) != 0
-                } else {
-                    failed_wide.contains(&width)
-                };
-                if already_failed {
-                    continue;
-                }
-                let mut cur = i;
-                let mut closed = None;
-                while let Some(rel) = memchr::memchr(b'`', &bytes[cur..]) {
-                    let s = cur + rel;
-                    let mut e = s + 1;
-                    while e < bytes.len() && bytes[e] == b'`' {
-                        e += 1;
-                    }
-                    if e - s == width {
-                        closed = Some(e);
-                        break;
-                    }
-                    cur = e;
-                }
-                if let Some(end) = closed {
-                    i = end;
-                } else if width < 64 {
-                    failed_widths |= 1u64 << width;
-                } else {
-                    failed_wide.push(width);
-                }
-            }
-            b'[' => {
-                stack.push(i);
-                i += 1;
-            }
-            b']' => {
-                if let Some(open) = stack.pop() {
-                    matches[open] = i as u32;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    matches
-}
-
-/// Find the closing `]` of a reference label `[ref]` (no nested unescaped `[`).
-fn find_simple_close_bracket(bytes: &[u8], open: usize) -> Option<usize> {
-    let mut i = open + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => i += 2,
-            b'[' => return None,
-            b']' => return Some(i),
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-#[inline]
-fn apply_ref_style_kind(seg: &mut RawStyledSegment, kind: &RefStyleEditKind) {
-    match kind {
-        RefStyleEditKind::Code => seg.code = true,
-        RefStyleEditKind::Link(url) => seg.link_url = Some(Arc::clone(url)),
+        apply_footnote_styles(styled_segments, &pending_edits, raw_hidden);
     }
 }
 
@@ -654,15 +336,14 @@ fn push_merged_raw_segment(out: &mut Vec<RawStyledSegment>, seg: RawStyledSegmen
 }
 
 /// Emit visible gaps inside `gap_start..gap_end` skipping sorted disjoint
-/// `hidden` ranges, advancing monotonic `hi`, and styling each gap with `kind`.
+/// `hidden` ranges, advancing monotonic `hi`, and styling each gap as code.
 #[inline]
-fn emit_visible_ref_gaps(
+fn emit_visible_footnote_gaps(
     out: &mut Vec<RawStyledSegment>,
     gap_start: usize,
     gap_end: usize,
     hidden: &[std::ops::Range<usize>],
     hi: &mut usize,
-    kind: &RefStyleEditKind,
 ) {
     if gap_end <= gap_start {
         return;
@@ -674,17 +355,16 @@ fn emit_visible_ref_gaps(
     while *hi < hidden.len() && hidden[*hi].start < gap_end {
         let occ = &hidden[*hi];
         if occ.start > cur {
-            let mut seg = RawStyledSegment {
+            let seg = RawStyledSegment {
                 source: cur..occ.start.min(gap_end),
                 bold: false,
                 italic: false,
                 underline: false,
                 strike: false,
                 highlight: false,
-                code: false,
+                code: true,
                 link_url: None,
             };
-            apply_ref_style_kind(&mut seg, kind);
             push_merged_raw_segment(out, seg);
         }
         cur = cur.max(occ.end);
@@ -695,30 +375,29 @@ fn emit_visible_ref_gaps(
         }
     }
     if cur < gap_end {
-        let mut seg = RawStyledSegment {
+        let seg = RawStyledSegment {
             source: cur..gap_end,
             bold: false,
             italic: false,
             underline: false,
             strike: false,
             highlight: false,
-            code: false,
+            code: true,
             link_url: None,
         };
-        apply_ref_style_kind(&mut seg, kind);
         push_merged_raw_segment(out, seg);
     }
 }
 
-/// Apply all sorted, pairwise-disjoint reference-link / footnote style edits
+/// Apply all sorted, pairwise-disjoint footnote style edits
 /// in one linear O(S + K + H) two-pointer sweep over `styled_segments`.
-fn apply_ref_style_edits_batch(
+fn apply_footnote_styles(
     styled_segments: &mut Vec<RawStyledSegment>,
-    edits: &[(std::ops::Range<usize>, RefStyleEditKind)],
+    edits: &[std::ops::Range<usize>],
     raw_hidden: &[std::ops::Range<usize>],
 ) {
-    let span_lo = edits.first().unwrap().0.start;
-    let span_hi = edits.last().unwrap().0.end;
+    let span_lo = edits.first().unwrap().start;
+    let span_hi = edits.last().unwrap().end;
     let hidden = merge_ranges(
         raw_hidden
             .iter()
@@ -733,25 +412,25 @@ fn apply_ref_style_edits_batch(
     let mut out = Vec::with_capacity(styled_segments.len() + edits.len() * 2);
     let mut ei = 0usize;
     let mut hi = 0usize;
-    let mut gap_cur = edits[0].0.start;
+    let mut gap_cur = edits[0].start;
 
     for s in styled_segments.drain(..) {
         let mut s_cur = s.source.start;
         let s_end = s.source.end;
         while ei < edits.len() {
-            let (ref span, ref kind) = edits[ei];
+            let span = &edits[ei];
             if span.end <= span.start {
                 ei += 1;
                 if ei < edits.len() {
-                    gap_cur = edits[ei].0.start;
+                    gap_cur = edits[ei].start;
                 }
                 continue;
             }
             if span.end <= s_cur {
-                emit_visible_ref_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi, kind);
+                emit_visible_footnote_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi);
                 ei += 1;
                 if ei < edits.len() {
-                    gap_cur = edits[ei].0.start;
+                    gap_cur = edits[ei].start;
                 }
                 continue;
             }
@@ -770,12 +449,12 @@ fn apply_ref_style_edits_batch(
             let mid_start = s_cur.max(span.start);
             let mid_end = s_end.min(span.end);
             if mid_start > gap_cur {
-                emit_visible_ref_gaps(&mut out, gap_cur, mid_start, &hidden, &mut hi, kind);
+                emit_visible_footnote_gaps(&mut out, gap_cur, mid_start, &hidden, &mut hi);
             }
             if mid_end > mid_start {
                 let mut mid = s.clone();
                 mid.source = mid_start..mid_end;
-                apply_ref_style_kind(&mut mid, kind);
+                mid.code = true;
                 push_merged_raw_segment(&mut out, mid);
                 gap_cur = gap_cur.max(mid_end);
             }
@@ -783,11 +462,11 @@ fn apply_ref_style_edits_batch(
                 s_cur = s_end;
                 break;
             } else {
-                emit_visible_ref_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi, kind);
+                emit_visible_footnote_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi);
                 s_cur = span.end;
                 ei += 1;
                 if ei < edits.len() {
-                    gap_cur = edits[ei].0.start;
+                    gap_cur = edits[ei].start;
                 }
             }
         }
@@ -803,13 +482,13 @@ fn apply_ref_style_edits_batch(
     }
 
     while ei < edits.len() {
-        let (ref span, ref kind) = edits[ei];
+        let span = &edits[ei];
         if span.end > span.start {
-            emit_visible_ref_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi, kind);
+            emit_visible_footnote_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi);
         }
         ei += 1;
         if ei < edits.len() {
-            gap_cur = edits[ei].0.start;
+            gap_cur = edits[ei].start;
         }
     }
 
@@ -1251,6 +930,53 @@ pub(super) fn resolve_multiline_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_link_labels_ignore_brackets_inside_inline_html() {
+        for prefix in ["", "[aside] "] {
+            for comment in ["<!-- `[` -->", "<!-- `]` -->", "<!-- [ -->", "<!-- ] -->"] {
+                let md =
+                    format!("[ref]: https://reference.example/\n\n{prefix}[label {comment}][ref]");
+                let doc = parse_document(&md);
+                let line = doc.resolve_line(2, &md);
+                assert_eq!(line.display_text(&md), format!("{prefix}label {comment}"));
+                let linked: String = line
+                    .link_hits()
+                    .iter()
+                    .map(|(span, url)| {
+                        assert_eq!(url.as_ref(), "https://reference.example/");
+                        &md[span.to_abs(line.source_start())]
+                    })
+                    .collect();
+                assert_eq!(linked, format!("label {comment}"));
+            }
+        }
+    }
+
+    #[test]
+    fn nested_reference_links_keep_the_inner_destination() {
+        for label in ["[child][inner]", "[inner][]", "[inner]"] {
+            let md = format!("[inner]: https://inner.example/\n[outer]: https://outer.example/\n\n[before {label}][outer]");
+            let doc = parse_document(&md);
+            let line = doc.resolve_line(3, &md);
+            let label_text = if label.contains("child") {
+                "child"
+            } else {
+                "inner"
+            };
+            assert_eq!(
+                line.display_text(&md),
+                format!("[before {label_text}]outer")
+            );
+            let [(inner_span, inner_url), (outer_span, outer_url)] = line.link_hits() else {
+                panic!("expected two links: {:?}", line.link_hits());
+            };
+            assert_eq!(&md[inner_span.to_abs(line.source_start())], label_text);
+            assert_eq!(inner_url.as_ref(), "https://inner.example/");
+            assert_eq!(&md[outer_span.to_abs(line.source_start())], "outer");
+            assert_eq!(outer_url.as_ref(), "https://outer.example/");
+        }
+    }
 
     #[test]
     fn reference_links_preserve_existing_inline_link_destinations() {

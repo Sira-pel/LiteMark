@@ -3195,6 +3195,14 @@ pub(crate) fn prepare_for_pulldown(input: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+struct InlineLink {
+    start: usize,
+    end: usize,
+    inner_end: usize,
+    url: Arc<str>,
+    is_reference: bool,
+}
+
 #[derive(Default)]
 pub(super) struct InlineScratch {
     pub(super) raw_hidden: Vec<std::ops::Range<usize>>,
@@ -3211,8 +3219,8 @@ pub(super) struct InlineScratch {
     italic_stack: Vec<usize>,
     strike_stack: Vec<Option<usize>>,
     underline_stack: Vec<usize>,
-    link_stack: Vec<(usize, Arc<str>, usize)>,
-    image_stack: Vec<usize>,
+    link_stack: Vec<InlineLink>,
+    image_stack: Vec<std::ops::Range<usize>>,
     escapes: Vec<usize>,
     rebuilt: Vec<RawStyledSegment>,
     code_inner_tmp: Vec<std::ops::Range<usize>>,
@@ -3471,6 +3479,16 @@ fn has_inline_or_multiline_triggers(input: &str) -> bool {
     false
 }
 
+/// Pulldown's collapsed reference range ends at the label's closing bracket.
+fn link_end(input: &str, label_end: usize, link_type: pulldown_cmark::LinkType) -> usize {
+    use pulldown_cmark::LinkType::{Collapsed, CollapsedUnknown};
+    if matches!(link_type, Collapsed | CollapsedUnknown) && input[label_end..].starts_with("[]") {
+        label_end + 2
+    } else {
+        label_end
+    }
+}
+
 pub(super) fn parse_inline_with_pulldown(
     input: &str,
     base: usize,
@@ -3490,7 +3508,19 @@ pub(super) fn parse_inline_with_pulldown(
     };
     let mut options = pulldown_cmark::Options::empty();
     options.insert(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
-    let parser = pulldown_cmark::Parser::new_ext(parse_input, options).into_offset_iter();
+    // Use the same bracket precedence as export while borrowing the document's
+    // reference definitions. A link inside a label takes precedence over an
+    // enclosing reference, and brackets in HTML or code are treated atomically.
+    let resolve_ref = |link: pulldown_cmark::BrokenLink<'_>| {
+        let url = ref_index.link(link.reference.as_ref())?;
+        Some((pulldown_cmark::CowStr::Borrowed(url.as_ref()), "".into()))
+    };
+    let parser = pulldown_cmark::Parser::new_with_broken_link_callback(
+        parse_input,
+        options,
+        (!ref_index.links.is_empty()).then_some(resolve_ref),
+    )
+    .into_offset_iter();
 
     let raw_hidden = &mut scratch.raw_hidden;
     let inline_pairs = &mut scratch.inline_pairs;
@@ -3513,15 +3543,17 @@ pub(super) fn parse_inline_with_pulldown(
         let abs_start = base + range.start;
         let abs_end = base + range.end;
         match event {
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { .. }) => {
-                image_stack.push(abs_start);
+            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { link_type, .. }) => {
+                image_stack.push(abs_start..base + link_end(input, range.end, link_type));
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Image) => {
-                if let Some(open_start) = image_stack.pop() {
-                    blocked_ranges.push(open_start..abs_end);
+                if let Some(image) = image_stack.pop() {
+                    let abs_end = image.end;
+                    let open_start = image.start;
+                    blocked_ranges.push(image);
                     if image_stack.is_empty() {
                         if let Some(last_link) = link_stack.last_mut() {
-                            last_link.2 = last_link.2.max(abs_end);
+                            last_link.inner_end = last_link.inner_end.max(abs_end);
                         }
                         if !link_stack.is_empty() && abs_end > open_start {
                             styled_segments.push(RawStyledSegment {
@@ -3532,7 +3564,7 @@ pub(super) fn parse_inline_with_pulldown(
                                 strike: strike_stack.iter().any(Option::is_some),
                                 highlight: false,
                                 code: false,
-                                link_url: link_stack.last().map(|(_, u, _)| u.clone()),
+                                link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                             });
                         }
                     }
@@ -3544,7 +3576,7 @@ pub(super) fn parse_inline_with_pulldown(
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Strong) => {
                 if let Some(last_link) = link_stack.last_mut() {
-                    last_link.2 = last_link.2.max(abs_end);
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
                 }
                 if let Some(open_start) = bold_stack.pop() {
                     let delim_len = 2.min((abs_end.saturating_sub(open_start)) / 2);
@@ -3568,7 +3600,7 @@ pub(super) fn parse_inline_with_pulldown(
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Emphasis) => {
                 if let Some(last_link) = link_stack.last_mut() {
-                    last_link.2 = last_link.2.max(abs_end);
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
                 }
                 if let Some(open_start) = italic_stack.pop() {
                     let delim_len = 1.min((abs_end.saturating_sub(open_start)) / 2);
@@ -3594,7 +3626,7 @@ pub(super) fn parse_inline_with_pulldown(
                     strike_stack.push(None);
                     let tilde_end = (abs_start + 1).min(abs_end);
                     if let Some(last_link) = link_stack.last_mut() {
-                        last_link.2 = last_link.2.max(tilde_end);
+                        last_link.inner_end = last_link.inner_end.max(tilde_end);
                     }
                     if tilde_end > abs_start {
                         styled_segments.push(RawStyledSegment {
@@ -3605,14 +3637,14 @@ pub(super) fn parse_inline_with_pulldown(
                             strike: strike_stack.iter().any(Option::is_some),
                             highlight: false,
                             code: false,
-                            link_url: link_stack.last().map(|(_, u, _)| u.clone()),
+                            link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                         });
                     }
                 }
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Strikethrough) => {
                 if let Some(last_link) = link_stack.last_mut() {
-                    last_link.2 = last_link.2.max(abs_end);
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
                 }
                 match strike_stack.pop() {
                     Some(Some(open_start)) => {
@@ -3643,21 +3675,46 @@ pub(super) fn parse_inline_with_pulldown(
                                 strike: strike_stack.iter().any(Option::is_some),
                                 highlight: false,
                                 code: false,
-                                link_url: link_stack.last().map(|(_, u, _)| u.clone()),
+                                link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                             });
                         }
                     }
                     None => {}
                 }
             }
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) => {
-                link_stack.push((abs_start, Arc::from(dest_url.as_ref()), abs_start + 1));
+            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link {
+                link_type,
+                dest_url,
+                id,
+                ..
+            }) => {
+                use pulldown_cmark::LinkType::*;
+                let from_callback = matches!(
+                    link_type,
+                    ReferenceUnknown | CollapsedUnknown | ShortcutUnknown
+                );
+                let url = if from_callback {
+                    ref_index
+                        .link(id.as_ref())
+                        .cloned()
+                        .unwrap_or_else(|| Arc::from(dest_url.as_ref()))
+                } else {
+                    Arc::from(dest_url.as_ref())
+                };
+                link_stack.push(InlineLink {
+                    start: abs_start,
+                    end: base + link_end(input, range.end, link_type),
+                    inner_end: abs_start + 1,
+                    url,
+                    is_reference: from_callback
+                        || matches!(link_type, Reference | Collapsed | Shortcut),
+                });
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Link) => {
-                if let Some((open_start, _url, inner_end)) = link_stack.pop() {
-                    let open_d = open_start..(open_start + 1).min(abs_end);
-                    let close_start = inner_end.clamp(open_d.end, abs_end);
-                    let close_d = close_start..abs_end;
+                if let Some(link) = link_stack.pop() {
+                    let open_d = link.start..(link.start + 1).min(link.end);
+                    let close_start = link.inner_end.clamp(open_d.end, link.end);
+                    let close_d = close_start..link.end;
                     let inner = open_d.end..close_d.start;
                     raw_hidden.push(open_d.clone());
                     raw_hidden.push(close_d.clone());
@@ -3666,12 +3723,26 @@ pub(super) fn parse_inline_with_pulldown(
             }
             pulldown_cmark::Event::InlineHtml(h) | pulldown_cmark::Event::Html(h) => {
                 blocked_ranges.push(abs_start..abs_end);
+                let underline_open = h.eq_ignore_ascii_case("<u>");
+                let underline_close = h.eq_ignore_ascii_case("</u>");
                 if let Some(last_link) = link_stack.last_mut() {
-                    last_link.2 = last_link.2.max(abs_end);
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
+                    if last_link.is_reference && !underline_open && !underline_close {
+                        styled_segments.push(RawStyledSegment {
+                            source: abs_start..abs_end,
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                            strike: false,
+                            highlight: false,
+                            code: false,
+                            link_url: Some(Arc::clone(&last_link.url)),
+                        });
+                    }
                 }
-                if h.eq_ignore_ascii_case("<u>") {
+                if underline_open {
                     underline_stack.push(abs_start);
-                } else if h.eq_ignore_ascii_case("</u>") {
+                } else if underline_close {
                     if let Some(open_start) = underline_stack.pop() {
                         let open_d = open_start..(open_start + 3).min(abs_start);
                         let close_d = abs_start..abs_end;
@@ -3689,7 +3760,7 @@ pub(super) fn parse_inline_with_pulldown(
             }
             pulldown_cmark::Event::Code(_c) => {
                 if let Some(last_link) = link_stack.last_mut() {
-                    last_link.2 = last_link.2.max(abs_end);
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
                 }
                 let raw_slice = &input[range.start..range.end];
                 let ticks = raw_slice.bytes().take_while(|&b| b == b'`').count();
@@ -3718,13 +3789,13 @@ pub(super) fn parse_inline_with_pulldown(
                         strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: true,
-                        link_url: link_stack.last().map(|(_, u, _)| u.clone()),
+                        link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                     });
                 }
             }
             pulldown_cmark::Event::Text(t) => {
                 if let Some(last_link) = link_stack.last_mut() {
-                    last_link.2 = last_link.2.max(abs_end);
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
                 }
                 if abs_end > abs_start {
                     if let Some(raw_slice) = input.get(range.start..range.end) {
@@ -3749,13 +3820,13 @@ pub(super) fn parse_inline_with_pulldown(
                         strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: false,
-                        link_url: link_stack.last().map(|(_, u, _)| u.clone()),
+                        link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                     });
                 }
             }
             pulldown_cmark::Event::SoftBreak | pulldown_cmark::Event::HardBreak => {
                 if let Some(last_link) = link_stack.last_mut() {
-                    last_link.2 = last_link.2.max(abs_end);
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
                 }
             }
             _ => {}
@@ -3784,7 +3855,7 @@ pub(super) fn parse_inline_with_pulldown(
     if synthesized && inline_pairs.len() > 1 {
         normalize_shared_run_pairs(inline_pairs);
     }
-    apply_ref_links_and_footnotes(
+    apply_footnote_references(
         input,
         base,
         ref_index,
@@ -6414,6 +6485,7 @@ fn parse_lines(
                 delim,
                 raw_lines.text,
                 cur_local,
+                list_quote_tracker.is_in_list_or_quote(),
                 &mut header_cells_scratch,
             )
             .map(|block| {
