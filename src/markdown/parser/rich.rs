@@ -932,6 +932,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reference_shortcuts_leave_unfinished_link_syntax_visible() {
+        let md = "[ref]: https://reference.example/\n\ntext [ref]: destination and [ref](";
+        let doc = parse_document(md);
+        let line = doc.resolve_line(2, md);
+        assert_eq!(line.display_text(md), "text [ref]: destination and [ref](");
+        assert!(line.link_hits().is_empty());
+    }
+
+    #[test]
     fn reference_link_labels_ignore_brackets_inside_inline_html() {
         for prefix in ["", "[aside] "] {
             for comment in ["<!-- `[` -->", "<!-- `]` -->", "<!-- [ -->", "<!-- ] -->"] {
@@ -1003,6 +1012,18 @@ mod tests {
                 ("]", "https://reference.example/"),
             ]
         );
+    }
+
+    #[test]
+    fn reference_link_pairs_retain_the_full_formatted_label() {
+        let md = "[ref]: https://reference.example/\n\n[`label`][ref]";
+        let doc = parse_document(md);
+        let line = doc.resolve_line(2, md);
+        let link = line
+            .inline_pairs()
+            .find(|pair| pair.kind == InlineTagKind::Link)
+            .unwrap();
+        assert_eq!(&md[link.inner], "`label`");
     }
 
     #[test]

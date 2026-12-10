@@ -3512,6 +3512,13 @@ pub(super) fn parse_inline_with_pulldown(
     // reference definitions. A link inside a label takes precedence over an
     // enclosing reference, and brackets in HTML or code are treated atomically.
     let resolve_ref = |link: pulldown_cmark::BrokenLink<'_>| {
+        // Leave definitions and an inline destination being typed in source form.
+        if link.link_type == pulldown_cmark::LinkType::Shortcut
+            && parse_input.as_bytes().get(link.span.start) == Some(&b'[')
+            && matches!(parse_input.as_bytes().get(link.span.end), Some(b':' | b'('))
+        {
+            return None;
+        }
         let url = ref_index.link(link.reference.as_ref())?;
         Some((pulldown_cmark::CowStr::Borrowed(url.as_ref()), "".into()))
     };
@@ -3842,7 +3849,7 @@ pub(super) fn parse_inline_with_pulldown(
     }
 
     if inline_pairs.len() > 1 {
-        normalize_shared_run_pairs(inline_pairs);
+        normalize_shared_run_pairs(inline_pairs, input, base);
     }
     let synthesized = synthesize_flanking_pairs(
         input,
@@ -3853,7 +3860,7 @@ pub(super) fn parse_inline_with_pulldown(
         styled_segments,
     );
     if synthesized && inline_pairs.len() > 1 {
-        normalize_shared_run_pairs(inline_pairs);
+        normalize_shared_run_pairs(inline_pairs, input, base);
     }
     apply_footnote_references(
         input,
@@ -4575,10 +4582,16 @@ fn synthesize_flanking_pairs(
 /// exactly another pair wrapped in its delimiters, adopt the nested inner as
 /// the real content range, so caret mapping, exits, and splits see the actual
 /// text. Display and hidden ranges are unaffected.
-fn normalize_shared_run_pairs(inline_pairs: &mut [InlinePair]) {
+fn normalize_shared_run_pairs(inline_pairs: &mut [InlinePair], input: &str, base: usize) {
     if inline_pairs.len() <= 1 {
         return;
     }
+    // Reference links retain the full source label for WYSIWYG editing,
+    // including any nested formatting. Their closing syntax always ends in `]`.
+    let is_reference = |pair: &InlinePair| {
+        pair.kind == InlineTagKind::Link
+            && input.as_bytes().get(pair.close_delim.end - base - 1) == Some(&b']')
+    };
     // Pairs by their outer extent, in index order; delims never change here.
     // Few pairs (the usual line) are scanned directly instead.
     let mut by_outer: crate::fxhash::FxHashMap<(usize, usize), Vec<usize>> =
@@ -4586,6 +4599,9 @@ fn normalize_shared_run_pairs(inline_pairs: &mut [InlinePair]) {
     if inline_pairs.len() > SMALL_PAIRS {
         by_outer.reserve(inline_pairs.len());
         for (j, p) in inline_pairs.iter().enumerate() {
+            if is_reference(p) {
+                continue;
+            }
             by_outer
                 .entry((p.open_delim.start, p.close_delim.end))
                 .or_default()
@@ -4595,6 +4611,9 @@ fn normalize_shared_run_pairs(inline_pairs: &mut [InlinePair]) {
     loop {
         let mut changed = false;
         for i in 0..inline_pairs.len() {
+            if is_reference(&inline_pairs[i]) {
+                continue;
+            }
             let inner = inline_pairs[i].inner.clone();
             let fits = |j: usize| {
                 j != i
@@ -4608,7 +4627,7 @@ fn normalize_shared_run_pairs(inline_pairs: &mut [InlinePair]) {
                     .get(&(inner.start, inner.end))
                     .and_then(|candidates| candidates.iter().copied().find(|&j| fits(j)))
             } else {
-                (0..inline_pairs.len()).find(|&j| fits(j))
+                (0..inline_pairs.len()).find(|&j| fits(j) && !is_reference(&inline_pairs[j]))
             };
             if let Some(j) = nested {
                 inline_pairs[i].inner = inline_pairs[j].inner.clone();
