@@ -193,6 +193,40 @@ fn all_states(text: &str) -> Vec<ParseState> {
 }
 
 #[test]
+fn incremental_edit_below_a_table_terminated_by_unicode_whitespace() {
+    for newline in ["\n", "\r\n"] {
+        let mut text = [
+            "| A | B |",
+            "| - | - |",
+            "| 1 | 2 |",
+            " \u{a0}\u{2003}",
+            "| 3 | 4 |",
+            "",
+            "",
+        ]
+        .join(newline);
+        for i in 0..96 {
+            text.push_str(&format!("# Heading {i}{newline}"));
+        }
+        let mut doc = parse_document(&text);
+        let at = text.find("Heading 70").unwrap() + "Heading 70".len();
+        text.insert(at, '!');
+        doc.apply_edit(&text, at..at, 1);
+
+        let full = parse_document(&text);
+        assert_eq!(doc, full);
+        assert_eq!(doc.meta.table_ranges, full.meta.table_ranges);
+        assert_eq!(
+            doc.meta.table_ranges.as_slice(),
+            std::slice::from_ref(&(0..3))
+        );
+        assert_eq!(doc.table_rows.len(), 2);
+        assert_eq!(doc.lines[3].kind(), LineKind::Empty);
+        assert_eq!(doc.lines[4].kind(), LineKind::Paragraph);
+    }
+}
+
+#[test]
 fn incremental_parse_matches_a_full_parse() {
     let mut rng = Lcg(0x5eed_1234_abcd_0001);
     let mut resumed_mid_document = 0;

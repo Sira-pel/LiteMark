@@ -301,8 +301,8 @@ pub(crate) fn delimiter_alignments(line: &str) -> Option<Vec<TableColumnAlign>> 
 
 #[inline]
 pub(super) fn is_empty_table_row(line: &str) -> bool {
-    // A line is an empty table row iff it is all ASCII whitespace (plus
-    // vertical tab `0x0b`) or a lone unescaped `|` surrounded by ASCII whitespace.
+    // Match the block parser's blank lines so a table cannot span an Empty
+    // line. A lone `|` padded by ASCII whitespace also ends the table.
     let bytes = line.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -313,9 +313,7 @@ pub(super) fn is_empty_table_row(line: &str) -> bool {
     }
     match bytes[i] {
         b'|' => bytes[i + 1..].iter().all(|b| b.is_ascii_whitespace()),
-        0x0b => bytes[i..]
-            .iter()
-            .all(|&b| matches!(b, b' ' | b'\t' | 0x0b | 0x0c | b'\r')),
+        b if b == 0x0b || !b.is_ascii() => line_is_blank(&line[i..]),
         _ => false,
     }
 }

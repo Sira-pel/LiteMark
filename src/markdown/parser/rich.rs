@@ -278,18 +278,18 @@ pub(crate) fn apply_ref_links_and_footnotes(
         return;
     }
     let mut blocked_list: Vec<std::ops::Range<usize>> = blocked_ranges.to_vec();
-    let mut non_code_blocked_list: Vec<std::ops::Range<usize>> = blocked_ranges.to_vec();
+    let mut inline_links = Vec::new();
     for p in inline_pairs.iter() {
         if matches!(p.kind, InlineTagKind::Code | InlineTagKind::Link) {
             let r = p.open_delim.start..p.close_delim.end;
             blocked_list.push(r.clone());
             if p.kind == InlineTagKind::Link {
-                non_code_blocked_list.push(r);
+                inline_links.push(r);
             }
         }
     }
     let blocked = merge_ranges(blocked_list);
-    let non_code_blocked = merge_ranges(non_code_blocked_list);
+    let inline_links = merge_ranges(inline_links);
     let is_blocked = |abs_pos: usize| -> bool {
         let after = blocked.partition_point(|b| b.start <= abs_pos);
         after > 0 && blocked[after - 1].end > abs_pos
@@ -316,13 +316,27 @@ pub(crate) fn apply_ref_links_and_footnotes(
                 &mut failed_tick_wide,
             );
         }
-        let table = build_bracket_match_table(bytes, base, &non_code_blocked);
+        let non_code_blocked;
+        let ranges = if blocked_ranges.is_empty() {
+            &inline_links
+        } else {
+            non_code_blocked = merge_ranges(
+                blocked_ranges
+                    .iter()
+                    .chain(&inline_links)
+                    .cloned()
+                    .collect(),
+            );
+            &non_code_blocked
+        };
+        let table = build_bracket_match_table(bytes, base, ranges);
         let m = table[open];
         bracket_table = Some(table);
         (m != u32::MAX).then_some(m as usize)
     };
 
     let mut pending_edits: Vec<(std::ops::Range<usize>, RefStyleEditKind)> = Vec::new();
+    let mut remaining_inline_links = inline_links.as_slice();
     let mut i = 0usize;
     while let Some(rel) = memchr::memchr(b'[', &bytes[i..]) {
         i += rel;
@@ -414,6 +428,22 @@ pub(crate) fn apply_ref_links_and_footnotes(
                         }
                     };
                     if let Some((link_end, url)) = matched {
+                        // A reference can contain code and images, but must not
+                        // wrap an existing link or overwrite its destination.
+                        // Candidate starts advance, so each existing link is skipped once.
+                        while let Some((link, rest)) = remaining_inline_links.split_first() {
+                            if link.end > base + i {
+                                break;
+                            }
+                            remaining_inline_links = rest;
+                        }
+                        if remaining_inline_links
+                            .first()
+                            .is_some_and(|link| link.start < base + link_end)
+                        {
+                            i += 1;
+                            continue;
+                        }
                         let open_d = (base + i)..(base + i + 1);
                         let inner = (base + i + 1)..(base + close_label);
                         let close_d = (base + close_label)..(base + link_end);
@@ -1221,6 +1251,33 @@ pub(super) fn resolve_multiline_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_links_preserve_existing_inline_link_destinations() {
+        let md = "[ref]: https://reference.example/\n\n\
+                  [aside] [[inner](https://inner.example/a`b)][ref] `code` [valid `]`][ref]";
+        let doc = parse_document(md);
+        let resolved = doc.resolve_line(2, md);
+
+        assert_eq!(resolved.display_text(md), "[aside] [inner]ref code valid ]");
+        let targets: Vec<_> = resolved
+            .link_hits()
+            .iter()
+            .map(|(range, url)| {
+                let label = &md[range.to_abs(resolved.source_start())];
+                (label.trim_end(), url.as_ref())
+            })
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                ("inner", "https://inner.example/a`b"),
+                ("ref", "https://reference.example/"),
+                ("valid", "https://reference.example/"),
+                ("]", "https://reference.example/"),
+            ]
+        );
+    }
 
     #[test]
     fn nested_fenced_code_inside_blockquotes_and_auto_close_on_quote_exit() {
