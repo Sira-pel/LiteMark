@@ -6672,12 +6672,13 @@ fn parse_lines(
                     list_walk.set_paragraph(false);
                 }
             }
-        } else if first_byte == Some(b'>')
-            && indent_cols <= list_walk.thematic_parent_col_for(indent_cols) + 3
+        } else if let Some((depth, q_len)) = (first_byte == Some(b'>'))
+            .then(|| list_walk.thematic_parent_col_for(indent_cols) + 3)
+            .filter(|&max_indent| indent_cols <= max_indent)
+            .and_then(|max_indent| strip_blockquote_markers(line, max_indent))
         {
-            let (depth, q_len) =
-                strip_blockquote_markers(line, list_walk.thematic_parent_col_for(indent_cols) + 3)
-                    .expect("blockquote starts with '>' within indent");
+            // If the marker check and the strip ever disagree, the line falls
+            // through to the branches below instead of aborting the app.
             list_walk.note_block_for(line, indent_cols, false);
             quote_depth = depth;
             if quote_list_walk.as_deref().is_some_and(|(d, _)| *d != depth) {
