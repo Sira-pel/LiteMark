@@ -194,12 +194,65 @@ pub fn load_drafts(dir: &Path) -> Vec<(String, DraftRecord)> {
 /// Write one draft, replacing any earlier version of it.
 pub fn write_draft(dir: &Path, id: &str, record: &DraftRecord) -> std::io::Result<()> {
     use std::io::Write;
-    std::fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     super::fs_service::atomic_save_with(&draft_path(dir, id), &mut |file| {
         let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
         serde_json::to_writer(&mut writer, record).map_err(std::io::Error::other)?;
         writer.flush()
     })
+}
+
+/// Create `dir` (and any missing parents) so only this user can enter it,
+/// and tighten it if an earlier version left it open to others. Drafts are
+/// copies of notes, and a note may sit in a private folder while the config
+/// folder is readable by other accounts on the machine.
+///
+/// Only creating the folder can fail. If the system refuses to tighten an
+/// existing folder (another owner, a read-only or non-Unix file system),
+/// that is logged once and drafts keep saving, as they did before.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        create_private_dir_with(dir, &mut |path, perms| {
+            std::fs::set_permissions(path, perms)
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        // The per-user application data folder is already private.
+        std::fs::create_dir_all(dir)
+    }
+}
+
+#[cfg(unix)]
+fn create_private_dir_with(
+    dir: &Path,
+    set_permissions: &mut dyn FnMut(&Path, std::fs::Permissions) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let tightened = std::fs::metadata(dir).and_then(|meta| {
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 == 0 {
+            return Ok(());
+        }
+        set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700))
+    });
+    if let Err(err) = tightened {
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "litemark: couldn't make {} private, drafts still saved there: {err}",
+                dir.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Remove one draft. One that is already gone is not an error.
@@ -415,6 +468,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drafts_folder_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = temp_dir("private");
+
+        // A new folder, parents included, is created closed to others.
+        let fresh = root.join("litemark").join("drafts");
+        write_draft(&fresh, "a", &record(None, "secret", None)).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        assert_eq!(mode(fresh.parent().unwrap()), 0o700);
+
+        // One an older version left open is tightened on the next write.
+        let old = root.join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_draft(&old, "b", &record(None, "secret", None)).unwrap();
+        assert_eq!(mode(&old), 0o700);
+        assert_eq!(load_drafts(&old).len(), 1);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drafts_still_save_when_the_folder_cannot_be_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("chmod-refused");
+        let open = root.join("drafts");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut refuse = |_: &Path, _: std::fs::Permissions| -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        };
+        create_private_dir_with(&open, &mut refuse).unwrap();
+        // Left as it was, and still usable for drafts.
+        assert_eq!(
+            std::fs::metadata(&open).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        write_draft(&open, "c", &record(None, "kept", None)).unwrap();
+        assert_eq!(load_drafts(&open).len(), 1);
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn record(path: Option<PathBuf>, text: &str, base: Option<&[u8]>) -> DraftRecord {

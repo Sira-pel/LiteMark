@@ -104,11 +104,22 @@ fn link_safe_tag(tag: &str) -> bool {
 /// the numbers otherwise. `html_url` is never used, so the link can't point
 /// elsewhere on github.com (for example with `releases/../../other/repo`).
 fn parse_release(body: &str) -> Option<ReleaseInfo> {
-    let json: serde_json::Value = serde_json::from_str(body).ok()?;
-    if json["draft"].as_bool().unwrap_or(false) || json["prerelease"].as_bool().unwrap_or(false) {
+    // Only these fields, into a typed struct: the rest of the response is
+    // skipped without being built into a `serde_json::Value`, the type whose
+    // parsing a crafted response could crash (RUSTSEC-2026-0650).
+    #[derive(serde::Deserialize)]
+    struct Release {
+        tag_name: String,
+        #[serde(default)]
+        draft: Option<bool>,
+        #[serde(default)]
+        prerelease: Option<bool>,
+    }
+    let release: Release = serde_json::from_str(body).ok()?;
+    if release.draft.unwrap_or(false) || release.prerelease.unwrap_or(false) {
         return None;
     }
-    let tag = json["tag_name"].as_str()?;
+    let tag = release.tag_name.as_str();
     if tag.len() > MAX_TAG_LEN {
         return None;
     }
@@ -341,6 +352,40 @@ mod tests {
         let huge = format!("v1.0.0-{}", "x".repeat(5_000_000));
         let body = serde_json::json!({ "tag_name": huge }).to_string();
         assert_eq!(parse_release(&body), None);
+    }
+
+    #[test]
+    fn missing_or_null_flags_count_as_false() {
+        let body = r#"{"tag_name":"v1.2.0","draft":null,"prerelease":null}"#;
+        assert_eq!(parse_release(body).expect("release").version, "1.2.0");
+        assert_eq!(parse_release(r#"{"draft":false}"#), None);
+        assert_eq!(parse_release(r#"{"tag_name":12}"#), None);
+    }
+
+    /// RUSTSEC-2026-0650: nested `$serde_json::private::RawValue` objects
+    /// overflowed the stack when parsed. The check runs on a worker thread,
+    /// so try it on a 2 MiB stack, the size of one.
+    #[test]
+    fn nested_raw_value_response_does_not_overflow_the_stack() {
+        fn payload(layers: usize) -> String {
+            let mut nested = "1".to_string();
+            for _ in 0..layers {
+                let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                    .replace('\\', "\\u005c")
+                    .replace('"', "\\u0022");
+                nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+            }
+            nested
+        }
+        let body = format!(r#"{{"tag_name":"v9.9.9","assets":{}}}"#, payload(200));
+        let parsed = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || parse_release(&body))
+            .expect("thread")
+            .join()
+            .expect("no panic");
+        // Rejected or accepted, but not a crash.
+        let _ = parsed;
     }
 
     #[test]
