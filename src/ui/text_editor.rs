@@ -671,7 +671,8 @@ impl HeightEstimates {
 pub const SHAPED_LINE_CACHE_MAX: usize = 512;
 
 /// Bounded ping-pong cache of shaped editor lines (`current` + `previous`
-/// frames), keyed on text, font/size/DPI/colors, and inline style spans.
+/// frames), keyed on a hash of text, font/size/DPI/colors, and inline style
+/// spans. Hits are checked against the line's text; see [`Self::get_or_shape`].
 #[derive(Clone, Default)]
 pub struct ShapedLineCache {
     env_hash: u64,
@@ -690,11 +691,23 @@ impl ShapedLineCache {
         }
     }
 
-    fn get_or_shape(&mut self, key: u64, build: impl FnOnce() -> ShapedLine) -> Rc<ShapedLine> {
-        if let Some(hit) = self.current.get(&key) {
+    /// Returns the cached shaped line for `key`, or shapes and caches a new one.
+    ///
+    /// `key` comes from a fast, non-cryptographic hash, so two different lines
+    /// can be made to share a key on purpose. A hit is only used when the
+    /// cached line's text equals `text`, the exact string `build` would shape,
+    /// so a collision costs a reshape but can never show the wrong words.
+    fn get_or_shape(
+        &mut self,
+        key: u64,
+        text: &str,
+        build: impl FnOnce() -> ShapedLine,
+    ) -> Rc<ShapedLine> {
+        let same_text = |line: &Rc<ShapedLine>| line.text.as_ref() == text;
+        if let Some(hit) = self.current.get(&key).filter(|l| same_text(l)) {
             return hit.clone();
         }
-        if let Some(hit) = self.previous.remove(&key) {
+        if let Some(hit) = self.previous.remove(&key).filter(same_text) {
             if self.current.len() < SHAPED_LINE_CACHE_MAX {
                 self.current.insert(key, hit.clone());
             }
@@ -2866,7 +2879,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             ))
                         } else {
                             let key = raw_shaped_key(slice_str, start == end, self.font_size);
-                            layout_cache.shaped_lines.get_or_shape(key, || {
+                            layout_cache.shaped_lines.get_or_shape(key, slice_str, || {
                                 let slice: SharedString = slice_str.to_string().into();
                                 let runs = raw_line_runs(
                                     display_len.max(slice.len()),
@@ -2957,9 +2970,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         if self.numbered() && at_line_start {
                             let num_key =
                                 gutter_shaped_key(line_number, is_current_line, self.font_size);
+                            let label: SharedString = format!("{line_number}").into();
                             let shaped_num =
-                                layout_cache.shaped_lines.get_or_shape(num_key, || {
-                                    let label: SharedString = format!("{line_number}").into();
+                                layout_cache.shaped_lines.get_or_shape(num_key, &label, || {
+                                    let label = label.clone();
                                     let num_run = TextRun {
                                         len: label.len(),
                                         font: base_font.clone(),
@@ -5008,9 +5022,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 } else if ordered {
                                     let marker_key =
                                         ordered_marker_shaped_key(number, row_font_size);
-                                    let shaped_marker =
-                                        layout_cache.shaped_lines.get_or_shape(marker_key, || {
-                                            let label: SharedString = format!("{number}.").into();
+                                    let label: SharedString = format!("{number}.").into();
+                                    let shaped_marker = layout_cache.shaped_lines.get_or_shape(
+                                        marker_key,
+                                        &label,
+                                        || {
+                                            let label = label.clone();
                                             let run = TextRun {
                                                 len: label.len(),
                                                 font: base_font.clone(),
@@ -5025,7 +5042,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                                 &[run],
                                                 None,
                                             )
-                                        });
+                                        },
+                                    );
                                     let marker_x =
                                         (marker_origin_x - shaped_marker.width - px(6.0))
                                             .max(base_x);
@@ -5081,7 +5099,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         } else {
                             let key =
                                 wysiwyg_shaped_key(res, slice_str, d_start..d_end, row_font_size);
-                            layout_cache.shaped_lines.get_or_shape(key, || {
+                            layout_cache.shaped_lines.get_or_shape(key, slice_str, || {
                                 let slice: SharedString = slice_str.to_string().into();
                                 let runs = wysiwyg_slice_runs(
                                     res,
@@ -6292,6 +6310,36 @@ fn paint_ranges_mapped(
 
 #[cfg(test)]
 mod tests {
+
+    fn shaped(text: &str) -> gpui::ShapedLine {
+        let mut line = gpui::ShapedLine::default();
+        line.text = text.to_string().into();
+        line
+    }
+
+    /// Two lines that share a hash key must each get their own shaped text,
+    /// in the current frame and when carried over from the previous one.
+    #[test]
+    fn shaped_line_cache_checks_text_on_a_key_collision() {
+        let mut cache = super::ShapedLineCache::default();
+        let key = 42;
+
+        cache.begin_frame(1);
+        let a = cache.get_or_shape(key, "echo hello", || shaped("echo hello"));
+        assert_eq!(a.text.as_ref(), "echo hello");
+        let b = cache.get_or_shape(key, "rm -rf ~", || shaped("rm -rf ~"));
+        assert_eq!(b.text.as_ref(), "rm -rf ~");
+        let a_again = cache.get_or_shape(key, "echo hello", || shaped("echo hello"));
+        assert_eq!(a_again.text.as_ref(), "echo hello");
+
+        cache.begin_frame(1);
+        let b_next = cache.get_or_shape(key, "rm -rf ~", || shaped("rm -rf ~"));
+        assert_eq!(b_next.text.as_ref(), "rm -rf ~");
+
+        // A real hit is still served from the cache without reshaping.
+        let hit = cache.get_or_shape(key, "rm -rf ~", || panic!("should be a cache hit"));
+        assert!(std::rc::Rc::ptr_eq(&hit, &b_next));
+    }
 
     /// The Raw row index from the last paint answers only for the exact tab
     /// and revision it was built from, not for other text of the same length.
