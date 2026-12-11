@@ -16,7 +16,7 @@
 #   libfreetype6-dev. Those packages are not installed here.
 # - It runs every step even when an earlier one fails, then exits with
 #   ci_fail. GitHub Actions skips later steps after a failure, except the
-#   verify-kit gates, which still run once the build has passed.
+#   verify-kit gates, which still run once the tests have compiled.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
