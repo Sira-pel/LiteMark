@@ -508,9 +508,8 @@ impl TableRows {
             .map_or(self.ranges.len(), |r| r.range_start as usize);
         let range_delta = new_rows.ranges.len() as isize - (range_hi - range_lo) as isize;
         if range_lo > 0 {
-            let base = table_index_u32(range_lo);
             for row in &mut new_rows.rows {
-                row.range_start += base;
+                row.range_start = table_index_u32(row.range_start as usize + range_lo);
             }
         }
         if table_delta != 0 || range_delta != 0 {
@@ -536,9 +535,8 @@ impl TableRows {
         self.ranges.truncate(range_lo);
         self.rows.truncate(prefix_row_count);
         if range_lo > 0 {
-            let base = table_index_u32(range_lo);
             for row in &mut new_rows.rows {
-                row.range_start += base;
+                row.range_start = table_index_u32(row.range_start as usize + range_lo);
             }
         }
         self.ranges.extend(new_rows.ranges);

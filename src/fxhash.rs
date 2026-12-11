@@ -6,8 +6,10 @@
 //! seeded `HashMap`, and never treat an `FxHasher` result as proof that two
 //! strings are equal.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
+use std::sync::OnceLock;
 
 /// Fast multiplicative hasher (FxHash) with a SplitMix64 avalanche finalizer
 /// so short integer and string cache keys distribute cleanly across all 64 bits.
@@ -18,6 +20,19 @@ pub(crate) struct FxHasher {
 
 impl FxHasher {
     const K: u64 = 0x517cc1b727220a95;
+
+    /// A hasher that starts from a value picked at random once per run.
+    ///
+    /// Keys from it stay the same for the whole run, but text written in
+    /// advance can't be tuned to make two of them collide, because the
+    /// starting value isn't known until the app starts.
+    pub(crate) fn seeded() -> Self {
+        static SEED: OnceLock<u64> = OnceLock::new();
+        let seed = *SEED.get_or_init(|| RandomState::new().hash_one(0u64));
+        let mut hasher = Self::default();
+        hasher.add_word(seed);
+        hasher
+    }
 
     #[inline]
     fn add_word(&mut self, word: u64) {
@@ -139,7 +154,19 @@ pub(crate) type IdentityHashMap<K, V> = HashMap<K, V, BuildHasherDefault<Identit
 
 #[cfg(test)]
 mod tests {
-    use super::IdentityHashMap;
+    use super::{FxHasher, IdentityHashMap};
+    use std::hash::Hasher;
+
+    #[test]
+    fn seeded_hasher_is_stable_within_a_run() {
+        let hash = |word: u64| {
+            let mut h = FxHasher::seeded();
+            h.write_u64(word);
+            h.finish()
+        };
+        assert_eq!(hash(7), hash(7));
+        assert_ne!(hash(7), hash(8));
+    }
 
     #[test]
     fn identity_map_works_with_u64_keys() {

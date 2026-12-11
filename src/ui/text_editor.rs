@@ -673,6 +673,8 @@ pub const SHAPED_LINE_CACHE_MAX: usize = 512;
 /// Bounded ping-pong cache of shaped editor lines (`current` + `previous`
 /// frames), keyed on a hash of text, font/size/DPI/colors, and inline style
 /// spans. Hits are checked against the line's text; see [`Self::get_or_shape`].
+/// The key functions use [`crate::fxhash::FxHasher::seeded`], so a document
+/// can't carry two lines prepared to share a key and swap styling.
 #[derive(Clone, Default)]
 pub struct ShapedLineCache {
     env_hash: u64,
@@ -721,9 +723,33 @@ impl ShapedLineCache {
     }
 }
 
+/// Room for any `u64` in decimal (20 digits) plus a short suffix.
+const NUMBER_LABEL_MAX: usize = 24;
+
+/// Writes `n` and then `suffix` into `buf` and returns them as text, without
+/// allocating. Line numbers and list markers are looked up in the shaped-line
+/// cache on every paint, so the label is only turned into an owned string
+/// when the cache has to shape it.
+fn number_label<'b>(buf: &'b mut [u8; NUMBER_LABEL_MAX], n: u64, suffix: &str) -> &'b str {
+    let suffix = &suffix.as_bytes()[..suffix.len().min(NUMBER_LABEL_MAX - 20)];
+    let end = NUMBER_LABEL_MAX - suffix.len();
+    buf[end..].copy_from_slice(suffix);
+    let mut start = end;
+    let mut rest = n;
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[start..]).unwrap_or_default()
+}
+
 fn raw_shaped_key(slice: &str, is_empty: bool, font_size: Pixels) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = crate::fxhash::FxHasher::default();
+    let mut h = crate::fxhash::FxHasher::seeded();
     0u8.hash(&mut h);
     is_empty.hash(&mut h);
     f32::from(font_size).to_bits().hash(&mut h);
@@ -733,7 +759,7 @@ fn raw_shaped_key(slice: &str, is_empty: bool, font_size: Pixels) -> u64 {
 
 fn gutter_shaped_key(line_number: usize, is_current: bool, font_size: Pixels) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = crate::fxhash::FxHasher::default();
+    let mut h = crate::fxhash::FxHasher::seeded();
     1u8.hash(&mut h);
     line_number.hash(&mut h);
     is_current.hash(&mut h);
@@ -743,7 +769,7 @@ fn gutter_shaped_key(line_number: usize, is_current: bool, font_size: Pixels) ->
 
 fn ordered_marker_shaped_key(number: u32, font_size: Pixels) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = crate::fxhash::FxHasher::default();
+    let mut h = crate::fxhash::FxHasher::seeded();
     3u8.hash(&mut h);
     number.hash(&mut h);
     f32::from(font_size).to_bits().hash(&mut h);
@@ -772,7 +798,7 @@ fn wysiwyg_shaped_key(
     row_font_size: Pixels,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = crate::fxhash::FxHasher::default();
+    let mut h = crate::fxhash::FxHasher::seeded();
     2u8.hash(&mut h);
     (disp_range.end == disp_range.start).hash(&mut h);
     wysiwyg_kind_tag(&parsed_line.kind()).hash(&mut h);
@@ -2970,29 +2996,32 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         if self.numbered() && at_line_start {
                             let num_key =
                                 gutter_shaped_key(line_number, is_current_line, self.font_size);
-                            let label: SharedString = format!("{line_number}").into();
+                            let mut label_buf = [0u8; NUMBER_LABEL_MAX];
+                            let label_text = number_label(&mut label_buf, line_number as u64, "");
                             let shaped_num =
-                                layout_cache.shaped_lines.get_or_shape(num_key, &label, || {
-                                    let label = label.clone();
-                                    let num_run = TextRun {
-                                        len: label.len(),
-                                        font: base_font.clone(),
-                                        color: if is_current_line {
-                                            self.text_color
-                                        } else {
-                                            self.gutter_color
-                                        },
-                                        background_color: None,
-                                        underline: None,
-                                        strikethrough: None,
-                                    };
-                                    window.text_system().shape_line(
-                                        label,
-                                        self.font_size,
-                                        &[num_run],
-                                        None,
-                                    )
-                                });
+                                layout_cache
+                                    .shaped_lines
+                                    .get_or_shape(num_key, label_text, || {
+                                        let label: SharedString = label_text.to_string().into();
+                                        let num_run = TextRun {
+                                            len: label.len(),
+                                            font: base_font.clone(),
+                                            color: if is_current_line {
+                                                self.text_color
+                                            } else {
+                                                self.gutter_color
+                                            },
+                                            background_color: None,
+                                            underline: None,
+                                            strikethrough: None,
+                                        };
+                                        window.text_system().shape_line(
+                                            label,
+                                            self.font_size,
+                                            &[num_run],
+                                            None,
+                                        )
+                                    });
                             // Right-aligned against the gutter's inner edge.
                             let number_x =
                                 bounds.left() + x_offset + gutter_box - inset - shaped_num.width;
@@ -5022,12 +5051,14 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 } else if ordered {
                                     let marker_key =
                                         ordered_marker_shaped_key(number, row_font_size);
-                                    let label: SharedString = format!("{number}.").into();
+                                    let mut label_buf = [0u8; NUMBER_LABEL_MAX];
+                                    let label_text =
+                                        number_label(&mut label_buf, u64::from(number), ".");
                                     let shaped_marker = layout_cache.shaped_lines.get_or_shape(
                                         marker_key,
-                                        &label,
+                                        label_text,
                                         || {
-                                            let label = label.clone();
+                                            let label: SharedString = label_text.to_string().into();
                                             let run = TextRun {
                                                 len: label.len(),
                                                 font: base_font.clone(),
@@ -6315,6 +6346,15 @@ mod tests {
         let mut line = gpui::ShapedLine::default();
         line.text = text.to_string().into();
         line
+    }
+
+    #[test]
+    fn number_label_matches_format() {
+        let mut buf = [0u8; super::NUMBER_LABEL_MAX];
+        for n in [0u64, 7, 10, 99, 1234, u64::from(u32::MAX), u64::MAX] {
+            assert_eq!(super::number_label(&mut buf, n, ""), format!("{n}"));
+            assert_eq!(super::number_label(&mut buf, n, "."), format!("{n}."));
+        }
     }
 
     /// Two lines that share a hash key must each get their own shaped text,
