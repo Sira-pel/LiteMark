@@ -38,7 +38,7 @@ Preconditions:
 - The gate does not start the window.
 
 - **Gate.** Run `.cursor/skills/verify-litemark/scripts/table-ops-gate.sh`.
-- **Pull requests.** Job `verify-kit` in `.github/workflows/ci.yml` runs that script on `opened`, `synchronize`, and `reopened`.
+- **Pull requests.** The `test` job in `.github/workflows/ci.yml` runs that script on `opened`, `synchronize`, and `reopened`, after its own build.
 - **Rows.** The script reads `.cursor/skills/verify-litemark/fixtures/table-ops/cases.tsv` through the ignored test `table_ops_cases`. The pinned ids are `.cursor/skills/verify-litemark/fixtures/table-ops/expected-ids.txt`.
 - **Lines.** Stdout has one whole line `case=<id> pass|fail` per pinned id, then `pass=N fail=N`.
 - **Exit.** Exit 0 only when every pinned id has exactly one of those lines, the result count is at least `MIN_CASES` (180), and `fail=0`. A missing id, an extra id, a different order, or a result count below that floor exits non-zero (`count_below_min count=<n> min=<m>`).

@@ -27,7 +27,7 @@ Preconditions:
 - The gate does not start the window.
 
 - **Gate.** Run `.cursor/skills/verify-litemark/scripts/format-toggle-gate.sh`.
-- **Pull requests.** Job `verify-kit` in `.github/workflows/ci.yml` runs that script on `opened`, `synchronize`, and `reopened`.
+- **Pull requests.** The `test` job in `.github/workflows/ci.yml` runs that script on `opened`, `synchronize`, and `reopened`, after its own build.
 - **Rows.** The script reads `.cursor/skills/verify-litemark/fixtures/format-toggle/cases.tsv` through the ignored test `format_toggle_cases`. The pinned ids are `.cursor/skills/verify-litemark/fixtures/format-toggle/expected-ids.txt`.
 - **Lines.** Stdout has one whole line `case=<id> pass|fail|xfail|xpass` per pinned id, then `pass=N fail=N xfail=N xpass=N`.
 - **Exit.** Exit 0 only when every pinned id has exactly one of those lines, the result count is at least `MIN_CASES` (43), `fail=0`, and `xpass=0`. A missing id, an extra id, a different count, or a result count below that floor exits non-zero (`count_below_min count=<n> min=<m>`). Lowering `MIN_CASES` is the deliberate step for removing a case. `known_fail_main` rows that still match the recorded main bytes are `xfail`.

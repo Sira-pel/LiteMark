@@ -5,7 +5,7 @@ description: "Drive and prove LiteMark, a Rust + GPUI markdown note editor, with
 
 # Verify LiteMark
 
-Project-local verification for **LiteMark**, a Linux markdown note editor. The primary surface is the **GPUI desktop window**. This kit does not launch that window. The proof path is the production render tree: `parse_document` in `src/markdown/parser.rs` and `visual_rows` in `src/model/text_ops.rs`, which `EditorElement` uses to wrap each line.
+Project-local verification for **LiteMark**, a markdown note editor for Linux, Windows and macOS. The kit runs on Linux. The primary surface is the **GPUI desktop window**. This kit does not launch that window. The proof path is the production render tree: `parse_document` in `src/markdown/parser.rs` and `visual_rows` in `src/model/text_ops.rs`, which `EditorElement` uses to wrap each line.
 
 Read `features/README.md` before driving. Drive one mapped feature per proof unless the task asks for more.
 
@@ -13,11 +13,11 @@ Read `features/README.md` before driving. Drive one mapped feature per proof unl
 
 | Question | Answer from this repo |
 | --- | --- |
-| Surface | GPUI desktop app (`src/main.rs`, `src/app.rs`). No browser, CLI, or IPC socket. |
-| Run | `cargo build` then `target/debug/litemark` (optional path argument). `main` has no `.github` and no `rust-toolchain.toml`. Stable is pinned by branch `cursor/linux-packaging-readme-4544`, blob `a24e5dd3af5ff2f6b0a7bfdad3530f4e580920db` (`.github/workflows/ci.yml`), step `dtolnay/rust-toolchain@stable`. `Cargo.lock` pins `ar_archive_writer` 0.5.3 (`rust-version = 1.88.0`). |
+| Surface | GPUI desktop app (`src/main.rs`, `src/app.rs`). No browser or CLI. A second launch hands its file to the running window over a per-user socket or pipe (`src/single_instance.rs`); the kit does not use it. |
+| Run | `cargo build` then `target/debug/litemark` (optional path argument). There is no `rust-toolchain.toml`: `.github/workflows/ci.yml` uses `dtolnay/rust-toolchain@stable`, and `release.yml` pins a fixed version. `Cargo.lock` pins `ar_archive_writer` 0.5.3 (`rust-version = 1.88.0`). |
 | Drive | `control-litemark` scripts in this skill. Markdown goes through `scripts/render_dump.sh` (ignored test `markdown::render_dump::dump_render_tree`). Window journeys run `scripts/refuse-gui.sh` and stop. |
 | Observe | Dump lines (`line[n]`, `segment[n][m]`, `cell[n][m]`, `row[n][m]`), `cargo` exit codes, and `LITEMARK_ELAPSED_US` for the large fixture. |
-| Isolate | **Headless dump:** yes — it only reads the fixture path and writes the output path. **GUI:** no. `get_or_create_notes_dir` uses `dirs::document_dir()/Notes` and seeds `Welcome.md`. Do not start a second instance, and do not start the one this kit did not isolate. |
+| Isolate | **Headless dump:** yes — it only reads the fixture path and writes the output path. **GUI:** no. `get_or_create_notes_dir` uses `dirs::document_dir()/LiteMark` (or an existing `Notes` folder there) and the app seeds `Welcome.md`. Do not start a second instance, and do not start the one this kit did not isolate. |
 
 ## Launch
 
@@ -37,9 +37,7 @@ Teardown: `scripts/cleanup.sh`. It does not delete evidence or artifacts. It kil
 
 ### CI commands
 
-`main` has no `.github/workflows`. The commands come from branch `cursor/linux-packaging-readme-4544`, blob `a24e5dd3af5ff2f6b0a7bfdad3530f4e580920db` (`.github/workflows/ci.yml`). That blob is the provenance. This kit does not add a workflow to `main`.
-
-Until `main` has a workflow, the kit's CI contract is:
+GitHub CI is `.github/workflows/ci.yml`. The kit's local CI contract mirrors its `test` job:
 
 ```bash
 cargo build
@@ -50,7 +48,7 @@ cargo clippy --all-targets -- -D warnings
 .cursor/skills/verify-litemark/scripts/fmt-gate.sh
 ```
 
-`scripts/ci.sh` runs that contract. The blob's fmt step prints `Tree is not fmt-clean; skipping cargo fmt --check.` and exits 0 when the tree is dirty. `ci.sh` does not copy that skip.
+`scripts/ci.sh` runs that contract.
 
 `fmt-gate.sh` runs `cargo fmt --check -- --config-path .cursor/skills/verify-litemark/rustfmt.toml`. That file pins `max_width = 100`. rustfmt does not read `~/.config/rustfmt/rustfmt.toml` for the gate. Each hunk is `path:line:sha256` in `fixtures/fmt-baseline.hunks`. The sha256 is the hunk body with ANSI stripped and `@@` line numbers folded, so the hash is the changed text. The `path:line` stays in the token, so a header that moves is still a new hunk.
 
@@ -66,11 +64,11 @@ cargo clippy --all-targets -- -D warnings
 
 `scripts/table-ops-gate.sh` runs the ignored test `table_ops_cases` the same way. The pinned ids are `fixtures/table-ops/expected-ids.txt` (`MIN_CASES` is 180). A result counts only as a whole line `case=<id> pass|fail`. The script exits non-zero on an id mismatch, a result count below `MIN_CASES` (`count_below_min`), or any `fail`. `scripts/prove-table-ops-wrong-expect.sh` flips one expected byte and requires `case=insert-row-below-base fail`. `scripts/prove-table-ops-dropped-case.sh` deletes the last id from both files and requires `count_below_min`. Neither proof is part of `ci.sh`. Ids containing `/` or `..` are rejected.
 
-Job `verify-kit` in `.github/workflows/ci.yml` runs the format-toggle gate and the table-ops gate on `pull_request` types `opened`, `synchronize`, and `reopened`. It installs the same apt packages as the `test` job. The `test` job is unchanged.
+The `test` job in `.github/workflows/ci.yml` ends with the format-toggle gate, the table-ops gate and `prove-markdown.sh all` on pull requests (types `opened`, `synchronize`, and `reopened`). They reuse that job's build, and run even when an earlier step failed.
 
 The tree is fmt-clean since audit finding F19 (one `cargo fmt` pass, with the repo-root `rustfmt.toml` holding the same settings as the kit's). `fixtures/fmt-baseline.files` and `fixtures/fmt-baseline.hunks` are empty, so any dirty hunk fails the gate, and GitHub CI runs `cargo fmt --check` without the old skip. The absorption, collision, shift and stale proofs were removed with the baseline entries they relied on; `prove-fmt-red.sh` still covers the gate failing.
 
-`ci.sh` does not install packages. The blob's apt list includes `libxcb1-dev` and `libfreetype6-dev`. This kit does not install those. `ci.sh` still runs build, test, the format-toggle gate, clippy, and the fmt gate when an earlier step fails, then prints `ci_fail=`. GitHub Actions stops the job at the first failing step.
+`ci.sh` does not install packages. The CI apt list includes `libxcb1-dev` and `libfreetype6-dev`. This kit does not install those. `ci.sh` still runs build, test, the format-toggle gate, clippy, and the fmt gate when an earlier step fails, then prints `ci_fail=`. GitHub Actions skips later steps after a failure, except the verify-kit gates.
 
 ```bash
 source .cursor/skills/verify-litemark/scripts/env.sh
@@ -91,7 +89,7 @@ Allowed apt packages used to link GPUI:
 - `libegl1` 1.7.0-1build1
 - `libegl-mesa0` 25.2.8-0ubuntu0.24.04.4
 
-Rust: `rustup` stable, because that blob's step is `dtolnay/rust-toolchain@stable`. `main` does not pin a toolchain. Components: `rustfmt` and `clippy`. Do not install `mesa-vulkan-drivers`. The window is not started, so no Vulkan ICD is required.
+Rust: `rustup` stable, as `ci.yml` uses `dtolnay/rust-toolchain@stable`. Components: `rustfmt` and `clippy`. Do not install `mesa-vulkan-drivers`. The window is not started, so no Vulkan ICD is required.
 
 ## Doctor
 
@@ -252,7 +250,7 @@ All scripts are executable. Source `env.sh` in the same shell before calling the
 
 These limits stay in the kit. They are why a window journey is not a proof.
 
-- The GUI is not launched. `get_or_create_notes_dir` in `src/services/fs_service.rs` uses `dirs::document_dir()/Notes` and there is no override, so a start would write `Welcome.md` into the user documents directory. `scripts/refuse-gui.sh` prints the exact line `reason=notes_dir_unisolated path=dirs::document_dir()/Notes symbol=get_or_create_notes_dir file=src/services/fs_service.rs`.
+- The GUI is not launched. `get_or_create_notes_dir` in `src/services/fs_service.rs` uses `dirs::document_dir()/LiteMark` (or an existing `Notes` folder there) and there is no override, so a start would write `Welcome.md` into the user documents directory. `scripts/refuse-gui.sh` prints the exact line (its `path=` still says `Notes`) `reason=notes_dir_unisolated path=dirs::document_dir()/Notes symbol=get_or_create_notes_dir file=src/services/fs_service.rs`.
 - No Vulkan ICD is installed at `/usr/share/vulkan/icd.d`. `mesa-vulkan-drivers` is not an allowed install for this kit. `scripts/refuse-gui.sh` prints the exact line `reason=vulkan_icd_missing path=/usr/share/vulkan/icd.d`. The script then prints `command=not-run target/debug/litemark` and exits 2.
 - Images are not a separate node in the dump. `![Alt text](https://example.com/note.png)` stays a paragraph. The exact line is `line[0] kind=Paragraph source=0..41 display="![Alt text](https://example.com/note.png)"`. Its plain text needs no inline style records.
 - A `cargo` earlier on PATH that exits 0 is out of scope. The kit runs whatever `cargo` PATH resolves. It does not identify a replaced cargo binary.
