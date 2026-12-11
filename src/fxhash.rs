@@ -89,9 +89,31 @@ pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 pub(crate) type FxHashSet<K> = HashSet<K, FxBuildHasher>;
 
 /// Identity hasher for keys that are already well-avalanched 64-bit hashes.
+///
+/// Only for keys that hash as exactly one value, such as a `u64`. Every write
+/// replaces the state instead of mixing into it, so a tuple or struct key
+/// would keep only its last field and collide freely. Debug builds assert
+/// that each hash sees a single write.
 #[derive(Default, Clone)]
 pub(crate) struct IdentityHasher {
     hash: u64,
+    #[cfg(debug_assertions)]
+    written: bool,
+}
+
+impl IdentityHasher {
+    #[inline]
+    fn set(&mut self, hash: u64) {
+        #[cfg(debug_assertions)]
+        {
+            debug_assert!(
+                !self.written,
+                "IdentityHasher only supports keys that hash as a single value"
+            );
+            self.written = true;
+        }
+        self.hash = hash;
+    }
 }
 
 impl Hasher for IdentityHasher {
@@ -99,12 +121,12 @@ impl Hasher for IdentityHasher {
     fn write(&mut self, bytes: &[u8]) {
         let mut fx = FxHasher::default();
         fx.write(bytes);
-        self.hash = fx.finish();
+        self.set(fx.finish());
     }
 
     #[inline]
     fn write_u64(&mut self, i: u64) {
-        self.hash = i;
+        self.set(i);
     }
 
     #[inline]
@@ -114,3 +136,25 @@ impl Hasher for IdentityHasher {
 }
 
 pub(crate) type IdentityHashMap<K, V> = HashMap<K, V, BuildHasherDefault<IdentityHasher>>;
+
+#[cfg(test)]
+mod tests {
+    use super::IdentityHashMap;
+
+    #[test]
+    fn identity_map_works_with_u64_keys() {
+        let mut map: IdentityHashMap<u64, &str> = IdentityHashMap::default();
+        map.insert(7, "seven");
+        map.insert(u64::MAX, "max");
+        assert_eq!(map.get(&7), Some(&"seven"));
+        assert_eq!(map.get(&u64::MAX), Some(&"max"));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "single value")]
+    fn identity_hasher_rejects_multi_field_keys() {
+        let mut map: IdentityHashMap<(u64, u64), ()> = IdentityHashMap::default();
+        map.insert((1, 2), ());
+    }
+}
