@@ -194,12 +194,37 @@ pub fn load_drafts(dir: &Path) -> Vec<(String, DraftRecord)> {
 /// Write one draft, replacing any earlier version of it.
 pub fn write_draft(dir: &Path, id: &str, record: &DraftRecord) -> std::io::Result<()> {
     use std::io::Write;
-    std::fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     super::fs_service::atomic_save_with(&draft_path(dir, id), &mut |file| {
         let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
         serde_json::to_writer(&mut writer, record).map_err(std::io::Error::other)?;
         writer.flush()
     })
+}
+
+/// Create `dir` (and any missing parents) so only this user can enter it,
+/// and tighten it if an earlier version left it open to others. Drafts are
+/// copies of notes, and a note may sit in a private folder while the config
+/// folder is readable by other accounts on the machine.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mode = std::fs::metadata(dir)?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        // The per-user application data folder is already private.
+        std::fs::create_dir_all(dir)
+    }
 }
 
 /// Remove one draft. One that is already gone is not an error.
@@ -415,6 +440,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drafts_folder_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = temp_dir("private");
+
+        // A new folder, parents included, is created closed to others.
+        let fresh = root.join("litemark").join("drafts");
+        write_draft(&fresh, "a", &record(None, "secret", None)).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        assert_eq!(mode(fresh.parent().unwrap()), 0o700);
+
+        // One an older version left open is tightened on the next write.
+        let old = root.join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_draft(&old, "b", &record(None, "secret", None)).unwrap();
+        assert_eq!(mode(&old), 0o700);
+        assert_eq!(load_drafts(&old).len(), 1);
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn record(path: Option<PathBuf>, text: &str, base: Option<&[u8]>) -> DraftRecord {

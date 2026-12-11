@@ -88,6 +88,23 @@ pub fn markdown_to_html_body_in(
         .into_iter()
         .map(|(event, range)| match (event, base_dir) {
             (
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }),
+                _,
+            ) if is_script_url(&dest_url) => (
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url: CowStr::Borrowed("#"),
+                    title,
+                    id,
+                }),
+                range,
+            ),
+            (
                 Event::Start(Tag::Image {
                     link_type,
                     dest_url,
@@ -234,6 +251,33 @@ fn escape_img_src(url: &str) -> String {
     out
 }
 
+/// A link target that runs code or opens inline content when clicked in a
+/// browser: `javascript:`, `vbscript:` or `data:`. Browsers drop leading
+/// spaces and control characters and every tab and newline before reading
+/// the scheme, so `" java\tscript:"` counts too.
+fn is_script_url(url: &str) -> bool {
+    let cleaned: String = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(16)
+        .collect();
+    let Some((scheme, _)) = cleaned.split_once(':') else {
+        return false;
+    };
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "javascript" | "vbscript" | "data"
+    )
+}
+
+/// Content-Security-Policy of an exported page. A note can hold raw HTML,
+/// and an exported page is opened in a browser or published: scripts,
+/// plugins, form posts and a moved `<base>` stay off whatever the note says.
+/// Pictures, styles, fonts and embeds still load.
+const EXPORT_CSP: &str =
+    "script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
 /// File stem with one extension removed. `a.txt` becomes `a`, not `a.txt`.
 pub fn export_stem(title: &str) -> &str {
     match title.rsplit_once('.') {
@@ -274,6 +318,7 @@ pub fn export_to_html_in(
 <html>
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="{EXPORT_CSP}">
   <title>{title}</title>
   <style>
     body {{
@@ -502,6 +547,53 @@ mod tests {
         let text = render_export("txt", "Page Title", "# Body Heading", None, None).unwrap();
         assert!(text.contains("Body Heading"));
         assert!(!text.contains('#'));
+    }
+
+    #[test]
+    fn exported_page_blocks_scripts_from_raw_html() {
+        let html = export_to_html(
+            "t",
+            "<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>",
+        );
+        let head = &html[..html.find("<body>").expect("body")];
+        assert!(head.contains(
+            r#"<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">"#
+        ));
+        // The policy comes before anything the note wrote.
+        assert!(html.find("Content-Security-Policy") < html.find("<script>"));
+    }
+
+    #[test]
+    fn script_link_targets_are_not_exported() {
+        for target in [
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "<java\tscript:alert(1)>",
+            "< javascript:alert(1)>",
+            "javascript&#58;alert(1)",
+            "vbscript:msgbox(1)",
+            "data:text/html;base64,PHNjcmlwdD4=",
+        ] {
+            let html = markdown_to_html_body(&format!("[click]({target})"));
+            assert!(
+                !html.to_ascii_lowercase().contains("script:"),
+                "{target}: {html}"
+            );
+            assert!(!html.contains("data:"), "{target}: {html}");
+        }
+        for (target, href) in [
+            ("https://example.com/a", "https://example.com/a"),
+            ("mailto:a@example.com", "mailto:a@example.com"),
+            ("other.md#part", "other.md#part"),
+            ("#heading", "#heading"),
+            ("notes/javascript-tips.md", "notes/javascript-tips.md"),
+        ] {
+            let html = markdown_to_html_body(&format!("[x]({target})"));
+            assert!(
+                html.contains(&format!("href=\"{href}\"")),
+                "{target}: {html}"
+            );
+        }
     }
 
     #[test]
