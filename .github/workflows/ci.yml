@@ -42,7 +42,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build
+        id: build
         run: cargo build
+
+      # Compile the test binaries on their own, so the verify-kit gates below
+      # can tell a test that failed from tests that didn't compile.
+      - name: Build tests
+        id: build-tests
+        run: cargo test --no-run
 
       - name: Test
         run: cargo test
@@ -58,6 +65,25 @@ jobs:
       # The tree is fmt-clean (rustfmt.toml at the root); keep it that way.
       - name: Format
         run: cargo fmt --check
+
+      # The verify-kit gates run `cargo test --bin litemark` in the same dev
+      # profile, so they reuse the test binaries from "Build tests" instead of
+      # a job of their own. Pull requests only (opened, synchronize, reopened),
+      # as before. Once the tests have compiled they run even when a later step
+      # failed, so each result still shows up, as it did when they had a job of
+      # their own. If the build or the test build failed they would only
+      # rebuild and fail the same way, so they are skipped.
+      - name: Format-toggle gate
+        if: github.event_name == 'pull_request' && !cancelled() && steps.build-tests.outcome == 'success'
+        run: .cursor/skills/verify-litemark/scripts/format-toggle-gate.sh
+
+      - name: Table-ops gate
+        if: github.event_name == 'pull_request' && !cancelled() && steps.build-tests.outcome == 'success'
+        run: .cursor/skills/verify-litemark/scripts/table-ops-gate.sh
+
+      - name: Markdown render fixtures
+        if: github.event_name == 'pull_request' && !cancelled() && steps.build-tests.outcome == 'success'
+        run: .cursor/skills/verify-litemark/scripts/prove-markdown.sh all
 
   # Windows and macOS: the app must at least build and pass its tests there.
   test-desktop:
@@ -102,65 +128,3 @@ jobs:
       - name: Build the macOS .dmg
         if: runner.os == 'macOS'
         run: bash scripts/build-macos.sh
-
-  # Own job so a format-toggle failure shows up by itself.
-  # The workflow pull_request trigger uses GitHub's default types
-  # (opened, synchronize, reopened). This if skips push to main.
-  # The test job above is unchanged.
-  verify-kit:
-    if: github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened')
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            pkg-config \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libxcb1-dev \
-            libfreetype6-dev
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
-      - name: Format-toggle gate
-        run: .cursor/skills/verify-litemark/scripts/format-toggle-gate.sh
-
-      - name: Table-ops gate
-        run: .cursor/skills/verify-litemark/scripts/table-ops-gate.sh
-
-      - name: Markdown render fixtures
-        run: .cursor/skills/verify-litemark/scripts/prove-markdown.sh all
-
-  # Compile check on Windows and macOS. Not required to pass yet: the port is
-  # in progress, so a failure here shows what is left without blocking merges.
-  check-cross-platform:
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
-      - name: Check
-        run: cargo check

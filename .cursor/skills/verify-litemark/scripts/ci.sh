@@ -1,25 +1,22 @@
 #!/usr/bin/env bash
-# CI contract until main has .github/workflows.
-#
-# Provenance: branch cursor/linux-packaging-readme-4544,
-# blob a24e5dd3af5ff2f6b0a7bfdad3530f4e580920db (.github/workflows/ci.yml).
-# main does not contain that file.
-#
-# Contract copied from that blob, with the fmt step replaced:
+# Local version of the `test` job in .github/workflows/ci.yml:
 #   cargo build
 #   cargo test
 #   scripts/format-toggle-gate.sh
 #   scripts/table-ops-gate.sh
 #   cargo clippy --all-targets -- -D warnings
 #   scripts/fmt-gate.sh
-# The blob's fmt step skips when `cargo fmt --check` is dirty. This script
-# does not. A new dirty file, a shifted hunk, or a changed hunk body fails.
 #
-# This script does not apt-get install. The blob's apt list includes
-# libxcb1-dev and libfreetype6-dev. Those packages are not installed here.
-# This script runs build, test, the format-toggle gate, the table-ops gate,
-# clippy, and the fmt gate even when an earlier step fails, then exits with ci_fail.
-# GitHub Actions stops the job at the first failing step.
+# Differences from that job:
+# - fmt-gate.sh stands in for `cargo fmt --check`. A new dirty file, a
+#   shifted hunk, or a changed hunk body fails.
+# - It does not run scripts/prove-markdown.sh all (the job runs it on pull
+#   requests); run that on its own. It skips the non-blocking timing tests.
+# - It does not apt-get install. The job's apt list includes libxcb1-dev and
+#   libfreetype6-dev. Those packages are not installed here.
+# - It runs every step even when an earlier one fails, then exits with
+#   ci_fail. GitHub Actions skips later steps after a failure, except the
+#   verify-kit gates, which still run once the tests have compiled.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
