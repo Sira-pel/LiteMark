@@ -308,6 +308,33 @@ fn scan_text_stats(body: &str, mut hasher: Option<&mut ContentHasher>) -> (Docum
         if let Some(h) = hasher.as_deref_mut() {
             h.update(cbytes);
         }
+        if cbytes.is_ascii() {
+            static ASCII_WS: [u8; 128] = {
+                let mut t = [0u8; 128];
+                t[b' ' as usize] = 1;
+                t[0x09] = 1;
+                t[0x0A] = 1;
+                t[0x0B] = 1;
+                t[0x0C] = 1;
+                t[0x0D] = 1;
+                t
+            };
+            chars += cbytes.len();
+            endings += crate::model::text_ops::count_line_endings(cbytes);
+            if prev_cr && cbytes.first() == Some(&b'\n') {
+                endings -= 1;
+            }
+            prev_cr = cbytes.last() == Some(&b'\r');
+            let mut prev_ws = !in_word;
+            for &b in cbytes {
+                let ws = ASCII_WS[b as usize] != 0;
+                words += usize::from(prev_ws & !ws);
+                prev_ws = ws;
+            }
+            in_word = !prev_ws;
+            pos = end;
+            continue;
+        }
         let mut i = 0usize;
         while i < cbytes.len() {
             let b = cbytes[i];
@@ -1451,7 +1478,33 @@ impl DocumentTab {
             self.cursor_col = col;
             let ls = home_offset(&self.content, cursor);
             let le = line_end(&self.content, cursor);
-            let (slice_start, slice_end) = if self.content[ls..le].contains('|') {
+            let cur_line = &self.content[ls..le];
+            let has_pipe = memchr::memchr(b'|', cur_line.as_bytes()).is_some();
+            if !has_pipe {
+                let plain_block = match cur_line.as_bytes().first() {
+                    None => true,
+                    Some(&b) => {
+                        !matches!(
+                            b,
+                            b' ' | b'\t'
+                                | b'#'
+                                | b'>'
+                                | b'-'
+                                | b'*'
+                                | b'+'
+                                | b'_'
+                                | b'`'
+                                | b'~'
+                                | b'0'..=b'9'
+                        ) && crate::markdown::parser::is_plain_inline(cur_line)
+                    }
+                };
+                if plain_block {
+                    self.active_formats = self.pending_formats;
+                    return;
+                }
+            }
+            let (slice_start, slice_end) = if has_pipe {
                 // Walk back over contiguous `|` lines (bounded) so any body row
                 // still includes its header + delimiter, and include one line
                 // below so a header row includes its delimiter.

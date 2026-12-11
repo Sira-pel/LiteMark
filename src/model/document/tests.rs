@@ -7607,3 +7607,37 @@ fn w3_hard_break_navigation_typing_and_forward_delete() {
     doc.delete_forward_in_mode(ViewMode::Wysiwyg);
     assert_eq!(doc.content, "hello!world");
 }
+
+#[test]
+fn document_stats_fast_path_matches_reference_across_chunk_boundary_crlf() {
+    // Place `\r` at byte 16383 and `\n` at byte 16384 so CRLF straddles the 16 KiB chunk boundary.
+    let mut text = "word ".repeat(3276); // 16380 bytes
+    text.push_str("abc\r\ndef\rghi\ncafé\tnaïve  end");
+    assert_eq!(text.as_bytes()[16_383], b'\r');
+    assert_eq!(text.as_bytes()[16_384], b'\n');
+
+    let stats = compute_stats(&text);
+
+    // Reference char-by-char calculation.
+    let mut expected_words = 0usize;
+    let mut in_word = false;
+    let mut expected_chars = 0usize;
+    for ch in text.chars() {
+        expected_chars += 1;
+        if ch.is_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            expected_words += 1;
+            in_word = true;
+        }
+    }
+    let expected_lines = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .count();
+
+    assert_eq!(stats.words, expected_words);
+    assert_eq!(stats.chars, expected_chars);
+    assert_eq!(stats.lines, expected_lines);
+}

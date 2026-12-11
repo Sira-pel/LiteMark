@@ -12,6 +12,7 @@ use krilla::image::Image as KrillaImage;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Largest single image dimension (width or height) allowed for PDF embedding.
 pub(crate) const MAX_EMBED_IMAGE_DIM: u32 = 8_192;
@@ -22,8 +23,8 @@ const MAX_DECODE_ALLOC_BYTES: u64 = 160 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkTarget {
-    Uri(String),
-    InternalHeading(String),
+    Uri(Arc<str>),
+    InternalHeading(Arc<str>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -154,14 +155,19 @@ pub(crate) fn build_document_model(
     }
 }
 
+#[inline]
+fn expand_tabs_owned(line: &str) -> String {
+    if memchr::memchr(b'\t', line.as_bytes()).is_some() {
+        line.replace('\t', "    ")
+    } else {
+        line.to_owned()
+    }
+}
+
 fn build_code_model(content: &str) -> PdfDocumentModel {
     let lines: Vec<String> = content
         .split('\n')
-        .map(|line| {
-            line.strip_suffix('\r')
-                .unwrap_or(line)
-                .replace('\t', "    ")
-        })
+        .map(|line| expand_tabs_owned(line.strip_suffix('\r').unwrap_or(line)))
         .collect();
     PdfDocumentModel {
         blocks: vec![PdfBlock::PlainCodeLines(lines)],
@@ -169,11 +175,24 @@ fn build_code_model(content: &str) -> PdfDocumentModel {
 }
 
 fn build_plaintext_model(content: &str) -> PdfDocumentModel {
-    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let bytes = content.as_bytes();
     let mut blocks = Vec::new();
     let mut current: Vec<InlineSpan> = Vec::new();
+    let mut pos = 0usize;
 
-    for line in normalized.split('\n') {
+    loop {
+        let (line, next) = match memchr::memchr2(b'\n', b'\r', &bytes[pos..]) {
+            Some(rel) => {
+                let end = pos + rel;
+                let next = if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') {
+                    end + 2
+                } else {
+                    end + 1
+                };
+                (&content[pos..end], Some(next))
+            }
+            None => (&content[pos..], None),
+        };
         if line.trim().is_empty() {
             if !current.is_empty() {
                 blocks.push(PdfBlock::Paragraph(std::mem::take(&mut current)));
@@ -183,9 +202,13 @@ fn build_plaintext_model(content: &str) -> PdfDocumentModel {
                 current.push(InlineSpan::text("\n", InlineStyle::default()));
             }
             current.push(InlineSpan::text(
-                line.replace('\t', "    "),
+                expand_tabs_owned(line),
                 InlineStyle::default(),
             ));
+        }
+        match next {
+            Some(n) => pos = n,
+            None => break,
         }
     }
     if !current.is_empty() {
@@ -213,9 +236,9 @@ fn classify_link(dest_url: &str) -> Option<LinkTarget> {
     let trimmed = dest_url.trim();
     if let Some(fragment) = trimmed.strip_prefix('#') {
         let slug = heading_slug(fragment);
-        return (!slug.is_empty()).then_some(LinkTarget::InternalHeading(slug));
+        return (!slug.is_empty()).then(|| LinkTarget::InternalHeading(Arc::from(slug)));
     }
-    openable_link(trimmed).map(|u| LinkTarget::Uri(u.to_string()))
+    openable_link(trimmed).map(|u| LinkTarget::Uri(Arc::from(u)))
 }
 
 enum Container {
@@ -310,6 +333,7 @@ fn build_markdown_model(
 
     let mut containers: Vec<Container> = vec![Container::Root(Vec::new())];
     let mut footnotes: Vec<FootnoteEntry> = Vec::new();
+    // Keyed by heading text, so std's randomly seeded hasher (not FxHash).
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
 
     let mut style = StyleState::default();
@@ -345,7 +369,7 @@ fn build_markdown_model(
             img_style.italic = true;
             if img_style.link.is_none() {
                 if let Some(uri) = remote_uri {
-                    img_style.link = Some(LinkTarget::Uri(uri.clone()));
+                    img_style.link = Some(LinkTarget::Uri(Arc::from(uri.as_str())));
                 }
             }
             push_inline(buf, &label, &img_style);
@@ -707,23 +731,24 @@ fn build_markdown_model(
 
             // Inline HTML emitted by LiteMark (`<u>`, `<mark>`, `<br>`).
             Event::Html(tag) | Event::InlineHtml(tag) => {
-                let trimmed = tag.trim().to_ascii_lowercase();
-                match trimmed.as_str() {
-                    "<mark>" => style.highlight = style.highlight.saturating_add(1),
-                    "</mark>" => style.highlight = style.highlight.saturating_sub(1),
-                    "<u>" => style.underline = style.underline.saturating_add(1),
-                    "</u>" => style.underline = style.underline.saturating_sub(1),
-                    "<br>" | "<br/>" | "<br />" => {
-                        if !standalone_images_in_para.is_empty() {
-                            demote_standalone_images(
-                                &mut standalone_images_in_para,
-                                &mut inline_buf,
-                            );
-                        }
-                        push_inline(&mut inline_buf, "\n", &style.current());
-                        para_has_non_image_content = true;
+                let trimmed = tag.trim();
+                if trimmed.eq_ignore_ascii_case("<mark>") {
+                    style.highlight = style.highlight.saturating_add(1);
+                } else if trimmed.eq_ignore_ascii_case("</mark>") {
+                    style.highlight = style.highlight.saturating_sub(1);
+                } else if trimmed.eq_ignore_ascii_case("<u>") {
+                    style.underline = style.underline.saturating_add(1);
+                } else if trimmed.eq_ignore_ascii_case("</u>") {
+                    style.underline = style.underline.saturating_sub(1);
+                } else if trimmed.eq_ignore_ascii_case("<br>")
+                    || trimmed.eq_ignore_ascii_case("<br/>")
+                    || trimmed.eq_ignore_ascii_case("<br />")
+                {
+                    if !standalone_images_in_para.is_empty() {
+                        demote_standalone_images(&mut standalone_images_in_para, &mut inline_buf);
                     }
-                    _ => {}
+                    push_inline(&mut inline_buf, "\n", &style.current());
+                    para_has_non_image_content = true;
                 }
             }
 

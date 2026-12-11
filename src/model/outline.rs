@@ -169,6 +169,34 @@ pub fn outline_items(parsed: &ParsedDocument, content: &str) -> Vec<OutlineItem>
         .collect()
 }
 
+#[inline]
+fn parsed_heading_char_len(
+    parsed: &ParsedDocument,
+    idx: usize,
+    line: &crate::markdown::ParsedLine,
+    content: &str,
+) -> u16 {
+    if !line.has_inline_triggers() {
+        let start = line.prefix_end().min(line.source_end());
+        let end =
+            (line.source_start() + line.heading_content_end() as usize).min(line.source_end());
+        let raw = content.get(start..end).unwrap_or("").trim();
+        let count = if raw.is_ascii() {
+            raw.len()
+        } else {
+            raw.chars().count()
+        };
+        return count.min(u16::MAX as usize) as u16;
+    }
+    let resolved = parsed.resolve_line(idx, content);
+    resolved
+        .display_text(content)
+        .trim()
+        .chars()
+        .count()
+        .min(u16::MAX as usize) as u16
+}
+
 /// Compact heading entries of `parsed`, in document order (zero per-heading
 /// `String` allocations).
 pub fn outline_entries(parsed: &ParsedDocument, content: &str) -> Vec<OutlineEntry> {
@@ -177,21 +205,12 @@ pub fn outline_entries(parsed: &ParsedDocument, content: &str) -> Vec<OutlineEnt
         .iter()
         .enumerate()
         .filter_map(|(idx, line)| match line.kind() {
-            LineKind::Heading { level } if line.quote_depth == 0 => {
-                let resolved = parsed.resolve_line(idx, content);
-                let char_len = resolved
-                    .display_text(content)
-                    .trim()
-                    .chars()
-                    .count()
-                    .min(u16::MAX as usize) as u16;
-                Some(OutlineEntry {
-                    offset: line.source_start,
-                    line_index: idx as u32,
-                    char_len,
-                    level,
-                })
-            }
+            LineKind::Heading { level } if line.quote_depth == 0 => Some(OutlineEntry {
+                offset: line.source_start,
+                line_index: idx as u32,
+                char_len: parsed_heading_char_len(parsed, idx, line, content),
+                level,
+            }),
             _ => None,
         })
         .collect();
@@ -267,17 +286,10 @@ pub fn patch_outline_entries(
         .filter_map(|(off, line)| match line.kind() {
             LineKind::Heading { level } if line.quote_depth == 0 => {
                 let idx = restart + off;
-                let resolved = parsed.resolve_line(idx, content);
-                let char_len = resolved
-                    .display_text(content)
-                    .trim()
-                    .chars()
-                    .count()
-                    .min(u16::MAX as usize) as u16;
                 Some(OutlineEntry {
                     offset: line.source_start,
                     line_index: idx as u32,
-                    char_len,
+                    char_len: parsed_heading_char_len(parsed, idx, line, content),
                     level,
                 })
             }
@@ -468,6 +480,9 @@ fn scan_raw_entries_range(
                 && first_non_ws.is_some()
                 && !after_block
                 && line_next < end
+                && bytes
+                    .get(line_next)
+                    .is_some_and(|&b| matches!(b, b'=' | b'-' | b' ' | b'\t'))
             {
                 let (next_end, _) = raw_line_bounds(bytes, line_next, end);
                 if let Some(level) = setext_underline_level(&content[line_next..next_end]) {
@@ -681,8 +696,13 @@ pub fn patch_outline_entries_raw(
         probe = next;
     }
 
-    let base_line = line_index_at(&items[..first_ix], win_start);
-    let (new_items, _) = scan_raw_entries_range(content, win_start, new_win_end, base_line);
+    let (mut new_items, _) = scan_raw_entries_range(content, win_start, new_win_end, 0);
+    if !new_items.is_empty() {
+        let base_line = line_index_at(&items[..first_ix], win_start);
+        for it in &mut new_items {
+            it.line_index += base_line;
+        }
+    }
 
     if byte_delta != 0 || line_delta != 0 {
         for it in &mut items[end_ix..] {

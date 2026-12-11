@@ -16,40 +16,49 @@ pub(super) fn code_span_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = line.as_bytes();
     let mut ranges = Vec::new();
     // No backtick, no code span (and no allocation).
-    if memchr::memchr(b'`', bytes).is_none() {
+    let Some(mut index) = memchr::memchr(b'`', bytes) else {
         return ranges;
-    }
-    let mut index = 0;
+    };
+    let mut failed_widths: u64 = 0;
+    let mut failed_wide: Vec<usize> = Vec::new();
     while index < bytes.len() {
-        if bytes[index] != b'`' {
-            index += 1;
-            continue;
-        }
         let open = index;
         while index < bytes.len() && bytes[index] == b'`' {
             index += 1;
         }
         let width = index - open;
-        let mut cursor = index;
-        let mut closed_at = None;
-        while cursor < bytes.len() {
-            if bytes[cursor] != b'`' {
-                cursor += 1;
-                continue;
+        let already_failed = if width < 64 {
+            (failed_widths & (1u64 << width)) != 0
+        } else {
+            failed_wide.contains(&width)
+        };
+        if !already_failed {
+            let mut cursor = index;
+            let mut closed_at = None;
+            while let Some(rel) = memchr::memchr(b'`', &bytes[cursor..]) {
+                let close = cursor + rel;
+                cursor = close;
+                while cursor < bytes.len() && bytes[cursor] == b'`' {
+                    cursor += 1;
+                }
+                if cursor - close == width {
+                    closed_at = Some(cursor);
+                    break;
+                }
             }
-            let close = cursor;
-            while cursor < bytes.len() && bytes[cursor] == b'`' {
-                cursor += 1;
-            }
-            if cursor - close == width {
-                closed_at = Some(cursor);
-                break;
+            if let Some(end) = closed_at {
+                ranges.push(open..end);
+                index = end;
+            } else if width < 64 {
+                failed_widths |= 1u64 << width;
+            } else {
+                failed_wide.push(width);
             }
         }
-        if let Some(end) = closed_at {
-            ranges.push(open..end);
-            index = end;
-        }
+        let Some(rel) = memchr::memchr(b'`', &bytes[index..]) else {
+            break;
+        };
+        index += rel;
     }
     ranges
 }
@@ -74,15 +83,29 @@ pub(super) fn separator_pipe(bytes: &[u8], code: &[std::ops::Range<usize>], inde
     slashes.is_multiple_of(2)
 }
 
+#[inline]
+fn pipe_unescaped_plain(bytes: &[u8], index: usize) -> bool {
+    let mut slashes = 0usize;
+    let mut look = index;
+    while look > 0 && bytes[look - 1] == b'\\' {
+        slashes += 1;
+        look -= 1;
+    }
+    slashes.is_multiple_of(2)
+}
+
 /// Byte offsets of `|` that are not escaped with a backslash or inside code.
 pub fn unescaped_pipe_offsets(line: &str) -> Vec<usize> {
     let bytes = line.as_bytes();
     let code = code_span_ranges(line);
     let mut offsets = Vec::new();
-    for index in 0..bytes.len() {
+    let mut scan = 0usize;
+    while let Some(rel) = memchr::memchr(b'|', &bytes[scan..]) {
+        let index = scan + rel;
         if separator_pipe(bytes, &code, index) {
             offsets.push(index);
         }
+        scan = index + 1;
     }
     offsets
 }
@@ -91,9 +114,23 @@ pub(crate) fn table_cell_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
     table_cell_ranges_with_pipe(line).0
 }
 
+#[inline]
+pub(super) fn table_cell_ranges_into(line: &str, out: &mut Vec<std::ops::Range<usize>>) {
+    let _ = table_cell_ranges_with_pipe_into(line, out);
+}
+
 pub(super) fn table_cell_ranges_with_pipe(line: &str) -> (Vec<std::ops::Range<usize>>, bool) {
+    let mut ranges = Vec::new();
+    let has_pipe = table_cell_ranges_with_pipe_into(line, &mut ranges);
+    (ranges, has_pipe)
+}
+
+pub(super) fn table_cell_ranges_with_pipe_into(
+    line: &str,
+    ranges: &mut Vec<std::ops::Range<usize>>,
+) -> bool {
+    ranges.clear();
     let bytes = line.as_bytes();
-    let code = code_span_ranges(line);
     let mut start = 0;
     while start < bytes.len() && bytes[start].is_ascii_whitespace() {
         start += 1;
@@ -103,26 +140,79 @@ pub(super) fn table_cell_ranges_with_pipe(line: &str) -> (Vec<std::ops::Range<us
         end -= 1;
     }
     if start >= end {
-        return (Vec::new(), false);
+        return false;
     }
+
+    // Fast path: no backticks -> no code spans, jump directly between `|` via SIMD memchr.
+    if memchr::memchr(b'`', &bytes[start..end]).is_none() {
+        let mut has_pipe = false;
+        if bytes[start] == b'|' {
+            has_pipe = true;
+            start += 1;
+        }
+        while start < end {
+            let cell_start = start;
+            let mut scan = start;
+            let mut found_pipe = None;
+            while let Some(rel) = memchr::memchr(b'|', &bytes[scan..end]) {
+                let at = scan + rel;
+                if pipe_unescaped_plain(bytes, at) {
+                    found_pipe = Some(at);
+                    break;
+                }
+                scan = at + 1;
+            }
+            if let Some(at) = found_pipe {
+                ranges.push(cell_start..at);
+                has_pipe = true;
+                start = at + 1;
+                if start >= end {
+                    break;
+                }
+            } else {
+                ranges.push(cell_start..end);
+                break;
+            }
+        }
+        return has_pipe;
+    }
+
+    let code = code_span_ranges(line);
     let mut has_pipe = false;
     if separator_pipe(bytes, &code, start) {
         has_pipe = true;
         start += 1;
     }
-    let mut ranges = Vec::new();
+    let mut code_idx = code.partition_point(|span| span.end <= start);
     while start < end {
         let cell_start = start;
-        while start < end && !separator_pipe(bytes, &code, start) {
-            if let Ok(at) = code.binary_search_by_key(&start, |span| span.start) {
-                start = code[at].end;
+        let mut found_pipe = false;
+        while start < end {
+            while code_idx < code.len() && code[code_idx].end <= start {
+                code_idx += 1;
+            }
+            let next_code_start = code.get(code_idx).map_or(end, |span| span.start.min(end));
+            if start == next_code_start && code_idx < code.len() {
+                start = code[code_idx].end.min(end);
+                code_idx += 1;
+                continue;
+            }
+            // Scan plain slice `start..next_code_start` with SIMD `memchr`.
+            if let Some(rel) = memchr::memchr(b'|', &bytes[start..next_code_start]) {
+                let at = start + rel;
+                if separator_pipe(bytes, &code, at) {
+                    start = at;
+                    found_pipe = true;
+                    break;
+                }
+                start = at + 1;
             } else {
-                start += 1;
+                start = next_code_start;
             }
         }
         let cell_end = start.min(end);
         ranges.push(cell_start..cell_end);
-        if start < end && separator_pipe(bytes, &code, start) {
+        if found_pipe {
             has_pipe = true;
             start += 1;
             if start >= end {
@@ -132,7 +222,7 @@ pub(super) fn table_cell_ranges_with_pipe(line: &str) -> (Vec<std::ops::Range<us
             break;
         }
     }
-    (ranges, has_pipe)
+    has_pipe
 }
 
 /// Cell text between unescaped pipes. `\|` stays inside the cell.
@@ -209,38 +299,61 @@ pub(crate) fn delimiter_alignments(line: &str) -> Option<Vec<TableColumnAlign>> 
     Some(alignments)
 }
 
+#[inline]
 pub(super) fn is_empty_table_row(line: &str) -> bool {
-    // A line is an empty table row iff it is all ASCII whitespace (plus
-    // vertical tab `0x0b`) or a lone unescaped `|` surrounded by ASCII whitespace.
-    if line
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t' | 0x0b | 0x0c | b'\r'))
-    {
+    // Match the block parser's blank lines so a table cannot span an Empty
+    // line. A lone `|` padded by ASCII whitespace also ends the table.
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() {
         return true;
     }
-    let trimmed = line.trim_matches(|c: char| c.is_ascii_whitespace());
-    trimmed.is_empty() || trimmed == "|"
+    match bytes[i] {
+        b'|' => bytes[i + 1..].iter().all(|b| b.is_ascii_whitespace()),
+        b if b == 0x0b || !b.is_ascii() => line_is_blank(&line[i..]),
+        _ => false,
+    }
 }
 
+#[inline]
 pub(crate) fn line_breaks_table(line: &str) -> bool {
-    if is_blank_line(line) {
-        return true;
-    }
+    line_breaks_table_in_context(line, false)
+}
+
+#[inline]
+fn line_breaks_table_in_context(line: &str, permissive_fences: bool) -> bool {
     let body = strip_all_space_and_tab(line);
-    is_thematic_break(body)
-        || atx_heading(body).is_some()
-        || opening_fence(body).is_some()
-        || is_blockquote_marker(body)
-        || is_list_marker_line(body)
-        || is_html_block_start(body)
-        || is_footnote_definition(body)
+    let Some(&first) = body.as_bytes().first() else {
+        return true;
+    };
+    match first {
+        b'|' => false,
+        b'>' => true,
+        b'\r' => is_blank_line(body),
+        b'#' => atx_heading(body).is_some(),
+        b'`' | b'~' if permissive_fences => trimmed_starts_with_triple(body, Some(first), first),
+        b'`' | b'~' => opening_fence(body).is_some(),
+        b'-' | b'*' => is_thematic_break(body) || is_list_marker_line(body),
+        b'_' => is_thematic_break(body),
+        b'+' | b'0'..=b'9' => is_list_marker_line(body),
+        b'<' => is_html_block_start(body),
+        b'[' => is_footnote_definition(body),
+        b if permissive_fences && (b < b' ' || !b.is_ascii()) => {
+            let trimmed = body.trim_start();
+            trimmed.starts_with("```") || trimmed.starts_with("~~~")
+        }
+        _ => false,
+    }
 }
 
 pub(super) struct TableBlock {
     pub(super) last: usize,
+    pub(super) last_byte_end: usize,
     pub(super) delimiter: usize,
     pub(super) alignments: Vec<TableColumnAlign>,
-    pub(super) header_cells: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -252,40 +365,72 @@ pub(super) struct DetectedTable {
     pub(super) alignments: Arc<[TableColumnAlign]>,
 }
 
-pub(super) fn table_block(lines: &mut LineSource<'_>, start: usize) -> Option<TableBlock> {
+pub(super) fn table_block(
+    header: SourceLine<'_>,
+    delimiter: Option<SourceLine<'_>>,
+    text: &str,
+    start: usize,
+    permissive_fences: bool,
+    header_cells: &mut Vec<std::ops::Range<usize>>,
+) -> Option<TableBlock> {
     // A header row needs a pipe; most lines have none, so check that first.
-    let header = lines.get(start)?.text;
-    if memchr::memchr(b'|', header.as_bytes()).is_none() || line_breaks_table(header) {
+    if memchr::memchr(b'|', header.text.as_bytes()).is_none() || line_breaks_table(header.text) {
         return None;
     }
-    let delimiter = lines.get(start + 1)?.text;
-    if leading_column(header) >= 4 {
+    let delim = delimiter?;
+    if leading_column(header.text) >= 4 {
         return None;
     }
-    let (header_cells, has_pipe) = table_cell_ranges_with_pipe(header);
+    if leading_column(delim.text) >= 4 {
+        return None;
+    }
+    let delim_first = delim
+        .text
+        .as_bytes()
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())?;
+    if !matches!(delim_first, b'|' | b':' | b'-') {
+        return None;
+    }
+    let has_pipe = table_cell_ranges_with_pipe_into(header.text, header_cells);
     if !has_pipe || header_cells.is_empty() {
         return None;
     }
-    if leading_column(delimiter) >= 4 {
-        return None;
-    }
-    let alignments = delimiter_alignments(delimiter)?;
+    let alignments = delimiter_alignments(delim.text)?;
     if alignments.len() != header_cells.len() {
         return None;
     }
     let mut last = start + 1;
+    let mut last_byte_end = delim.start + delim.text.len();
+    let bytes = text.as_bytes();
+    let mut pos = delim.end;
     let mut index = start + 2;
-    while let Some(row) = lines.get(index) {
-        if line_breaks_table(row.text) || is_empty_table_row(row.text) {
+    while pos < bytes.len() {
+        let (text_end, next_pos) = match memchr::memchr2(b'\n', b'\r', &bytes[pos..]) {
+            None => (bytes.len(), bytes.len()),
+            Some(skip) => {
+                let at = pos + skip;
+                let crlf = bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n');
+                (at, at + 1 + usize::from(crlf))
+            }
+        };
+        let row_text = &text[pos..text_end];
+        // Table rows keep the list/quote tracker active. Match the fence
+        // precedence in `parse_lines` so the table cannot resume after a fence.
+        if line_breaks_table_in_context(row_text, permissive_fences) || is_empty_table_row(row_text)
+        {
             break;
         }
         last = index;
+        last_byte_end = text_end;
         index += 1;
+        pos = next_pos;
     }
     Some(TableBlock {
         last,
+        last_byte_end,
         delimiter: start + 1,
         alignments,
-        header_cells,
     })
 }

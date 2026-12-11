@@ -20,10 +20,21 @@ use std::collections::HashMap;
 
 pub(crate) fn render_pdf_bytes(
     title: &str,
-    laid_out: &LaidOutDocument,
+    laid_out: LaidOutDocument,
     settings: PdfExportSettings,
     fonts: &mut FontBook,
 ) -> Result<Vec<u8>, String> {
+    let LaidOutDocument {
+        page_w,
+        page_h,
+        margin,
+        body_pt,
+        palette,
+        pages,
+        headings,
+        ..
+    } = laid_out;
+
     let mut doc = Document::new();
     doc.set_metadata(
         Metadata::new()
@@ -31,48 +42,46 @@ pub(crate) fn render_pdf_bytes(
             .creator("LiteMark".to_string()),
     );
 
-    let total_pages = laid_out.pages.len();
-    let page_settings = PageSettings::from_wh(laid_out.page_w, laid_out.page_h)
+    let total_pages = pages.len();
+    let page_settings = PageSettings::from_wh(page_w, page_h)
         .ok_or_else(|| "Invalid PDF page dimensions.".to_string())?;
 
     // Map heading slugs -> XYZ destination for internal `#heading` anchor links.
-    let mut slug_dests: HashMap<String, XyzDestination> = HashMap::new();
-    for anchor in &laid_out.headings {
+    // Keyed by heading text, so std's randomly seeded hasher (not FxHash).
+    let mut slug_dests: HashMap<&str, XyzDestination> = HashMap::new();
+    for anchor in &headings {
         if !anchor.slug.is_empty() && anchor.page_idx < total_pages {
-            slug_dests.entry(anchor.slug.clone()).or_insert_with(|| {
-                XyzDestination::new(
-                    anchor.page_idx,
-                    Point::from_xy(laid_out.margin, anchor.y_pt),
-                )
+            slug_dests.entry(anchor.slug.as_str()).or_insert_with(|| {
+                XyzDestination::new(anchor.page_idx, Point::from_xy(margin, anchor.y_pt))
             });
         }
     }
 
-    let footer_pt = (laid_out.body_pt * 0.82).clamp(7.5, 10.5);
+    let footer_pt = (body_pt * 0.82).clamp(7.5, 10.5);
     let footer_ascent = fonts.ascent(FontRole::Regular, footer_pt);
 
-    for (page_idx, layout_page) in laid_out.pages.iter().enumerate() {
+    for (page_idx, layout_page) in pages.into_iter().enumerate() {
         let mut page = doc.start_page_with(page_settings.clone());
 
         // Attach clickable external & internal link annotations.
-        for link in &layout_page.links {
+        for link in layout_page.links {
             let Some(rect) = Rect::from_xywh(link.x, link.y, link.w.max(0.5), link.h.max(0.5))
             else {
                 continue;
             };
             let target = match &link.target {
-                LinkTarget::Uri(uri) => {
-                    Some(Target::Action(Action::Link(LinkAction::new(uri.clone()))))
-                }
+                LinkTarget::Uri(uri) => Some(Target::Action(Action::Link(LinkAction::new(
+                    uri.to_string(),
+                )))),
                 LinkTarget::InternalHeading(slug) => slug_dests
-                    .get(slug)
+                    .get(slug.as_ref())
                     .cloned()
                     .map(|dest| Target::Destination(Destination::Xyz(dest))),
             };
             if let Some(target) = target {
                 let annot = Annotation::new_link(
                     LinkAnnotation::new(rect, target),
-                    (!link.alt.is_empty()).then(|| link.alt.clone()),
+                    (!link.alt.is_empty()).then_some(link.alt),
                 );
                 page.add_annotation(annot);
             }
@@ -81,19 +90,11 @@ pub(crate) fn render_pdf_bytes(
         let mut surface = page.surface();
 
         // Full-page background fill for Sepia / Dark themes.
-        if let Some(bg) = laid_out.palette.page_bg {
-            draw_filled_rect(
-                &mut surface,
-                0.0,
-                0.0,
-                laid_out.page_w,
-                laid_out.page_h,
-                0.0,
-                bg,
-            );
+        if let Some(bg) = palette.page_bg {
+            draw_filled_rect(&mut surface, 0.0, 0.0, page_w, page_h, 0.0, bg);
         }
 
-        for cmd in &layout_page.cmds {
+        for cmd in layout_page.cmds {
             match cmd {
                 DrawCmd::Rect(r) => {
                     if let Some(fill) = r.fill {
@@ -125,7 +126,7 @@ pub(crate) fn render_pdf_bytes(
                 DrawCmd::Image(img) => {
                     if let Some(size) = Size::from_wh(img.w, img.h) {
                         surface.push_transform(&Transform::from_translate(img.x, img.y));
-                        surface.draw_image(img.image.clone(), size);
+                        surface.draw_image(img.image, size);
                         surface.pop();
                     }
                 }
@@ -177,12 +178,12 @@ pub(crate) fn render_pdf_bytes(
             let label = format!("{} / {}", page_idx + 1, total_pages);
             let runs = fonts.shape_text(&label, FontRole::Regular, footer_pt);
             let label_w: f32 = runs.iter().map(|r| r.width).sum();
-            let fx = (laid_out.page_w - label_w) * 0.5;
-            let footer_margin = laid_out.margin.max(36.0);
-            let fy = laid_out.page_h - footer_margin * 0.5 + footer_ascent * 0.35;
+            let fx = (page_w - label_w) * 0.5;
+            let footer_margin = margin.max(36.0);
+            let fy = page_h - footer_margin * 0.5 + footer_ascent * 0.35;
             let mut x = fx;
             surface.set_stroke(None);
-            surface.set_fill(Some(solid_fill(laid_out.palette.muted)));
+            surface.set_fill(Some(solid_fill(palette.muted)));
             for run in runs {
                 let rw = run.width;
                 if !run.glyphs.is_empty() {
@@ -204,11 +205,14 @@ pub(crate) fn render_pdf_bytes(
         page.finish();
     }
 
+    drop(slug_dests);
+
     // Build nested PDF Document Outline (viewer Table of Contents) from headings.
-    if !laid_out.headings.is_empty() {
-        let outline = build_pdf_outline(&laid_out.headings, total_pages, laid_out.margin);
+    if !headings.is_empty() {
+        let outline = build_pdf_outline(&headings, total_pages, margin);
         doc.set_outline(outline);
     }
+    drop(headings);
 
     doc.finish()
         .map_err(|err| format!("Couldn't build PDF: {err:?}"))

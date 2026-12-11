@@ -583,11 +583,16 @@ impl DocumentTab {
                     out
                 };
 
+                let include_wraps = self.content[orig_sel.clone()].contains('\n');
                 let is_selected: Vec<bool> = items.iter().map(|it| it.selected.is_some()).collect();
-                let rewrite = |on: bool| -> Vec<Option<InlineRewrite>> {
+                let mut item_has_format: Vec<bool> = vec![false; items.len()];
+                let rewrite = |on: bool,
+                               mut has_fmt_out: Option<&mut [bool]>|
+                 -> Vec<Option<InlineRewrite>> {
                     items
                         .iter()
-                        .map(|item| {
+                        .enumerate()
+                        .map(|(item_idx, item)| {
                             let anchor = item.selected.as_ref().or(item.ml_cover.as_ref())?;
                             let p_range =
                                 item.selected.clone().unwrap_or(anchor.start..anchor.start);
@@ -595,6 +600,22 @@ impl DocumentTab {
                             let p_end = p_range.end;
                             let pline =
                                 parsed.resolve_line_at_offset(anchor.start, &self.content)?;
+                            if let Some(out) = has_fmt_out.as_deref_mut() {
+                                if let Some(sel) = item.selected.as_ref() {
+                                    let mut segs = pline.abs_styled_segments().filter(|s| {
+                                        s.source.start < sel.end
+                                            && s.source.end > sel.start
+                                            && !self.content[s.source.clone()].trim().is_empty()
+                                    });
+                                    let mut any = false;
+                                    out[item_idx] = segs.all(|s| {
+                                        any = true;
+                                        segment_flags(&s).get(tag_kind)
+                                    }) && any;
+                                }
+                            }
+                            let pline_start = pline.source_start();
+                            let pline_end = pline.source_end();
 
                             let seed = match &item.ml_cover {
                                 Some(cover) if item.selected.is_some() => {
@@ -604,7 +625,20 @@ impl DocumentTab {
                                 None => p_start..p_end,
                             };
                             let mut group_pairs =
-                                collect_group_pairs(&parsed, &self.content, seed.clone());
+                                if seed.start >= pline_start && seed.end <= pline_end {
+                                    let mut gp = Vec::new();
+                                    let mut seen = HashSet::new();
+                                    expand_line_group_pairs(
+                                        &pline,
+                                        &parsed,
+                                        seed.clone(),
+                                        &mut gp,
+                                        &mut seen,
+                                    );
+                                    gp
+                                } else {
+                                    collect_group_pairs(&parsed, &self.content, seed.clone())
+                                };
 
                             let (mut replace_start, mut replace_end) = if group_pairs.is_empty() {
                                 (seed.start, seed.end)
@@ -637,12 +671,30 @@ impl DocumentTab {
                             // Neighbor expansion may pull in spans that did not overlap
                             // the selection (`aa` next to `**bb cc**`). Skip those
                             // delimiters so they are rewritten instead of kept as text.
-                            add_contained_pairs(
-                                &parsed,
-                                &self.content,
-                                replace_start..replace_end,
-                                &mut group_pairs,
-                            );
+                            if replace_start < seed.start || replace_end > seed.end {
+                                if replace_start >= pline_start && replace_end <= pline_end {
+                                    let mut seen: HashSet<(usize, usize, InlineTagKind)> =
+                                        group_pairs.iter().map(pair_id).collect();
+                                    for p in pline.inline_pairs() {
+                                        if p.kind == InlineTagKind::Link {
+                                            continue;
+                                        }
+                                        if p.open_delim.start >= replace_start
+                                            && span_close_end(&parsed, &p) <= replace_end
+                                            && seen.insert(pair_id(&p))
+                                        {
+                                            group_pairs.push(p);
+                                        }
+                                    }
+                                } else {
+                                    add_contained_pairs(
+                                        &parsed,
+                                        &self.content,
+                                        replace_start..replace_end,
+                                        &mut group_pairs,
+                                    );
+                                }
+                            }
 
                             let simple_wrap = item.selected.is_some()
                                 && item.ml_cover.is_none()
@@ -664,21 +716,32 @@ impl DocumentTab {
                                     .flat_map(|p| [p.open_delim.clone(), p.close_delim.clone()])
                                     .collect();
                                 skip.extend(item.ml_skips.iter().cloned());
-                                let mut segs: Vec<AbsStyledSegment> = Vec::new();
-                                for idx in
-                                    parsed.overlapping_line_span(replace_start..replace_end, 0)
-                                {
-                                    segs.extend(
-                                        parsed
-                                            .resolve_line(idx, &self.content)
-                                            .abs_styled_segments(),
+                                let (segs, mut local_pairs): (
+                                    Vec<AbsStyledSegment>,
+                                    Vec<InlinePair>,
+                                ) = if replace_start >= pline_start && replace_end <= pline_end {
+                                    (
+                                        pline.abs_styled_segments().collect(),
+                                        pline.inline_pairs().collect(),
+                                    )
+                                } else {
+                                    let mut segs: Vec<AbsStyledSegment> = Vec::new();
+                                    for idx in
+                                        parsed.overlapping_line_span(replace_start..replace_end, 0)
+                                    {
+                                        segs.extend(
+                                            parsed
+                                                .resolve_line(idx, &self.content)
+                                                .abs_styled_segments(),
+                                        );
+                                    }
+                                    let local_pairs = nearby_pair_refs(
+                                        &parsed,
+                                        &self.content,
+                                        replace_start..replace_end,
                                     );
-                                }
-                                let mut local_pairs = nearby_pair_refs(
-                                    &parsed,
-                                    &self.content,
-                                    replace_start..replace_end,
-                                );
+                                    (segs, local_pairs)
+                                };
                                 local_pairs.extend(touched_ml_pairs.iter().cloned());
                                 let toggle = item.selected.is_some().then_some((tag_kind, on));
                                 collect_rewrite_slices(
@@ -696,9 +759,6 @@ impl DocumentTab {
                                     .chars()
                                     .next_back()
                                     .is_some_and(|c| !c.is_whitespace());
-                            // Each line is rewritten on its own, so ask the whole
-                            // selection whether it crosses a line break.
-                            let include_wraps = self.content[orig_sel.clone()].contains('\n');
                             let (rendered_str, sel_in_rendered) =
                                 render_styled_slices_with_selection_opts(
                                     &slices,
@@ -739,7 +799,7 @@ impl DocumentTab {
                 // reads as text, an indented line that drops `<u>`) are left
                 // alone. Writing markers there would not render, and the next
                 // press would wrap them again instead of toggling off.
-                let trial_on = rewrite(true);
+                let trial_on = rewrite(true, Some(&mut item_has_format));
                 let mut can_format = verify_inline_rewrites(
                     &self.content,
                     &parsed,
@@ -763,30 +823,15 @@ impl DocumentTab {
                 let global_all_have_format = items
                     .iter()
                     .zip(&can_format)
-                    .filter_map(|(it, ok)| if *ok { it.selected.as_ref() } else { None })
-                    .all(|p_range| {
-                        let Some(pline) =
-                            parsed.resolve_line_at_offset(p_range.start, &self.content)
-                        else {
-                            return false;
-                        };
-                        let mut segs = pline.abs_styled_segments().filter(|s| {
-                            s.source.start < p_range.end
-                                && s.source.end > p_range.start
-                                && !self.content[s.source.clone()].trim().is_empty()
-                        });
-                        let mut any = false;
-                        segs.all(|s| {
-                            any = true;
-                            segment_flags(&s).get(tag_kind)
-                        }) && any
-                    });
+                    .zip(&item_has_format)
+                    .filter(|((it, ok), _)| **ok && it.selected.is_some())
+                    .all(|(_, &has_fmt)| has_fmt);
                 let should_turn_on = self.force_inline_toggle.unwrap_or(!global_all_have_format);
 
                 let (results, ok) = if should_turn_on {
                     (trial_on, can_format)
                 } else {
-                    let off = rewrite(false);
+                    let off = rewrite(false, None);
                     let mut ok = verify_inline_rewrites(
                         &self.content,
                         &parsed,

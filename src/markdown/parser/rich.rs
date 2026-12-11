@@ -18,13 +18,10 @@ pub(crate) struct RefIndex {
 
 impl RefIndex {
     #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.links.is_empty() && self.footnotes.is_empty()
-    }
-
-    #[inline]
-    pub(crate) fn defs_equal(&self, other: &Self) -> bool {
-        self.links == other.links && self.footnotes == other.footnotes
+    pub(super) fn link(&self, label: &str) -> Option<&Arc<str>> {
+        self.links
+            .get(label)
+            .or_else(|| self.links.get(&normalize_ref_label(label)))
     }
 }
 
@@ -60,6 +57,57 @@ pub(crate) fn is_ref_def_candidate(line: &str) -> bool {
     }
     let rest = &line[indent_bytes..];
     rest.starts_with('[') && rest.contains("]:")
+}
+
+/// A reference link or footnote definition found on one line.
+pub(super) enum RefDef {
+    /// `[^label]: note`, with the footnote label.
+    Footnote(String),
+    /// `[label]: url`, with the normalized label and the destination.
+    Link(String, String),
+}
+
+/// Line-by-line scan for definition lines. It tracks whether the previous
+/// line was prose, because a `[label]: url` line straight after paragraph
+/// text continues that paragraph instead of defining a link.
+/// Shared by the full parse (`ParseExtras`) and incremental updates in
+/// `apply_edit` so both apply one rule.
+#[derive(Clone, Copy, Default)]
+pub(super) struct RefDefScan {
+    pub(super) prev_is_prose_para: bool,
+}
+
+impl RefDefScan {
+    /// Advances past `line` and returns the definition it holds, if any.
+    /// `line_text` gives the line's text and is only called for candidates.
+    #[inline]
+    pub(super) fn step<'t>(
+        &mut self,
+        line: &ParsedLine,
+        line_text: impl FnOnce() -> &'t str,
+    ) -> Option<RefDef> {
+        if line.kind() != LineKind::Paragraph || line.quote_depth != 0 {
+            self.prev_is_prose_para = false;
+            return None;
+        }
+        if line.has_inline_triggers() {
+            let raw = line_text();
+            if is_ref_def_candidate(raw) {
+                if let Some(label) = parse_footnote_def(raw) {
+                    self.prev_is_prose_para = false;
+                    return Some(RefDef::Footnote(label));
+                }
+                if !self.prev_is_prose_para {
+                    if let Some((label, url)) = parse_link_ref_def(raw) {
+                        self.prev_is_prose_para = false;
+                        return Some(RefDef::Link(label, url));
+                    }
+                }
+            }
+        }
+        self.prev_is_prose_para = true;
+        None
+    }
 }
 
 /// Parse a single-line CommonMark link reference definition:
@@ -241,374 +289,261 @@ pub(crate) fn parse_footnote_def(line: &str) -> Option<String> {
     Some(label.to_string())
 }
 
-/// Build the document-level [`RefIndex`] from classified lines.
-///
-/// Link reference definitions and footnote definitions inside code blocks,
-/// frontmatter, tables, headings, lists, or blockquotes are ignored; link
-/// reference definitions cannot interrupt an open paragraph (CommonMark §4.7).
-pub(crate) fn build_ref_index(lines: &[ParsedLine], text: &str) -> RefIndex {
-    let mut index = RefIndex::default();
-    let mut prev_is_prose_para = false;
-    for (idx, line) in lines.iter().enumerate() {
-        if line.kind() != LineKind::Paragraph || line.quote_depth != 0 {
-            prev_is_prose_para = false;
-            continue;
+/// Rebuild `links` and `footnotes` maps by scanning only accepted `def_lines`
+/// in document order (first link definition wins), running in O(#defs) instead
+/// of scanning every line of the document.
+pub(crate) fn rebuild_ref_maps_from_def_lines(
+    lines: &[ParsedLine],
+    text: &str,
+    def_lines: &[u32],
+) -> (HashMap<String, Arc<str>>, HashSet<String>) {
+    let mut links: HashMap<String, Arc<str>> = HashMap::new();
+    let mut footnotes: HashSet<String> = HashSet::new();
+    for &idx in def_lines {
+        let raw = &text[lines[idx as usize].source()];
+        if let Some(label) = parse_footnote_def(raw) {
+            footnotes.insert(label);
+        } else if let Some((label, url)) = parse_link_ref_def(raw) {
+            links.entry(label).or_insert_with(|| Arc::from(url));
         }
-        if !line.has_inline_triggers() {
-            prev_is_prose_para = true;
-            continue;
-        }
-        let raw = &text[line.source()];
-        if is_ref_def_candidate(raw) {
-            if let Some(label) = parse_footnote_def(raw) {
-                index.footnotes.insert(label);
-                index.def_lines.push(idx as u32);
-                prev_is_prose_para = false;
-                continue;
-            }
-            if !prev_is_prose_para {
-                if let Some((label, url)) = parse_link_ref_def(raw) {
-                    index.links.entry(label).or_insert_with(|| Arc::from(url));
-                    index.def_lines.push(idx as u32);
-                    prev_is_prose_para = false;
-                    continue;
-                }
-            }
-        }
-        prev_is_prose_para = true;
     }
-    index.def_lines.shrink_to_fit();
-    index
+    (links, footnotes)
 }
 
-/// Apply resolved reference links (`[text][ref]`, `[ref][]`, `[ref]`) and
-/// footnote references (`[^1]`) on top of `pulldown-cmark`'s inline output.
-pub(crate) fn apply_ref_links_and_footnotes(
+/// Style defined footnote references (`[^label]`) as code pills.
+pub(super) fn apply_footnote_references(
     input: &str,
     base: usize,
     ref_index: &RefIndex,
     blocked_ranges: &[std::ops::Range<usize>],
     raw_hidden: &mut Vec<std::ops::Range<usize>>,
-    inline_pairs: &mut Vec<InlinePair>,
+    inline_pairs: &[InlinePair],
     styled_segments: &mut Vec<RawStyledSegment>,
 ) {
-    if ref_index.is_empty() || !input.as_bytes().contains(&b'[') {
+    let bytes = input.as_bytes();
+    if ref_index.footnotes.is_empty() || memchr::memmem::find(bytes, b"[^").is_none() {
         return;
     }
-    let bytes = input.as_bytes();
-    let mut blocked_list: Vec<std::ops::Range<usize>> = blocked_ranges.to_vec();
-    for p in inline_pairs.iter() {
-        if matches!(p.kind, InlineTagKind::Code | InlineTagKind::Link) {
-            blocked_list.push(p.open_delim.start..p.close_delim.end);
-        }
-    }
-    let blocked = merge_ranges(blocked_list);
-    let is_blocked = |abs_pos: usize| -> bool {
+    let mut blocked = blocked_ranges.to_vec();
+    blocked.extend(
+        inline_pairs
+            .iter()
+            .filter(|p| matches!(p.kind, InlineTagKind::Code | InlineTagKind::Link))
+            .map(|p| p.open_delim.start..p.close_delim.end),
+    );
+    let blocked = merge_ranges(blocked);
+    let is_blocked = |abs_pos: usize| {
         let after = blocked.partition_point(|b| b.start <= abs_pos);
         after > 0 && blocked[after - 1].end > abs_pos
     };
 
+    let mut pending_edits = Vec::new();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] != b'[' || is_escaped_at(bytes, i) || is_blocked(base + i) {
-            i += 1;
-            continue;
-        }
-        // Images `![alt][ref]`, `![alt][]`, and `![alt]` are not links.
-        if i > 0 && bytes[i - 1] == b'!' && !is_escaped_at(bytes, i - 1) {
-            if let Some(close_alt) = find_matching_close_bracket(bytes, i) {
-                if bytes.get(close_alt + 1) == Some(&b'[') {
-                    if let Some(close_ref) = find_simple_close_bracket(bytes, close_alt + 1) {
-                        let ref_slice = &input[close_alt + 2..close_ref];
-                        let key = if ref_slice.is_empty() {
-                            normalize_ref_label(&input[i + 1..close_alt])
-                        } else {
-                            normalize_ref_label(ref_slice)
-                        };
-                        if ref_index.links.contains_key(&key) {
-                            i = close_ref + 1;
-                            continue;
-                        }
-                    }
-                } else {
-                    let key = normalize_ref_label(&input[i + 1..close_alt]);
-                    if ref_index.links.contains_key(&key) {
-                        i = close_alt + 1;
-                        continue;
-                    }
-                }
-            }
-            i += 1;
-            continue;
-        }
-
-        // 1. Footnote reference `[^label]` (not followed by `:` definition syntax).
-        if !ref_index.footnotes.is_empty() && bytes.get(i + 1) == Some(&b'^') {
+    while let Some(rel) = memchr::memmem::find(&bytes[i..], b"[^") {
+        i += rel;
+        let image = i > 0 && bytes[i - 1] == b'!' && !is_escaped_at(bytes, i - 1);
+        if !image && !is_escaped_at(bytes, i) && !is_blocked(base + i) {
             if let Some(label_len) = footnote_label_byte_len(&input[i + 2..]) {
                 let close_bracket = i + 2 + label_len - 1;
                 let after = close_bracket + 1;
-                if bytes.get(after) != Some(&b':') && !is_blocked(base + close_bracket) {
-                    let label = &input[i + 2..close_bracket];
-                    if ref_index.footnotes.contains(label) {
-                        // Hide `^` so `[^1]` displays cleanly as `[1]`, styled as a code pill.
-                        let caret_abs = (base + i + 1)..(base + i + 2);
-                        raw_hidden.push(caret_abs.clone());
-                        apply_style_range(
-                            styled_segments,
-                            (base + i)..(base + i + 1),
-                            raw_hidden,
-                            |s| s.code = true,
-                        );
-                        apply_style_range(
-                            styled_segments,
-                            (base + i + 2)..(base + after),
-                            raw_hidden,
-                            |s| s.code = true,
-                        );
-                        i = after;
-                        continue;
-                    }
+                let label = &input[i + 2..close_bracket];
+                if bytes.get(after) != Some(&b':')
+                    && !is_blocked(base + close_bracket)
+                    && ref_index.footnotes.contains(label)
+                {
+                    raw_hidden.push((base + i + 1)..(base + i + 2));
+                    pending_edits.push((base + i)..(base + i + 1));
+                    pending_edits.push((base + i + 2)..(base + after));
+                    i = after;
+                    continue;
                 }
             }
         }
+        i += 2;
+    }
 
-        // 2. Reference link: `[text][ref]`, `[ref][]`, or shortcut `[ref]`.
-        if !ref_index.links.is_empty() {
-            if let Some(close_label) = find_matching_close_bracket(bytes, i) {
-                if close_label > i + 1 && !is_blocked(base + close_label) {
-                    let label_slice = &input[i + 1..close_label];
-                    let next = bytes.get(close_label + 1).copied();
-                    let matched: Option<(usize, Arc<str>)> = match next {
-                        Some(b'(') | Some(b':') => None,
-                        Some(b'[') => {
-                            if let Some(close_ref) =
-                                find_simple_close_bracket(bytes, close_label + 1)
-                            {
-                                let ref_slice = &input[close_label + 2..close_ref];
-                                let key = if ref_slice.is_empty() {
-                                    normalize_ref_label(label_slice)
-                                } else {
-                                    normalize_ref_label(ref_slice)
-                                };
-                                ref_index
-                                    .links
-                                    .get(&key)
-                                    .map(|url| (close_ref + 1, Arc::clone(url)))
-                            } else {
-                                None
-                            }
-                        }
-                        _ => {
-                            let key = normalize_ref_label(label_slice);
-                            ref_index
-                                .links
-                                .get(&key)
-                                .map(|url| (close_label + 1, Arc::clone(url)))
-                        }
-                    };
-                    if let Some((link_end, url)) = matched {
-                        let open_d = (base + i)..(base + i + 1);
-                        let inner = (base + i + 1)..(base + close_label);
-                        let close_d = (base + close_label)..(base + link_end);
-                        raw_hidden.push(open_d.clone());
-                        raw_hidden.push(close_d.clone());
-                        inline_pairs.push(InlinePair::new(
-                            InlineTagKind::Link,
-                            open_d,
-                            inner.clone(),
-                            close_d,
-                        ));
-                        apply_style_range(styled_segments, inner, raw_hidden, |s| {
-                            s.link_url = Some(Arc::clone(&url));
-                        });
-                        i = link_end;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        i += 1;
+    if !pending_edits.is_empty() {
+        apply_footnote_styles(styled_segments, &pending_edits, raw_hidden);
     }
 }
 
-/// Find the closing `]` matching `[` at `open`, skipping backslash escapes and
-/// inline code spans while allowing balanced inner `[...]`.
-fn find_matching_close_bracket(bytes: &[u8], open: usize) -> Option<usize> {
-    let mut i = open + 1;
-    let mut depth = 1usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => i += 2,
-            b'`' => {
-                let tick_start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let width = i - tick_start;
-                let mut cur = i;
-                let mut closed = None;
-                while cur < bytes.len() {
-                    if bytes[cur] == b'`' {
-                        let s = cur;
-                        while cur < bytes.len() && bytes[cur] == b'`' {
-                            cur += 1;
-                        }
-                        if cur - s == width {
-                            closed = Some(cur);
-                            break;
-                        }
-                    } else {
-                        cur += 1;
-                    }
-                }
-                if let Some(end) = closed {
-                    i = end;
-                }
-            }
-            b'[' => {
-                depth += 1;
-                i += 1;
-            }
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-                i += 1;
-            }
-            _ => i += 1,
+#[inline]
+fn push_merged_raw_segment(out: &mut Vec<RawStyledSegment>, seg: RawStyledSegment) {
+    if let Some(last) = out.last_mut() {
+        if last.source.end == seg.source.start
+            && last.bold == seg.bold
+            && last.italic == seg.italic
+            && last.underline == seg.underline
+            && last.strike == seg.strike
+            && last.highlight == seg.highlight
+            && last.code == seg.code
+            && last.link_url == seg.link_url
+        {
+            last.source.end = seg.source.end;
+            return;
         }
     }
-    None
+    out.push(seg);
 }
 
-/// Find the closing `]` of a reference label `[ref]` (no nested unescaped `[`).
-fn find_simple_close_bracket(bytes: &[u8], open: usize) -> Option<usize> {
-    let mut i = open + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => i += 2,
-            b'[' => return None,
-            b']' => return Some(i),
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-/// Apply `apply_fn` to every visible sub-range of `span`, splitting existing
-/// styled segments and creating new segments for uncovered visible gaps.
-fn apply_style_range(
-    styled_segments: &mut Vec<RawStyledSegment>,
-    span: std::ops::Range<usize>,
-    raw_hidden: &[std::ops::Range<usize>],
-    mut apply_fn: impl FnMut(&mut RawStyledSegment),
+/// Emit visible gaps inside `gap_start..gap_end` skipping sorted disjoint
+/// `hidden` ranges, advancing monotonic `hi`, and styling each gap as code.
+#[inline]
+fn emit_visible_footnote_gaps(
+    out: &mut Vec<RawStyledSegment>,
+    gap_start: usize,
+    gap_end: usize,
+    hidden: &[std::ops::Range<usize>],
+    hi: &mut usize,
 ) {
-    if span.end <= span.start {
+    if gap_end <= gap_start {
         return;
     }
-    let hidden = merge_ranges(
-        raw_hidden
-            .iter()
-            .filter(|h| h.start < span.end && h.end > span.start)
-            .cloned()
-            .collect(),
-    );
-
-    // 1. Split and style any existing segments overlapping `span`.
-    let mut rebuilt = Vec::with_capacity(styled_segments.len() + 2);
-    let mut covered: Vec<std::ops::Range<usize>> = Vec::new();
-    for s in styled_segments.drain(..) {
-        if s.source.start < span.end && s.source.end > span.start {
-            if s.source.start < span.start {
-                rebuilt.push(RawStyledSegment {
-                    source: s.source.start..span.start,
-                    ..s.clone()
-                });
-            }
-            let mid_start = s.source.start.max(span.start);
-            let mid_end = s.source.end.min(span.end);
-            if mid_end > mid_start {
-                let mut mid = s.clone();
-                mid.source = mid_start..mid_end;
-                apply_fn(&mut mid);
-                covered.push(mid_start..mid_end);
-                rebuilt.push(mid);
-            }
-            if s.source.end > span.end {
-                rebuilt.push(RawStyledSegment {
-                    source: span.end..s.source.end,
-                    ..s
-                });
-            }
-        } else {
-            rebuilt.push(s);
-        }
+    let mut cur = gap_start;
+    while *hi < hidden.len() && hidden[*hi].end <= cur {
+        *hi += 1;
     }
-
-    // 2. Fill uncovered visible gaps inside `span` (skipping hidden markers).
-    covered.extend(hidden);
-    let occupied = merge_ranges(covered);
-    let mut cur = span.start;
-    for occ in occupied {
-        if occ.end <= cur {
-            continue;
-        }
-        if occ.start >= span.end {
-            break;
-        }
-        let gap_end = occ.start.min(span.end);
-        if gap_end > cur {
-            let mut seg = RawStyledSegment {
-                source: cur..gap_end,
+    while *hi < hidden.len() && hidden[*hi].start < gap_end {
+        let occ = &hidden[*hi];
+        if occ.start > cur {
+            let seg = RawStyledSegment {
+                source: cur..occ.start.min(gap_end),
                 bold: false,
                 italic: false,
                 underline: false,
                 strike: false,
                 highlight: false,
-                code: false,
+                code: true,
                 link_url: None,
             };
-            apply_fn(&mut seg);
-            rebuilt.push(seg);
+            push_merged_raw_segment(out, seg);
         }
         cur = cur.max(occ.end);
+        if occ.end <= gap_end {
+            *hi += 1;
+        } else {
+            break;
+        }
     }
-    if cur < span.end {
-        let mut seg = RawStyledSegment {
-            source: cur..span.end,
+    if cur < gap_end {
+        let seg = RawStyledSegment {
+            source: cur..gap_end,
             bold: false,
             italic: false,
             underline: false,
             strike: false,
             highlight: false,
-            code: false,
+            code: true,
             link_url: None,
         };
-        apply_fn(&mut seg);
-        rebuilt.push(seg);
+        push_merged_raw_segment(out, seg);
+    }
+}
+
+/// Apply all sorted, pairwise-disjoint footnote style edits
+/// in one linear O(S + K + H) two-pointer sweep over `styled_segments`.
+fn apply_footnote_styles(
+    styled_segments: &mut Vec<RawStyledSegment>,
+    edits: &[std::ops::Range<usize>],
+    raw_hidden: &[std::ops::Range<usize>],
+) {
+    let span_lo = edits.first().unwrap().start;
+    let span_hi = edits.last().unwrap().end;
+    let hidden = merge_ranges(
+        raw_hidden
+            .iter()
+            .filter(|h| h.start < span_hi && h.end > span_lo)
+            .cloned()
+            .collect(),
+    );
+    if !styled_segments.is_sorted_by_key(|s| s.source.start) {
+        styled_segments.sort_by_key(|s| s.source.start);
     }
 
-    rebuilt.sort_by_key(|s| s.source.start);
-    styled_segments.reserve(rebuilt.len());
-    for s in rebuilt {
-        if let Some(last) = styled_segments.last_mut() {
-            if last.source.end == s.source.start
-                && last.bold == s.bold
-                && last.italic == s.italic
-                && last.underline == s.underline
-                && last.strike == s.strike
-                && last.highlight == s.highlight
-                && last.code == s.code
-                && last.link_url == s.link_url
-            {
-                last.source.end = s.source.end;
+    let mut out = Vec::with_capacity(styled_segments.len() + edits.len() * 2);
+    let mut ei = 0usize;
+    let mut hi = 0usize;
+    let mut gap_cur = edits[0].start;
+
+    for s in styled_segments.drain(..) {
+        let mut s_cur = s.source.start;
+        let s_end = s.source.end;
+        while ei < edits.len() {
+            let span = &edits[ei];
+            if span.end <= span.start {
+                ei += 1;
+                if ei < edits.len() {
+                    gap_cur = edits[ei].start;
+                }
                 continue;
             }
+            if span.end <= s_cur {
+                emit_visible_footnote_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi);
+                ei += 1;
+                if ei < edits.len() {
+                    gap_cur = edits[ei].start;
+                }
+                continue;
+            }
+            if span.start >= s_end {
+                break;
+            }
+            if s_cur < span.start {
+                push_merged_raw_segment(
+                    &mut out,
+                    RawStyledSegment {
+                        source: s_cur..span.start,
+                        ..s.clone()
+                    },
+                );
+            }
+            let mid_start = s_cur.max(span.start);
+            let mid_end = s_end.min(span.end);
+            if mid_start > gap_cur {
+                emit_visible_footnote_gaps(&mut out, gap_cur, mid_start, &hidden, &mut hi);
+            }
+            if mid_end > mid_start {
+                let mut mid = s.clone();
+                mid.source = mid_start..mid_end;
+                mid.code = true;
+                push_merged_raw_segment(&mut out, mid);
+                gap_cur = gap_cur.max(mid_end);
+            }
+            if s_end <= span.end {
+                s_cur = s_end;
+                break;
+            } else {
+                emit_visible_footnote_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi);
+                s_cur = span.end;
+                ei += 1;
+                if ei < edits.len() {
+                    gap_cur = edits[ei].start;
+                }
+            }
         }
-        styled_segments.push(s);
+        if s_cur < s_end {
+            push_merged_raw_segment(
+                &mut out,
+                RawStyledSegment {
+                    source: s_cur..s_end,
+                    ..s
+                },
+            );
+        }
     }
+
+    while ei < edits.len() {
+        let span = &edits[ei];
+        if span.end > span.start {
+            emit_visible_footnote_gaps(&mut out, gap_cur, span.end, &hidden, &mut hi);
+        }
+        ei += 1;
+        if ei < edits.len() {
+            gap_cur = edits[ei].start;
+        }
+    }
+
+    *styled_segments = out;
 }
 
 /// True when a trailing `\` on line `idx` is eligible to form a hard break
@@ -657,9 +592,11 @@ pub(crate) fn could_be_para_continuation(prev: &ParsedLine, cur: &ParsedLine) ->
     }
 }
 
+#[inline]
 fn is_soft_para_start(line: &ParsedLine, text: &str) -> bool {
+    let kind = line.kind();
     if !matches!(
-        line.kind(),
+        kind,
         LineKind::Paragraph | LineKind::Blockquote | LineKind::ListItem { .. }
     ) {
         return false;
@@ -668,12 +605,14 @@ fn is_soft_para_start(line: &ParsedLine, text: &str) -> bool {
         return false;
     }
     let raw = &text[line.source()];
-    let body_start = (line.prefix_len as usize).min(raw.len());
-    if raw[body_start..].trim().is_empty() {
-        return false;
-    }
-    if line.kind() == LineKind::Paragraph
-        && line.quote_depth == 0
+    // `LineKind::Paragraph` is guaranteed non-blank with `prefix_len == 0` by `parse_lines`.
+    if kind != LineKind::Paragraph {
+        let body_start = (line.prefix_len as usize).min(raw.len());
+        if raw[body_start..].trim().is_empty() {
+            return false;
+        }
+    } else if line.quote_depth == 0
+        && line.has_inline_triggers()
         && is_ref_def_candidate(raw)
         && (parse_footnote_def(raw).is_some() || parse_link_ref_def(raw).is_some())
     {
@@ -682,16 +621,22 @@ fn is_soft_para_start(line: &ParsedLine, text: &str) -> bool {
     true
 }
 
+#[inline]
 pub(super) fn is_soft_para_continuation(prev: &ParsedLine, cur: &ParsedLine, text: &str) -> bool {
     if !could_be_para_continuation(prev, cur) || is_image_candidate_line(cur, text) {
         return false;
     }
     let raw = &text[cur.source()];
-    let body_start = (cur.prefix_len as usize).min(raw.len());
-    if raw[body_start..].trim().is_empty() {
-        return false;
-    }
-    if cur.quote_depth == 0 && is_ref_def_candidate(raw) && parse_footnote_def(raw).is_some() {
+    if cur.kind() != LineKind::Paragraph {
+        let body_start = (cur.prefix_len as usize).min(raw.len());
+        if raw[body_start..].trim().is_empty() {
+            return false;
+        }
+    } else if cur.quote_depth == 0
+        && cur.has_inline_triggers()
+        && is_ref_def_candidate(raw)
+        && parse_footnote_def(raw).is_some()
+    {
         return false;
     }
     true
@@ -706,23 +651,48 @@ fn line_has_multiline_trigger(line: &ParsedLine) -> bool {
 
 /// Locate the soft-break paragraph run (`2..=MAX_SOFT_RUN_LINES` lines with
 /// `>= 2` lines carrying inline trigger bytes) containing `idx`, if any.
-pub(super) fn soft_run_for_line(
+/// Uses and incrementally extends `long_chain_hint` (a verified unbroken chain
+/// strictly longer than `MAX_SOFT_RUN_LINES`) so sequential line resolution
+/// inside large single-paragraph documents runs in O(1) amortized instead of
+/// walking `MAX_SOFT_RUN_LINES` neighbors on every line.
+pub(super) fn soft_run_for_line_cached(
     lines: &[ParsedLine],
     idx: usize,
     text: &str,
+    long_chain_hint: &mut Option<std::ops::Range<usize>>,
 ) -> Option<std::ops::Range<usize>> {
     let len = lines.len();
     if len < 2 || idx >= len {
         return None;
     }
+    if let Some(hint) = long_chain_hint.as_mut() {
+        if idx >= hint.start && idx < hint.end {
+            return None;
+        }
+        if idx == hint.end
+            && hint.end > 0
+            && is_soft_para_continuation(&lines[idx - 1], &lines[idx], text)
+        {
+            hint.end = idx + 1;
+            return None;
+        }
+        if idx + 1 == hint.start
+            && hint.start < len
+            && is_soft_para_continuation(&lines[idx], &lines[idx + 1], text)
+        {
+            hint.start = idx;
+            return None;
+        }
+    }
     let mut chain_start = idx;
     while chain_start > 0
         && is_soft_para_continuation(&lines[chain_start - 1], &lines[chain_start], text)
     {
+        chain_start -= 1;
         if idx - chain_start >= MAX_SOFT_RUN_LINES {
+            *long_chain_hint = Some(chain_start..(idx + 1));
             return None;
         }
-        chain_start -= 1;
     }
     let mut chain_end = idx + 1;
     while chain_end < len
@@ -730,6 +700,7 @@ pub(super) fn soft_run_for_line(
     {
         chain_end += 1;
         if chain_end - chain_start > MAX_SOFT_RUN_LINES {
+            *long_chain_hint = Some(chain_start..chain_end);
             return None;
         }
     }
@@ -1010,6 +981,101 @@ pub(super) fn resolve_multiline_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_shortcuts_leave_unfinished_link_syntax_visible() {
+        let md = "[ref]: https://reference.example/\n\ntext [ref]: destination and [ref](";
+        let doc = parse_document(md);
+        let line = doc.resolve_line(2, md);
+        assert_eq!(line.display_text(md), "text [ref]: destination and [ref](");
+        assert!(line.link_hits().is_empty());
+    }
+
+    #[test]
+    fn reference_link_labels_ignore_brackets_inside_inline_html() {
+        for prefix in ["", "[aside] "] {
+            for comment in ["<!-- `[` -->", "<!-- `]` -->", "<!-- [ -->", "<!-- ] -->"] {
+                let md =
+                    format!("[ref]: https://reference.example/\n\n{prefix}[label {comment}][ref]");
+                let doc = parse_document(&md);
+                let line = doc.resolve_line(2, &md);
+                assert_eq!(line.display_text(&md), format!("{prefix}label {comment}"));
+                let linked: String = line
+                    .link_hits()
+                    .iter()
+                    .map(|(span, url)| {
+                        assert_eq!(url.as_ref(), "https://reference.example/");
+                        &md[span.to_abs(line.source_start())]
+                    })
+                    .collect();
+                assert_eq!(linked, format!("label {comment}"));
+            }
+        }
+    }
+
+    #[test]
+    fn nested_reference_links_keep_the_inner_destination() {
+        for label in ["[child][inner]", "[inner][]", "[inner]"] {
+            let md = format!("[inner]: https://inner.example/\n[outer]: https://outer.example/\n\n[before {label}][outer]");
+            let doc = parse_document(&md);
+            let line = doc.resolve_line(3, &md);
+            let label_text = if label.contains("child") {
+                "child"
+            } else {
+                "inner"
+            };
+            assert_eq!(
+                line.display_text(&md),
+                format!("[before {label_text}]outer")
+            );
+            let [(inner_span, inner_url), (outer_span, outer_url)] = line.link_hits() else {
+                panic!("expected two links: {:?}", line.link_hits());
+            };
+            assert_eq!(&md[inner_span.to_abs(line.source_start())], label_text);
+            assert_eq!(inner_url.as_ref(), "https://inner.example/");
+            assert_eq!(&md[outer_span.to_abs(line.source_start())], "outer");
+            assert_eq!(outer_url.as_ref(), "https://outer.example/");
+        }
+    }
+
+    #[test]
+    fn reference_links_preserve_existing_inline_link_destinations() {
+        let md = "[ref]: https://reference.example/\n\n\
+                  [aside] [[inner](https://inner.example/a`b)][ref] `code` [valid `]`][ref]";
+        let doc = parse_document(md);
+        let resolved = doc.resolve_line(2, md);
+
+        assert_eq!(resolved.display_text(md), "[aside] [inner]ref code valid ]");
+        let targets: Vec<_> = resolved
+            .link_hits()
+            .iter()
+            .map(|(range, url)| {
+                let label = &md[range.to_abs(resolved.source_start())];
+                (label.trim_end(), url.as_ref())
+            })
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                ("inner", "https://inner.example/a`b"),
+                ("ref", "https://reference.example/"),
+                ("valid", "https://reference.example/"),
+                ("]", "https://reference.example/"),
+            ]
+        );
+    }
+
+    #[test]
+    fn reference_link_pairs_retain_the_full_formatted_label() {
+        let md = "[ref]: https://reference.example/\n\n[`label`][ref]";
+        let doc = parse_document(md);
+        let line = doc.resolve_line(2, md);
+        let link = line
+            .inline_pairs()
+            .find(|pair| pair.kind == InlineTagKind::Link)
+            .unwrap();
+        assert_eq!(&md[link.inner], "`label`");
+    }
 
     #[test]
     fn nested_fenced_code_inside_blockquotes_and_auto_close_on_quote_exit() {

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 mod actions;
 mod app;
 mod editor_input;
+mod fxhash;
 mod markdown;
 mod model;
 mod services;
