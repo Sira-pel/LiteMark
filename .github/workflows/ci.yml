@@ -42,6 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build
+        id: build
         run: cargo build
 
       - name: Test
@@ -61,19 +62,20 @@ jobs:
 
       # The verify-kit gates run `cargo test --bin litemark` in the same dev
       # profile, so they reuse the build above instead of a job of their own.
-      # Pull requests only (opened, synchronize, reopened), as before. They
-      # run even when an earlier step failed, so each result still shows up,
-      # as it did when they had a job of their own.
+      # Pull requests only (opened, synchronize, reopened), as before. Once
+      # the build has passed they run even when a later step failed, so each
+      # result still shows up, as it did when they had a job of their own.
+      # If the build failed they would only rebuild and fail the same way.
       - name: Format-toggle gate
-        if: github.event_name == 'pull_request' && !cancelled()
+        if: github.event_name == 'pull_request' && !cancelled() && steps.build.outcome == 'success'
         run: .cursor/skills/verify-litemark/scripts/format-toggle-gate.sh
 
       - name: Table-ops gate
-        if: github.event_name == 'pull_request' && !cancelled()
+        if: github.event_name == 'pull_request' && !cancelled() && steps.build.outcome == 'success'
         run: .cursor/skills/verify-litemark/scripts/table-ops-gate.sh
 
       - name: Markdown render fixtures
-        if: github.event_name == 'pull_request' && !cancelled()
+        if: github.event_name == 'pull_request' && !cancelled() && steps.build.outcome == 'success'
         run: .cursor/skills/verify-litemark/scripts/prove-markdown.sh all
 
   # Windows and macOS: the app must at least build and pass its tests there.

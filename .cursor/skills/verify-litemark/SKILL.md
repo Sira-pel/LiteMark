@@ -37,7 +37,7 @@ Teardown: `scripts/cleanup.sh`. It does not delete evidence or artifacts. It kil
 
 ### CI commands
 
-GitHub CI is `.github/workflows/ci.yml`. The kit's local CI contract mirrors its `test` job:
+GitHub CI is `.github/workflows/ci.yml`. The kit's local CI contract follows its `test` job:
 
 ```bash
 cargo build
@@ -48,7 +48,7 @@ cargo clippy --all-targets -- -D warnings
 .cursor/skills/verify-litemark/scripts/fmt-gate.sh
 ```
 
-`scripts/ci.sh` runs that contract.
+`scripts/ci.sh` runs that contract. It is not an exact copy of the `test` job: it does not run `scripts/prove-markdown.sh all` (run that on its own) or the non-blocking timing tests, and it uses `fmt-gate.sh` where the job runs `cargo fmt --check`.
 
 `fmt-gate.sh` runs `cargo fmt --check -- --config-path .cursor/skills/verify-litemark/rustfmt.toml`. That file pins `max_width = 100`. rustfmt does not read `~/.config/rustfmt/rustfmt.toml` for the gate. Each hunk is `path:line:sha256` in `fixtures/fmt-baseline.hunks`. The sha256 is the hunk body with ANSI stripped and `@@` line numbers folded, so the hash is the changed text. The `path:line` stays in the token, so a header that moves is still a new hunk.
 
@@ -64,11 +64,11 @@ cargo clippy --all-targets -- -D warnings
 
 `scripts/table-ops-gate.sh` runs the ignored test `table_ops_cases` the same way. The pinned ids are `fixtures/table-ops/expected-ids.txt` (`MIN_CASES` is 180). A result counts only as a whole line `case=<id> pass|fail`. The script exits non-zero on an id mismatch, a result count below `MIN_CASES` (`count_below_min`), or any `fail`. `scripts/prove-table-ops-wrong-expect.sh` flips one expected byte and requires `case=insert-row-below-base fail`. `scripts/prove-table-ops-dropped-case.sh` deletes the last id from both files and requires `count_below_min`. Neither proof is part of `ci.sh`. Ids containing `/` or `..` are rejected.
 
-The `test` job in `.github/workflows/ci.yml` ends with the format-toggle gate, the table-ops gate and `prove-markdown.sh all` on pull requests (types `opened`, `synchronize`, and `reopened`). They reuse that job's build, and run even when an earlier step failed.
+The `test` job in `.github/workflows/ci.yml` ends with the format-toggle gate, the table-ops gate and `prove-markdown.sh all` on pull requests (types `opened`, `synchronize`, and `reopened`). They reuse that job's build. Once the build has passed they run even when a later step failed; if the build failed they are skipped.
 
 The tree is fmt-clean since audit finding F19 (one `cargo fmt` pass, with the repo-root `rustfmt.toml` holding the same settings as the kit's). `fixtures/fmt-baseline.files` and `fixtures/fmt-baseline.hunks` are empty, so any dirty hunk fails the gate, and GitHub CI runs `cargo fmt --check` without the old skip. The absorption, collision, shift and stale proofs were removed with the baseline entries they relied on; `prove-fmt-red.sh` still covers the gate failing.
 
-`ci.sh` does not install packages. The CI apt list includes `libxcb1-dev` and `libfreetype6-dev`. This kit does not install those. `ci.sh` still runs build, test, the format-toggle gate, clippy, and the fmt gate when an earlier step fails, then prints `ci_fail=`. GitHub Actions skips later steps after a failure, except the verify-kit gates.
+`ci.sh` does not install packages. The CI apt list includes `libxcb1-dev` and `libfreetype6-dev`. This kit does not install those. `ci.sh` still runs build, test, the format-toggle gate, the table-ops gate, clippy, and the fmt gate when an earlier step fails, then prints `ci_fail=`. GitHub Actions skips later steps after a failure, except the verify-kit gates, which still run as long as the build passed.
 
 ```bash
 source .cursor/skills/verify-litemark/scripts/env.sh
@@ -220,7 +220,7 @@ Rules:
 | `scripts/env.sh` | `RUN_ID` (charset `[A-Za-z0-9._-]` and no `..`), run dir, stable toolchain, wrap columns. Default `LITEMARK_BIN` comes from `cargo metadata` `target_directory` |
 | `scripts/launch.sh` | `cargo build`; `READY` is `target_directory/debug/litemark`, which follows `CARGO_TARGET_DIR`. Does not start the GUI |
 | `scripts/doctor.sh` | Read-only harness health. Rejects an executable that is not the built `litemark` binary |
-| `scripts/ci.sh` | CI contract: `cargo build`, `cargo test` (requires `test result: ok. N passed`, N > 0), `format-toggle-gate.sh`, `cargo clippy --all-targets -- -D warnings`, `fmt-gate.sh` (requires `fmt_gate=pass`). Does not apt-install `libxcb1-dev` or `libfreetype6-dev`. Runs every step; Actions stops at the first failure. |
+| `scripts/ci.sh` | CI contract: `cargo build`, `cargo test` (requires `test result: ok. N passed`, N > 0), `format-toggle-gate.sh`, `table-ops-gate.sh`, `cargo clippy --all-targets -- -D warnings`, `fmt-gate.sh` (requires `fmt_gate=pass`). Does not run `prove-markdown.sh all`. Does not apt-install `libxcb1-dev` or `libfreetype6-dev`. Runs every step; Actions skips later steps after a failure, except the verify-kit gates once the build has passed. |
 | `scripts/format-toggle-gate.sh` | Ignored test `format_toggle_cases` over `fixtures/format-toggle/cases.tsv`, pinned by `fixtures/format-toggle/expected-ids.txt`. Counts only a whole line `case=<id> pass\|fail\|xfail\|xpass`, one per id. Non-zero on a missing or extra id, a count mismatch, a result count below `MIN_CASES` (43), `fail`, or `xpass`. |
 | `scripts/fmt-gate.sh` | `cargo fmt --check -- --config-path` the kit `rustfmt.toml`, against `path:line:sha256` hunk bodies. Unmatched baseline tokens print `fmt_baseline_stale=<n>` and fail |
 | `scripts/fmt-hunks.py` | Parse hunks and decide `fmt_new_file`, `fmt_new_hunk`, `fmt_hunk_body`, `fmt_baseline_stale` |
