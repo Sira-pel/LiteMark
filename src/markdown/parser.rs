@@ -387,6 +387,30 @@ pub struct TableRows {
     ranges: Vec<LineRange>,
 }
 
+/// Converts a row or range index to the `u32` stored in [`TableRowData`].
+///
+/// Indexes past `u32::MAX` would need tens of gigabytes of table cells, so
+/// this only fires on a bug. Debug builds assert; release builds saturate
+/// instead of silently wrapping to a small, wrong index.
+#[inline]
+fn table_index_u32(n: usize) -> u32 {
+    let converted = u32::try_from(n);
+    debug_assert!(converted.is_ok(), "table row index {n} does not fit in u32");
+    converted.unwrap_or(u32::MAX)
+}
+
+/// Shifts a stored `u32` index by `delta`, with the same limits as
+/// [`table_index_u32`]. A result below zero is also a bug.
+#[inline]
+fn shift_table_index(index: u32, delta: isize) -> u32 {
+    let shifted = (index as isize).checked_add(delta).unwrap_or(isize::MAX);
+    debug_assert!(
+        shifted >= 0,
+        "table row index {index} shifted below zero by {delta}"
+    );
+    table_index_u32(shifted.max(0) as usize)
+}
+
 impl TableRows {
     #[inline]
     pub fn len(&self) -> usize {
@@ -447,13 +471,13 @@ impl TableRows {
         cols: usize,
         default_range: LineRange,
     ) -> (u32, &mut [LineRange]) {
-        let row_index = self.rows.len() as u32;
+        let row_index = table_index_u32(self.rows.len());
         let range_start = self.ranges.len();
         self.ranges.resize(range_start + cols * 2, default_range);
         self.rows.push(TableRowData {
             table_index,
-            range_start: range_start as u32,
-            col_count: cols as u32,
+            range_start: table_index_u32(range_start),
+            col_count: table_index_u32(cols),
         });
         (
             row_index,
@@ -484,7 +508,7 @@ impl TableRows {
             .map_or(self.ranges.len(), |r| r.range_start as usize);
         let range_delta = new_rows.ranges.len() as isize - (range_hi - range_lo) as isize;
         if range_lo > 0 {
-            let base = range_lo as u32;
+            let base = table_index_u32(range_lo);
             for row in &mut new_rows.rows {
                 row.range_start += base;
             }
@@ -492,10 +516,10 @@ impl TableRows {
         if table_delta != 0 || range_delta != 0 {
             for row in &mut self.rows[old_row_end..] {
                 if table_delta != 0 {
-                    row.table_index = (row.table_index as isize + table_delta) as u32;
+                    row.table_index = shift_table_index(row.table_index, table_delta);
                 }
                 if range_delta != 0 {
-                    row.range_start = (row.range_start as isize + range_delta) as u32;
+                    row.range_start = shift_table_index(row.range_start, range_delta);
                 }
             }
         }
@@ -512,7 +536,7 @@ impl TableRows {
         self.ranges.truncate(range_lo);
         self.rows.truncate(prefix_row_count);
         if range_lo > 0 {
-            let base = range_lo as u32;
+            let base = table_index_u32(range_lo);
             for row in &mut new_rows.rows {
                 row.range_start += base;
             }
