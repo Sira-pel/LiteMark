@@ -5,6 +5,7 @@ use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::{load_bundled_font_bytes, BundledFont};
 use krilla::text::{Font as KrillaFont, GlyphId, KrillaGlyph};
 use rustybuzz::{Direction, UnicodeBuffer};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Logical font style requested by the PDF layout engine.
@@ -151,7 +152,9 @@ pub(crate) struct FontBook {
     /// Measured widths of words and spaces, keyed by `(role, font size bits)`
     /// then text. Line wrapping measures every word, and prose repeats most
     /// of them; cleared once it grows past [`WIDTH_CACHE_LIMIT`] entries.
-    width_cache: FxHashMap<(FontRole, u32), FxHashMap<Box<str>, f32>>,
+    /// The inner map is keyed by document text, so it keeps std's randomly
+    /// seeded hasher: crafted words can't be made to collide and slow export.
+    width_cache: FxHashMap<(FontRole, u32), HashMap<Box<str>, f32>>,
     width_cache_len: usize,
     /// Reusable HarfBuzz shaping buffer returned via `GlyphBuffer::clear()`
     /// so repeated shaping and width measurement don't reallocate per call.

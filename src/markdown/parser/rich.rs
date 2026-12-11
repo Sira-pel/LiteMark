@@ -59,6 +59,57 @@ pub(crate) fn is_ref_def_candidate(line: &str) -> bool {
     rest.starts_with('[') && rest.contains("]:")
 }
 
+/// A reference link or footnote definition found on one line.
+pub(super) enum RefDef {
+    /// `[^label]: note`, with the footnote label.
+    Footnote(String),
+    /// `[label]: url`, with the normalized label and the destination.
+    Link(String, String),
+}
+
+/// Line-by-line scan for definition lines. It tracks whether the previous
+/// line was prose, because a `[label]: url` line straight after paragraph
+/// text continues that paragraph instead of defining a link.
+/// Shared by the full parse (`ParseExtras`) and incremental updates in
+/// `apply_edit` so both apply one rule.
+#[derive(Clone, Copy, Default)]
+pub(super) struct RefDefScan {
+    pub(super) prev_is_prose_para: bool,
+}
+
+impl RefDefScan {
+    /// Advances past `line` and returns the definition it holds, if any.
+    /// `line_text` gives the line's text and is only called for candidates.
+    #[inline]
+    pub(super) fn step<'t>(
+        &mut self,
+        line: &ParsedLine,
+        line_text: impl FnOnce() -> &'t str,
+    ) -> Option<RefDef> {
+        if line.kind() != LineKind::Paragraph || line.quote_depth != 0 {
+            self.prev_is_prose_para = false;
+            return None;
+        }
+        if line.has_inline_triggers() {
+            let raw = line_text();
+            if is_ref_def_candidate(raw) {
+                if let Some(label) = parse_footnote_def(raw) {
+                    self.prev_is_prose_para = false;
+                    return Some(RefDef::Footnote(label));
+                }
+                if !self.prev_is_prose_para {
+                    if let Some((label, url)) = parse_link_ref_def(raw) {
+                        self.prev_is_prose_para = false;
+                        return Some(RefDef::Link(label, url));
+                    }
+                }
+            }
+        }
+        self.prev_is_prose_para = true;
+        None
+    }
+}
+
 /// Parse a single-line CommonMark link reference definition:
 /// `[label]: destination` or `[label]: <destination> "optional title"`.
 pub(crate) fn parse_link_ref_def(line: &str) -> Option<(String, String)> {

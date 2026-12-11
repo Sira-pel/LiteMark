@@ -387,6 +387,30 @@ pub struct TableRows {
     ranges: Vec<LineRange>,
 }
 
+/// Converts a row or range index to the `u32` stored in [`TableRowData`].
+///
+/// Indexes past `u32::MAX` would need tens of gigabytes of table cells, so
+/// this only fires on a bug. Debug builds assert; release builds saturate
+/// instead of silently wrapping to a small, wrong index.
+#[inline]
+fn table_index_u32(n: usize) -> u32 {
+    let converted = u32::try_from(n);
+    debug_assert!(converted.is_ok(), "table row index {n} does not fit in u32");
+    converted.unwrap_or(u32::MAX)
+}
+
+/// Shifts a stored `u32` index by `delta`, with the same limits as
+/// [`table_index_u32`]. A result below zero is also a bug.
+#[inline]
+fn shift_table_index(index: u32, delta: isize) -> u32 {
+    let shifted = (index as isize).checked_add(delta).unwrap_or(isize::MAX);
+    debug_assert!(
+        shifted >= 0,
+        "table row index {index} shifted below zero by {delta}"
+    );
+    table_index_u32(shifted.max(0) as usize)
+}
+
 impl TableRows {
     #[inline]
     pub fn len(&self) -> usize {
@@ -447,13 +471,13 @@ impl TableRows {
         cols: usize,
         default_range: LineRange,
     ) -> (u32, &mut [LineRange]) {
-        let row_index = self.rows.len() as u32;
+        let row_index = table_index_u32(self.rows.len());
         let range_start = self.ranges.len();
         self.ranges.resize(range_start + cols * 2, default_range);
         self.rows.push(TableRowData {
             table_index,
-            range_start: range_start as u32,
-            col_count: cols as u32,
+            range_start: table_index_u32(range_start),
+            col_count: table_index_u32(cols),
         });
         (
             row_index,
@@ -484,18 +508,17 @@ impl TableRows {
             .map_or(self.ranges.len(), |r| r.range_start as usize);
         let range_delta = new_rows.ranges.len() as isize - (range_hi - range_lo) as isize;
         if range_lo > 0 {
-            let base = range_lo as u32;
             for row in &mut new_rows.rows {
-                row.range_start += base;
+                row.range_start = table_index_u32(row.range_start as usize + range_lo);
             }
         }
         if table_delta != 0 || range_delta != 0 {
             for row in &mut self.rows[old_row_end..] {
                 if table_delta != 0 {
-                    row.table_index = (row.table_index as isize + table_delta) as u32;
+                    row.table_index = shift_table_index(row.table_index, table_delta);
                 }
                 if range_delta != 0 {
-                    row.range_start = (row.range_start as isize + range_delta) as u32;
+                    row.range_start = shift_table_index(row.range_start, range_delta);
                 }
             }
         }
@@ -512,9 +535,8 @@ impl TableRows {
         self.ranges.truncate(range_lo);
         self.rows.truncate(prefix_row_count);
         if range_lo > 0 {
-            let base = range_lo as u32;
             for row in &mut new_rows.rows {
-                row.range_start += base;
+                row.range_start = table_index_u32(row.range_start as usize + range_lo);
             }
         }
         self.ranges.extend(new_rows.ranges);
@@ -4787,6 +4809,15 @@ pub fn parse_document(markdown: &str) -> ParsedDocument {
 
     let (mut code_blocks, mut table_ranges, mut image_lines, ref_index) =
         extras.finish(lines.len(), markdown.len());
+    #[cfg(debug_assertions)]
+    debug_check_side_tables(
+        &lines,
+        markdown,
+        &code_blocks,
+        &table_ranges,
+        &image_lines,
+        &ref_index,
+    );
     let table_line_count = table_rows.len();
 
     lines.shrink_to_fit();
@@ -4818,47 +4849,43 @@ pub fn parse_document(markdown: &str) -> ParsedDocument {
 }
 
 fn table_ranges_of(lines: &[ParsedLine]) -> Vec<std::ops::Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start: Option<usize> = None;
+    let mut scan = TableRangeScan::default();
     for (i, line) in lines.iter().enumerate() {
-        let is_table = matches!(
-            line.kind(),
-            LineKind::TableRow { .. } | LineKind::TableDelimiter
-        );
-        match (start, is_table) {
-            (None, true) => start = Some(i),
-            (Some(s), false) => {
-                ranges.push(s..i);
-                start = None;
-            }
-            _ => {}
-        }
+        scan.on_line(i, line);
     }
-    if let Some(s) = start {
-        ranges.push(s..lines.len());
-    }
-    ranges
+    scan.finish(lines.len())
 }
 
 #[inline]
 pub(super) fn is_image_candidate_line(line: &ParsedLine, text: &str) -> bool {
-    if line.kind() != LineKind::Paragraph || !line.has_inline_triggers() {
-        return false;
+    text.get(line.source())
+        .is_some_and(|line_text| is_image_line(line, line_text))
+}
+
+/// Whether `line` is a paragraph that opens with an image (`![`). `line_text`
+/// is the line's text, from its first byte or from after its indent.
+/// Shared by [`ParseExtras::on_line`] (full parse) and
+/// [`is_image_candidate_line`] (incremental parse) so both apply one rule.
+#[inline]
+fn is_image_line(line: &ParsedLine, line_text: &str) -> bool {
+    // `parse_lines` only gives paragraphs `quote_depth == 0` today; the check
+    // keeps the rule explicit rather than relying on that.
+    line.kind() == LineKind::Paragraph
+        && line.quote_depth == 0
+        && line.has_inline_triggers()
+        && starts_image(line_text)
+}
+
+/// Whether `s` starts with `![` after any leading whitespace, with a byte
+/// fast path for the common ASCII cases.
+#[inline]
+fn starts_image(s: &str) -> bool {
+    match s.as_bytes() {
+        [b'!', rest @ ..] => rest.first() == Some(&b'['),
+        [b, ..] if (b'!'..0x80).contains(b) => false,
+        [] => false,
+        _ => s.trim_start().starts_with("!["),
     }
-    let Some(s) = text.get(line.source()) else {
-        return false;
-    };
-    let bytes = s.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return false;
-    };
-    if first == b'!' {
-        return bytes.get(1) == Some(&b'[');
-    }
-    if first > b' ' && first < 0x80 {
-        return false;
-    }
-    s.trim_start().starts_with("![")
 }
 
 /// Shared empty parse for tabs that do not use Markdown structure.
@@ -5553,30 +5580,18 @@ impl ParsedDocument {
             // plus any cascading link-ref lines immediately below whose
             // acceptance flips, then rebuild `links`/`footnotes` by scanning
             // ONLY `def_lines` (O(#defs) instead of O(all lines)).
-            let mut prev_is_prose_para = restart > 0
-                && self.lines[restart - 1].kind() == LineKind::Paragraph
-                && self.lines[restart - 1].quote_depth == 0
-                && !(def_p_start > 0
-                    && ref_index.def_lines[def_p_start - 1] as usize == restart - 1);
+            let mut ref_defs = rich::RefDefScan {
+                prev_is_prose_para: restart > 0
+                    && self.lines[restart - 1].kind() == LineKind::Paragraph
+                    && self.lines[restart - 1].quote_depth == 0
+                    && !(def_p_start > 0
+                        && ref_index.def_lines[def_p_start - 1] as usize == restart - 1),
+            };
             let mut new_local_defs: Vec<u32> = Vec::new();
-            for (off, &line) in self.lines[restart..restart + inserted].iter().enumerate() {
-                let idx = restart + off;
-                if line.kind() != LineKind::Paragraph || line.quote_depth != 0 {
-                    prev_is_prose_para = false;
-                    continue;
+            for (off, line) in self.lines[restart..restart + inserted].iter().enumerate() {
+                if ref_defs.step(line, || &text[line.source()]).is_some() {
+                    new_local_defs.push((restart + off) as u32);
                 }
-                if line.has_inline_triggers() {
-                    let raw = &text[line.source()];
-                    if is_ref_def_candidate(raw)
-                        && (parse_footnote_def(raw).is_some()
-                            || (!prev_is_prose_para && parse_link_ref_def(raw).is_some()))
-                    {
-                        new_local_defs.push(idx as u32);
-                        prev_is_prose_para = false;
-                        continue;
-                    }
-                }
-                prev_is_prose_para = true;
             }
             let mut old_p = ref_index
                 .def_lines
@@ -5585,18 +5600,8 @@ impl ParsedDocument {
             while scan_idx < self.lines.len() {
                 let old_idx = (scan_idx as isize - line_delta) as usize;
                 let was_def = ref_index.def_lines.get(old_p) == Some(&(old_idx as u32));
-                let line = self.lines[scan_idx];
-                let now_def = if line.kind() == LineKind::Paragraph
-                    && line.quote_depth == 0
-                    && line.has_inline_triggers()
-                {
-                    let raw = &text[line.source()];
-                    is_ref_def_candidate(raw)
-                        && (parse_footnote_def(raw).is_some()
-                            || (!prev_is_prose_para && parse_link_ref_def(raw).is_some()))
-                } else {
-                    false
-                };
+                let line = &self.lines[scan_idx];
+                let now_def = ref_defs.step(line, || &text[line.source()]).is_some();
                 if now_def == was_def {
                     break;
                 }
@@ -5605,10 +5610,6 @@ impl ParsedDocument {
                 }
                 if now_def {
                     new_local_defs.push(scan_idx as u32);
-                    prev_is_prose_para = false;
-                } else {
-                    prev_is_prose_para =
-                        line.kind() == LineKind::Paragraph && line.quote_depth == 0;
                 }
                 scan_idx += 1;
             }
@@ -5853,46 +5854,101 @@ fn next_generation() -> u64 {
 /// Fenced code blocks `(opening line incl. ending, closing line incl.
 /// ending)`; an unclosed fence runs to the end of the document.
 fn code_blocks_of(lines: &[ParsedLine], text_len: usize) -> Vec<(LineRange, LineRange)> {
-    let with_ending = |j: usize| -> LineRange {
-        let end = lines
-            .get(j + 1)
-            .map_or(text_len, |next| next.source_start());
-        LineRange::from_rel(lines[j].source_start()..end)
-    };
-    let mut blocks = Vec::new();
-    let mut open: Option<(LineRange, u8)> = None;
+    let mut scan = CodeBlockScan::default();
     for (j, line) in lines.iter().enumerate() {
-        if let Some((_, qdepth)) = open {
+        scan.on_line(line, || {
+            let end = lines
+                .get(j + 1)
+                .map_or(text_len, |next| next.source_start());
+            LineRange::from_rel(line.source_start()..end)
+        });
+    }
+    scan.finish(text_len)
+}
+
+/// Pairs fenced code block opening and closing lines, one line at a time.
+/// Shared by [`ParseExtras`] (full parse) and [`code_blocks_of`]
+/// (incremental parse) so both apply one rule.
+#[derive(Default)]
+struct CodeBlockScan {
+    blocks: Vec<(LineRange, LineRange)>,
+    /// Open fence's line (incl. ending) and its blockquote depth.
+    open: Option<(LineRange, u8)>,
+}
+
+impl CodeBlockScan {
+    /// `with_ending` gives the line's source range including its line ending.
+    #[inline]
+    fn on_line(&mut self, line: &ParsedLine, with_ending: impl FnOnce() -> LineRange) {
+        let kind = line.kind();
+        if let Some((_, qdepth)) = self.open {
             let still_in_quoted_fence = qdepth > 0
                 && line.quote_depth == qdepth
                 && matches!(
-                    line.kind(),
+                    kind,
                     LineKind::CodeLine | LineKind::CodeFence { opening: false, .. }
                 );
             if qdepth > 0 && !still_in_quoted_fence {
-                if let Some((open_range, _)) = open.take() {
-                    let close_at = lines[j].source_start;
-                    blocks.push((open_range, LineRange::new(close_at, close_at)));
-                }
+                self.close_empty_at(line.source_start);
             }
         }
-        if let LineKind::CodeFence { opening, .. } = line.kind() {
+        if let LineKind::CodeFence { opening, .. } = kind {
             if opening {
-                if let Some((open_range, _)) = open.take() {
-                    let close_at = lines[j].source_start;
-                    blocks.push((open_range, LineRange::new(close_at, close_at)));
-                }
-                open = Some((with_ending(j), line.quote_depth));
-            } else if let Some((open_range, _)) = open.take() {
-                blocks.push((open_range, with_ending(j)));
+                self.close_empty_at(line.source_start);
+                self.open = Some((with_ending(), line.quote_depth));
+            } else if let Some((open_range, _)) = self.open.take() {
+                self.blocks.push((open_range, with_ending()));
             }
         }
     }
-    if let Some((open_range, _)) = open {
-        let end = u32::try_from(text_len).unwrap_or(u32::MAX);
-        blocks.push((open_range, LineRange::new(end, end)));
+
+    /// Closes the open block, if any, with an empty closing range at `at`.
+    #[inline]
+    fn close_empty_at(&mut self, at: u32) {
+        if let Some((open_range, _)) = self.open.take() {
+            self.blocks.push((open_range, LineRange::new(at, at)));
+        }
     }
-    blocks
+
+    /// An unclosed fence runs to the end of the text.
+    fn finish(mut self, text_len: usize) -> Vec<(LineRange, LineRange)> {
+        self.close_empty_at(u32::try_from(text_len).unwrap_or(u32::MAX));
+        self.blocks
+    }
+}
+
+/// Groups consecutive table lines into line ranges, one line at a time.
+/// Shared by [`ParseExtras`] (full parse) and [`table_ranges_of`]
+/// (incremental parse) so both apply one rule.
+#[derive(Default)]
+struct TableRangeScan {
+    ranges: Vec<std::ops::Range<usize>>,
+    open_start: Option<usize>,
+}
+
+impl TableRangeScan {
+    #[inline]
+    fn on_line(&mut self, idx: usize, line: &ParsedLine) {
+        let is_table = matches!(
+            line.kind(),
+            LineKind::TableRow { .. } | LineKind::TableDelimiter
+        );
+        match (self.open_start, is_table) {
+            (None, true) => self.open_start = Some(idx),
+            (Some(s), false) => {
+                self.ranges.push(s..idx);
+                self.open_start = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(mut self, line_count: usize) -> Vec<std::ops::Range<usize>> {
+        if let Some(s) = self.open_start.take() {
+            self.ranges.push(s..line_count);
+        }
+        self.ranges
+    }
 }
 
 /// Parse one or more leading blockquote `>` markers on `line`.
@@ -6011,16 +6067,17 @@ fn trimmed_fence_lang_range(line: &str, marker: u8) -> LineRange {
 
 /// Single-pass side-table accumulator fused into [`parse_lines`] during full
 /// [`parse_document`] runs, eliminating four post-parse linear passes over all
-/// lines (`code_blocks_of`, `table_ranges_of`, `image_lines_in`, `build_ref_index`).
+/// lines. Each table uses the same per-line rule as the incremental path
+/// (`code_blocks_of`, `table_ranges_of`, `is_image_candidate_line`, and the
+/// reference-definition scan in `apply_edit`); `parse_document` checks they
+/// agree in debug builds.
 #[derive(Default)]
 struct ParseExtras {
-    code_blocks: Vec<(LineRange, LineRange)>,
-    open_code_block: Option<(LineRange, u8)>,
-    table_ranges: Vec<std::ops::Range<usize>>,
-    open_table_start: Option<usize>,
+    code_blocks: CodeBlockScan,
+    table_ranges: TableRangeScan,
     image_lines: Vec<u32>,
     ref_index: RefIndex,
-    prev_is_prose_para: bool,
+    ref_defs: rich::RefDefScan,
 }
 
 impl ParseExtras {
@@ -6031,104 +6088,71 @@ impl ParseExtras {
         line: &ParsedLine,
         sline: SourceLine<'_>,
         after_indent: &str,
-        indent_cols: usize,
-        first_byte: Option<u8>,
     ) {
-        let k = line.kind();
-        if let Some((_, qdepth)) = self.open_code_block {
-            let still_in_quoted_fence = qdepth > 0
-                && line.quote_depth == qdepth
-                && matches!(
-                    k,
-                    LineKind::CodeLine | LineKind::CodeFence { opening: false, .. }
-                );
-            if qdepth > 0 && !still_in_quoted_fence {
-                if let Some((open_range, _)) = self.open_code_block.take() {
-                    let close_at = line.source_start;
-                    self.code_blocks
-                        .push((open_range, LineRange::new(close_at, close_at)));
-                }
-            }
-        }
-        if let LineKind::CodeFence { opening, .. } = k {
-            let range = LineRange::from_rel(sline.start..sline.end);
-            if opening {
-                if let Some((open_range, _)) = self.open_code_block.take() {
-                    let close_at = line.source_start;
-                    self.code_blocks
-                        .push((open_range, LineRange::new(close_at, close_at)));
-                }
-                self.open_code_block = Some((range, line.quote_depth));
-            } else if let Some((open_range, _)) = self.open_code_block.take() {
-                self.code_blocks.push((open_range, range));
-            }
-        }
-
-        let is_table = matches!(k, LineKind::TableRow { .. } | LineKind::TableDelimiter);
-        match (self.open_table_start, is_table) {
-            (None, true) => self.open_table_start = Some(idx),
-            (Some(s), false) => {
-                self.table_ranges.push(s..idx);
-                self.open_table_start = None;
-            }
-            _ => {}
-        }
-
-        if k != LineKind::Paragraph || line.quote_depth != 0 {
-            self.prev_is_prose_para = false;
-            return;
-        }
-        if !line.has_inline_triggers() {
-            self.prev_is_prose_para = true;
-            return;
-        }
-        let is_image = match first_byte {
-            Some(b'!') => after_indent.as_bytes().get(1) == Some(&b'['),
-            Some(b) if !(b' '..0x80).contains(&b) => after_indent.trim_start().starts_with("!["),
-            _ => false,
-        };
-        if is_image {
+        self.code_blocks
+            .on_line(line, || LineRange::from_rel(sline.start..sline.end));
+        self.table_ranges.on_line(idx, line);
+        if is_image_line(line, after_indent) {
             self.image_lines.push(idx as u32);
         }
-        if first_byte == Some(b'[') && indent_cols <= 3 && after_indent.contains("]:") {
-            if let Some(label) = parse_footnote_def(sline.text) {
+        match self.ref_defs.step(line, || sline.text) {
+            Some(rich::RefDef::Footnote(label)) => {
                 self.ref_index.footnotes.insert(label);
                 self.ref_index.def_lines.push(idx as u32);
-                self.prev_is_prose_para = false;
-                return;
             }
-            if !self.prev_is_prose_para {
-                if let Some((label, url)) = parse_link_ref_def(sline.text) {
-                    self.ref_index
-                        .links
-                        .entry(label)
-                        .or_insert_with(|| Arc::from(url));
-                    self.ref_index.def_lines.push(idx as u32);
-                    self.prev_is_prose_para = false;
-                    return;
-                }
+            Some(rich::RefDef::Link(label, url)) => {
+                self.ref_index
+                    .links
+                    .entry(label)
+                    .or_insert_with(|| Arc::from(url));
+                self.ref_index.def_lines.push(idx as u32);
             }
+            None => {}
         }
-        self.prev_is_prose_para = true;
     }
 
     fn finish(mut self, line_count: usize, text_len: usize) -> FinishedExtras {
-        if let Some((open_range, _)) = self.open_code_block {
-            let end = u32::try_from(text_len).unwrap_or(u32::MAX);
-            self.code_blocks
-                .push((open_range, LineRange::new(end, end)));
-        }
-        if let Some(s) = self.open_table_start {
-            self.table_ranges.push(s..line_count);
-        }
         self.ref_index.def_lines.shrink_to_fit();
         (
-            self.code_blocks,
-            self.table_ranges,
+            self.code_blocks.finish(text_len),
+            self.table_ranges.finish(line_count),
             self.image_lines,
             self.ref_index,
         )
     }
+}
+
+/// Debug-only check that the side tables built during a full parse match
+/// what the incremental path's functions compute from the parsed lines, so
+/// tests catch the two paths drifting apart.
+#[cfg(debug_assertions)]
+fn debug_check_side_tables(
+    lines: &[ParsedLine],
+    text: &str,
+    code_blocks: &[(LineRange, LineRange)],
+    table_ranges: &[std::ops::Range<usize>],
+    image_lines: &[u32],
+    ref_index: &RefIndex,
+) {
+    debug_assert_eq!(code_blocks, code_blocks_of(lines, text.len()));
+    debug_assert_eq!(table_ranges, table_ranges_of(lines));
+    let images: Vec<u32> = (0..lines.len())
+        .filter(|&i| is_image_candidate_line(&lines[i], text))
+        .map(|i| i as u32)
+        .collect();
+    debug_assert_eq!(image_lines, images);
+    let mut ref_defs = rich::RefDefScan::default();
+    let def_lines: Vec<u32> = (0..lines.len())
+        .filter(|&i| {
+            let line = &lines[i];
+            ref_defs.step(line, || &text[line.source()]).is_some()
+        })
+        .map(|i| i as u32)
+        .collect();
+    debug_assert_eq!(ref_index.def_lines, def_lines);
+    let (links, footnotes) = rich::rebuild_ref_maps_from_def_lines(lines, text, &def_lines);
+    debug_assert_eq!(ref_index.links, links);
+    debug_assert_eq!(ref_index.footnotes, footnotes);
 }
 
 type FinishedExtras = (
@@ -6236,7 +6260,7 @@ fn parse_lines(
                     *last_content_is_code = matches!(k, LineKind::CodeLine);
                 }
                 if let Some(ex) = extras.as_deref_mut() {
-                    ex.on_line(i, &p, sline, after_indent, indent_cols, first_byte);
+                    ex.on_line(i, &p, sline, after_indent);
                 }
                 lines.push(p);
             }};
@@ -6648,12 +6672,13 @@ fn parse_lines(
                     list_walk.set_paragraph(false);
                 }
             }
-        } else if first_byte == Some(b'>')
-            && indent_cols <= list_walk.thematic_parent_col_for(indent_cols) + 3
+        } else if let Some((depth, q_len)) = (first_byte == Some(b'>'))
+            .then(|| list_walk.thematic_parent_col_for(indent_cols) + 3)
+            .filter(|&max_indent| indent_cols <= max_indent)
+            .and_then(|max_indent| strip_blockquote_markers(line, max_indent))
         {
-            let (depth, q_len) =
-                strip_blockquote_markers(line, list_walk.thematic_parent_col_for(indent_cols) + 3)
-                    .expect("blockquote starts with '>' within indent");
+            // If the marker check and the strip ever disagree, the line falls
+            // through to the branches below instead of aborting the app.
             list_walk.note_block_for(line, indent_cols, false);
             quote_depth = depth;
             if quote_list_walk.as_deref().is_some_and(|(d, _)| *d != depth) {

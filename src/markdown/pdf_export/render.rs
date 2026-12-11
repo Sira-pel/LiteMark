@@ -3,7 +3,6 @@
 use super::fonts::{FontBook, FontRole};
 use super::layout::{DrawCmd, HeadingAnchor, LaidOutDocument, Rgb};
 use super::model::LinkTarget;
-use crate::fxhash::FxHashMap;
 use crate::model::PdfExportSettings;
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
@@ -17,6 +16,7 @@ use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, LineCap, LineJoin, Stroke};
 use krilla::surface::Surface;
 use krilla::Document;
+use std::collections::HashMap;
 
 pub(crate) fn render_pdf_bytes(
     title: &str,
@@ -47,7 +47,8 @@ pub(crate) fn render_pdf_bytes(
         .ok_or_else(|| "Invalid PDF page dimensions.".to_string())?;
 
     // Map heading slugs -> XYZ destination for internal `#heading` anchor links.
-    let mut slug_dests: FxHashMap<&str, XyzDestination> = FxHashMap::default();
+    // Keyed by heading text, so std's randomly seeded hasher (not FxHash).
+    let mut slug_dests: HashMap<&str, XyzDestination> = HashMap::new();
     for anchor in &headings {
         if !anchor.slug.is_empty() && anchor.page_idx < total_pages {
             slug_dests.entry(anchor.slug.as_str()).or_insert_with(|| {
