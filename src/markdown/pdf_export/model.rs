@@ -3,7 +3,6 @@
 //! Built from Markdown (via `pulldown-cmark` + LiteMark's `==highlight==`,
 //! `<u>` underline, and `![alt|WxH]` image-sizing rules), plain text, or code.
 
-use crate::fxhash::FxHashMap;
 use crate::markdown::engine::parse_text_export_events;
 use crate::markdown::exporter::{written_size, MAX_EMBED_BYTES, MAX_EMBED_TOTAL};
 use crate::markdown::image::{resolve_image_target, size_suffix, ImageTarget};
@@ -11,6 +10,7 @@ use crate::model::FileType;
 use crate::services::link_policy::openable_link;
 use krilla::image::Image as KrillaImage;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -333,7 +333,8 @@ fn build_markdown_model(
 
     let mut containers: Vec<Container> = vec![Container::Root(Vec::new())];
     let mut footnotes: Vec<FootnoteEntry> = Vec::new();
-    let mut slug_counts: FxHashMap<String, usize> = FxHashMap::default();
+    // Keyed by heading text, so std's randomly seeded hasher (not FxHash).
+    let mut slug_counts: HashMap<String, usize> = HashMap::new();
 
     let mut style = StyleState::default();
     let mut inline_buf: Vec<InlineSpan> = Vec::new();
@@ -815,7 +816,7 @@ fn push_inline(buf: &mut Vec<InlineSpan>, text: &str, style: &InlineStyle) {
     buf.push(InlineSpan::text(text, style.clone()));
 }
 
-fn unique_slug(base: String, counts: &mut FxHashMap<String, usize>) -> String {
+fn unique_slug(base: String, counts: &mut HashMap<String, usize>) -> String {
     if base.is_empty() {
         return base;
     }

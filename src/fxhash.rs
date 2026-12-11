@@ -1,5 +1,10 @@
 //! Lightweight, zero-dependency fast non-cryptographic hasher for bounded
 //! internal caches (`InlineCache`, `ShapedLineCache`, `LayoutCache`, PDF `FontBook`).
+//!
+//! Anyone can craft inputs that collide under this hash. Use it for integer,
+//! char and enum keys; for maps keyed by document text use std's randomly
+//! seeded `HashMap`, and never treat an `FxHasher` result as proof that two
+//! strings are equal.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
