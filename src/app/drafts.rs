@@ -67,7 +67,13 @@ impl DraftState {
 
 /// A tab whose text exists only in memory and so needs a draft.
 fn needs_draft(tab: &DocumentTab) -> bool {
-    tab.is_modified && !tab.deferred_load && tab.file_type != FileType::Pdf
+    tab.is_modified
+        && !tab.deferred_load
+        && tab.file_type != FileType::Pdf
+        && !tab
+            .file_path
+            .as_deref()
+            .is_some_and(crate::speed_test::is_test_note)
 }
 
 impl LiteMarkApp {
@@ -531,6 +537,53 @@ mod tests {
             tab.revision += 1;
             app.note_draft_changes(cx);
             assert!(!app.drafts.save_pending);
+            app.sync_drafts(cx);
+            app.drafts.writer.flush();
+        });
+        assert!(load_drafts(&drafts_dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[std_test]
+    fn speed_test_note_does_not_need_draft() {
+        let dir = temp_dir("speed-note");
+        let drafts_dir = dir.join("drafts");
+        let run_dir = crate::speed_test::create_run_dir(&dir).unwrap();
+        let test_note_path = crate::speed_test::note_path_in(&run_dir);
+        let normal_path = dir.join("notes.md");
+
+        let mut test_tab = DocumentTab::new(
+            "speed-1".into(),
+            "LiteMark speed test.md".into(),
+            "# Speed".into(),
+            Some(test_note_path.clone()),
+            None,
+        );
+        test_tab.is_modified = true;
+        assert!(!needs_draft(&test_tab));
+
+        let mut normal_tab = DocumentTab::new(
+            "normal-1".into(),
+            "notes.md".into(),
+            "# Normal".into(),
+            Some(normal_path),
+            None,
+        );
+        normal_tab.is_modified = true;
+        assert!(needs_draft(&normal_tab));
+
+        // Even when modified and synced, a speed-test tab writes no draft file.
+        let mut cx = TestAppContext::single();
+        let (app, cx) = cx.add_window_view(|_w, cx| {
+            let mut app = LiteMarkApp::test_new("# Speed", cx);
+            app.drafts = DraftState::new(Some(drafts_dir.clone()));
+            app
+        });
+        app.update(cx, |app, cx| {
+            let tab = app.active_tab_mut().unwrap();
+            tab.file_path = Some(test_note_path);
+            tab.revision += 1;
+            tab.is_modified = true;
             app.sync_drafts(cx);
             app.drafts.writer.flush();
         });

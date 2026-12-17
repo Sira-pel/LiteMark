@@ -40,6 +40,28 @@ enum Measure {
     Untimed,
 }
 
+impl Measure {
+    fn label(self) -> Option<&'static str> {
+        match self {
+            Measure::Open => Some(STEPS[1]),
+            Measure::ScrollFrame => Some(STEPS[2]),
+            Measure::ViewSwitch => Some(STEPS[3]),
+            Measure::OutlineJump => Some(STEPS[4]),
+            Measure::Search => Some(STEPS[5]),
+            Measure::Typing => Some(STEPS[6]),
+            Measure::Untimed => None,
+        }
+    }
+
+    fn time_limit(self) -> Option<Duration> {
+        match self {
+            Measure::Open => Some(OPEN_LIMIT),
+            Measure::Untimed => None,
+            _ => Some(STEP_LIMIT),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Pending {
     measure: Measure,
@@ -170,6 +192,27 @@ pub(crate) struct SpeedProbe {
 }
 
 impl SpeedProbe {
+    /// Label of the step currently in flight: the pending measurement if one
+    /// is waiting to paint, otherwise the tour's current step.
+    fn active_step_label(&self) -> Option<&'static str> {
+        let tour = self.tour.as_ref()?;
+        Some(
+            self.pending
+                .and_then(|p| p.measure.label())
+                .unwrap_or_else(|| tour.step.label()),
+        )
+    }
+
+    /// How long the step currently in flight may wait before timing out.
+    fn active_time_limit(&self) -> Option<Duration> {
+        let tour = self.tour.as_ref()?;
+        Some(
+            self.pending
+                .and_then(|p| p.measure.time_limit())
+                .unwrap_or_else(|| tour.step.time_limit()),
+        )
+    }
+
     /// The overlay finished painting: the frame is done.
     fn frame_painted(&mut self, now: Instant) {
         let work = self.meter.end(now);
@@ -180,6 +223,7 @@ impl SpeedProbe {
         let Some(tour) = self.tour.as_mut() else {
             return;
         };
+        tour.progress_at = now;
         let waited = now.saturating_duration_since(pending.started);
         let r = &mut tour.results;
         match pending.measure {
@@ -297,7 +341,7 @@ impl LiteMarkApp {
                             tour.step = Step::Opening { requested: now };
                         }
                         this.speed_note_dirs.push(dir);
-                        this.open_path(path, cx);
+                        this.open_speed_note(run, path, cx);
                     }
                     Err(err) => {
                         this.fail_speed_test(
@@ -311,6 +355,48 @@ impl LiteMarkApp {
         })
         .detach();
         cx.notify();
+    }
+
+    fn is_speed_run_active(&self, run: u64) -> bool {
+        self.speed_probe
+            .as_ref()
+            .is_some_and(|p| p.borrow().tour.as_ref().is_some_and(|t| t.run == run))
+    }
+
+    /// Reads the generated speed-test note (using the same sync/async path as
+    /// `open_path`) and guards completion with `run` so a cancelled or
+    /// restarted test drops stale loads cleanly instead of opening zombie tabs
+    /// or showing spurious errors.
+    fn open_speed_note(&mut self, run: u64, path: PathBuf, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("Untitled.md")
+            .to_string();
+        self.read_note_then(path.clone(), cx, move |this, result, cx| {
+            this.finish_speed_note_open(run, name, path, result, cx);
+            cx.notify();
+        });
+    }
+
+    fn finish_speed_note_open(
+        &mut self,
+        run: u64,
+        name: String,
+        path: PathBuf,
+        result: Result<LoadedNote, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_speed_run_active(run) {
+            self.sweep_speed_note();
+            return;
+        }
+        match result {
+            Ok(loaded) => self.open_loaded_note(name, loaded, Some(path), None),
+            Err(err) => {
+                self.fail_speed_test(format!("The speed test couldn't open its note: {err}"), cx);
+            }
+        }
     }
 
     /// Settings → Show speed overlay.
@@ -346,7 +432,8 @@ impl LiteMarkApp {
     }
 
     /// Ends the tour, if one runs: the overlay goes unless it was turned on
-    /// by hand, and the view mode the test switched is put back.
+    /// by hand, partial typing and find state are restored, and the view mode
+    /// the test switched is put back.
     fn end_speed_test(&mut self) -> Option<Tour> {
         let (tour, keep) = match &self.speed_probe {
             Some(p) => {
@@ -360,6 +447,21 @@ impl LiteMarkApp {
             self.speed_probe = None;
         }
         if let Some(tour) = &tour {
+            match &tour.step {
+                Step::Typing(typing) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == typing.tab_id) {
+                        typing.undo(tab);
+                    }
+                    self.refresh_find();
+                }
+                Step::SearchCleanup { term, shown } => {
+                    self.find_term = term.clone();
+                    self.show_find_replace = *shown;
+                    self.find_hits_key = None;
+                    self.refresh_find();
+                }
+                _ => {}
+            }
             self.restore_view_mode(tour.view_mode_before);
             self.sweep_speed_note();
         }
@@ -475,11 +577,15 @@ impl LiteMarkApp {
         // A step that never shows (the note can't be read, a scroll that
         // never lays out) stops the test instead of hanging it.
         let now = Instant::now();
-        let stalled = probe.borrow().tour.as_ref().and_then(|tour| {
-            let limit = tour.step.time_limit();
-            (now.saturating_duration_since(tour.progress_at) > limit)
-                .then(|| (tour.step.label(), limit.as_secs()))
-        });
+        let stalled = {
+            let state = probe.borrow();
+            state.tour.as_ref().and_then(|tour| {
+                let limit = state.active_time_limit()?;
+                let label = state.active_step_label()?;
+                (now.saturating_duration_since(tour.progress_at) > limit)
+                    .then_some((label, limit.as_secs()))
+            })
+        };
         if let Some((label, secs)) = stalled {
             self.fail_speed_test(
                 format!("The speed test stopped: \"{label}\" took longer than {secs} s."),
@@ -518,8 +624,8 @@ impl LiteMarkApp {
         match step {
             Step::Generating => {}
             Step::Opening { requested } => {
-                // `open_path` may have read the note off the UI thread; the
-                // clock started when it was asked to open.
+                // `open_speed_note` may have read the note off the UI thread;
+                // the clock started when it was asked to open.
                 pending = Some((Measure::Open, requested));
                 next = Step::Scrolling { frame: 0 };
             }
@@ -729,7 +835,8 @@ impl LiteMarkApp {
     }
 
     /// Deletes each test note's run folder once no tab shows the note and no
-    /// test uses it (its tab was closed, or the note was saved elsewhere).
+    /// background read or test uses it (its tab was closed, or the note was
+    /// saved elsewhere).
     pub(super) fn sweep_speed_note(&mut self) {
         if self.speed_note_dirs.is_empty() {
             return;
@@ -741,12 +848,17 @@ impl LiteMarkApp {
                 .and_then(|tour| tour.note_path.parent().map(Path::to_path_buf))
         });
         let tabs = &self.tabs;
+        let loading = self.note_loading.as_deref();
+        let read_queue = &self.read_queue;
         let mut gone = Vec::new();
         self.speed_note_dirs.retain(|dir| {
+            let in_dir = |path: &Path| path.starts_with(dir);
             let in_use = running.as_deref() == Some(dir.as_path())
-                || tabs.iter().any(|tab| {
-                    tab.file_path.as_deref().and_then(Path::parent) == Some(dir.as_path())
-                });
+                || tabs
+                    .iter()
+                    .any(|tab| tab.file_path.as_deref().is_some_and(in_dir))
+                || loading.is_some_and(in_dir)
+                || read_queue.iter().any(|(path, _)| in_dir(path));
             if !in_use {
                 gone.push(dir.clone());
             }
@@ -777,7 +889,7 @@ impl LiteMarkApp {
         let now = Instant::now();
         let (latest, p95, fps, memory, step) = {
             let mut p = probe.borrow_mut();
-            let step = p.tour.as_ref().map(|t| t.step.label());
+            let step = p.active_step_label();
             (
                 p.meter.latest(),
                 p.meter.p95(),
@@ -1085,5 +1197,290 @@ mod tests {
         assert!(!typing.undo(&mut tab));
         assert_eq!(tab.content, "XriginalT");
         assert!(tab.is_modified);
+    }
+
+    fn sample_tour(step: Step, run: u64, note_path: PathBuf) -> Tour {
+        let now = Instant::now();
+        Tour {
+            step,
+            started: now,
+            progress_at: now,
+            results: SpeedResults::default(),
+            note_path,
+            note_len: 0,
+            from_command_line: false,
+            run,
+            view_mode_before: ViewMode::Raw,
+        }
+    }
+
+    fn temp_base(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("litemark-speed-unit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[std_test]
+    fn active_step_label_and_time_limit_follow_pending_open() {
+        let start = Instant::now();
+        let mut probe = SpeedProbe {
+            pending: Some(Pending {
+                measure: Measure::Open,
+                started: start,
+                ready: false,
+            }),
+            tour: Some(sample_tour(Step::Scrolling { frame: 0 }, 1, PathBuf::new())),
+            ..SpeedProbe::default()
+        };
+        // Even though `tour.step` already advanced to `Scrolling`, the pending
+        // `Measure::Open` governs both the overlay label and the 30 s limit.
+        assert_eq!(probe.active_step_label(), Some("Opening"));
+        assert_eq!(probe.active_time_limit(), Some(OPEN_LIMIT));
+
+        // Once the frame finishes painting, `progress_at` advances and control
+        // hands over to `Scrolling` with its 10 s limit.
+        let painted_at = start + Duration::from_secs(15);
+        probe.pending.as_mut().unwrap().ready = true;
+        probe.frame_painted(painted_at);
+        assert!(probe.pending.is_none());
+        assert_eq!(probe.tour.as_ref().unwrap().progress_at, painted_at);
+        assert_eq!(probe.active_step_label(), Some("Scrolling"));
+        assert_eq!(probe.active_time_limit(), Some(STEP_LIMIT));
+
+        // An untimed pending step falls back to `tour.step`.
+        probe.pending = Some(Pending {
+            measure: Measure::Untimed,
+            started: painted_at,
+            ready: false,
+        });
+        assert_eq!(probe.active_step_label(), Some("Scrolling"));
+        assert_eq!(probe.active_time_limit(), Some(STEP_LIMIT));
+    }
+
+    #[std_test]
+    fn pending_open_enforces_open_limit_and_reports_opening_on_timeout() {
+        let mut cx = gpui::TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("# Hi\n", cx));
+        let now = Instant::now();
+        view.update(cx, |app, _| {
+            let probe = SpeedProbe {
+                pending: Some(Pending {
+                    measure: Measure::Open,
+                    started: now,
+                    ready: false,
+                }),
+                tour: Some(sample_tour(Step::Scrolling { frame: 0 }, 1, PathBuf::new())),
+                ..SpeedProbe::default()
+            };
+            app.speed_probe = Some(Rc::new(RefCell::new(probe)));
+            // 15 s exceeds STEP_LIMIT (10 s) but is within OPEN_LIMIT (30 s).
+            app.backdate_speed_tour(Duration::from_secs(15));
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                let probe = app.speed_probe.clone().unwrap();
+                app.speed_tour_step(&probe, window, cx);
+                assert!(app.speed_probe.is_some(), "Opening timed out at 15 s");
+                assert!(app.error_message.is_none());
+                // Past OPEN_LIMIT (30 s) fails and names "Opening", not "Scrolling".
+                app.backdate_speed_tour(Duration::from_secs(20));
+                app.speed_tour_step(&probe, window, cx);
+            });
+        });
+        view.read_with(cx, |app, _| {
+            assert!(app.speed_probe.is_none());
+            let err = app.error_message.as_deref().unwrap_or_default();
+            assert!(err.contains("\"Opening\""), "{err}");
+            assert!(err.contains("30 s"), "{err}");
+        });
+    }
+
+    #[std_test]
+    fn sweep_speed_note_preserves_dirs_in_note_loading_and_read_queue() {
+        let base = temp_base("sweep-queue");
+        let dir_loading = bench::create_run_dir(&base).unwrap();
+        let path_loading = bench::note_path_in(&dir_loading);
+        bench::write_new_note(&path_loading, b"# Loading\n").unwrap();
+
+        let dir_queued = bench::create_run_dir(&base).unwrap();
+        let path_queued = bench::note_path_in(&dir_queued);
+        bench::write_new_note(&path_queued, b"# Queued\n").unwrap();
+
+        let mut cx = gpui::TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("", cx));
+        view.update(cx, |app, _| {
+            app.speed_note_dirs = vec![dir_loading.clone(), dir_queued.clone()];
+            app.note_loading = Some(path_loading.clone());
+            app.read_queue
+                .push_back((path_queued.clone(), Box::new(|_, _, _| {})));
+            app.sweep_speed_note();
+            assert_eq!(app.speed_note_dirs.len(), 2);
+            assert!(path_loading.exists());
+            assert!(path_queued.exists());
+
+            app.note_loading = None;
+            app.read_queue.clear();
+            app.sweep_speed_note();
+            assert!(app.speed_note_dirs.is_empty());
+        });
+        let mut waited = 0;
+        while (path_loading.exists() || path_queued.exists()) && waited < 200 {
+            std::thread::sleep(Duration::from_millis(10));
+            waited += 1;
+        }
+        assert!(!path_loading.exists());
+        assert!(!path_queued.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[std_test]
+    fn cancelled_async_open_drops_stale_load_without_error_or_zombie_tab() {
+        let base = temp_base("cancel-async-open");
+        let dir = bench::create_run_dir(&base).unwrap();
+        let path = bench::note_path_in(&dir);
+        bench::write_new_note(&path, b"# Big speed note\n").unwrap();
+
+        let mut cx = gpui::TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("# Mine\n", cx));
+        view.update(cx, |app, cx| {
+            app.async_read_bytes = 0; // force start_big_read
+            app.speed_runs = 1;
+            app.speed_note_dirs.push(dir.clone());
+            let probe = SpeedProbe {
+                tour: Some(sample_tour(
+                    Step::Opening {
+                        requested: Instant::now(),
+                    },
+                    1,
+                    path.clone(),
+                )),
+                ..SpeedProbe::default()
+            };
+            app.speed_probe = Some(Rc::new(RefCell::new(probe)));
+            app.open_speed_note(1, path.clone(), cx);
+            assert_eq!(app.note_loading.as_deref(), Some(path.as_path()));
+
+            // Cancel mid-read: file stays on disk until the background read finishes.
+            app.end_speed_test();
+            assert!(path.exists(), "note deleted while start_big_read is active");
+            assert_eq!(app.speed_note_dirs, vec![dir.clone()]);
+        });
+
+        cx.run_until_parked();
+
+        view.read_with(cx, |app, _| {
+            assert!(app.note_loading.is_none());
+            assert!(
+                app.error_message.is_none(),
+                "spurious error: {:?}",
+                app.error_message
+            );
+            assert!(
+                app.tabs
+                    .iter()
+                    .all(|t| t.file_path.as_deref() != Some(path.as_path())),
+                "zombie tab opened for cancelled run"
+            );
+            assert!(app.speed_note_dirs.is_empty());
+        });
+
+        // An active run whose read errors fails immediately instead of timing out.
+        view.update(cx, |app, cx| {
+            app.speed_runs = 2;
+            let probe = SpeedProbe {
+                tour: Some(sample_tour(
+                    Step::Opening {
+                        requested: Instant::now(),
+                    },
+                    2,
+                    path.clone(),
+                )),
+                ..SpeedProbe::default()
+            };
+            app.speed_probe = Some(Rc::new(RefCell::new(probe)));
+            app.finish_speed_note_open(
+                2,
+                "LiteMark speed test.md".into(),
+                path.clone(),
+                Err("disk read error".into()),
+                cx,
+            );
+            assert!(app.speed_probe.is_none());
+            assert!(app
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("disk read error")));
+        });
+
+        let mut waited = 0;
+        while path.exists() && waited < 200 {
+            std::thread::sleep(Duration::from_millis(10));
+            waited += 1;
+        }
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[std_test]
+    fn end_speed_test_undoes_partial_typing_and_restores_find_state() {
+        let mut cx = gpui::TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_w, cx| LiteMarkApp::test_new("Original", cx));
+        view.update(cx, |app, _| {
+            // 1. Partial typing (3 chars typed): undone and marked unmodified.
+            let tab = app.active_tab_mut().unwrap();
+            let mut typing = SpeedTyping::start(tab);
+            for ch in ["T", "h", "e"] {
+                let end = tab.content.len();
+                tab.edit(end..end, ch);
+                typing.typed += 1;
+            }
+            assert_eq!(tab.content, "OriginalThe");
+            assert!(tab.is_modified);
+            let probe = SpeedProbe {
+                tour: Some(sample_tour(Step::Typing(typing), 1, PathBuf::new())),
+                ..SpeedProbe::default()
+            };
+            app.speed_probe = Some(Rc::new(RefCell::new(probe)));
+
+            app.end_speed_test();
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.content, "Original");
+            assert!(!tab.is_modified);
+
+            // 2. Zero-char typing (cancelled right after Step::ToEnd): safe no-op.
+            let tab = app.active_tab_mut().unwrap();
+            let typing0 = SpeedTyping::start(tab);
+            let probe = SpeedProbe {
+                tour: Some(sample_tour(Step::Typing(typing0), 2, PathBuf::new())),
+                ..SpeedProbe::default()
+            };
+            app.speed_probe = Some(Rc::new(RefCell::new(probe)));
+            app.end_speed_test();
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.content, "Original");
+            assert!(!tab.is_modified);
+
+            // 3. SearchCleanup restores previous find_term and show_find_replace.
+            app.find_term = SEARCH_WORD.to_string();
+            app.show_find_replace = true;
+            let probe = SpeedProbe {
+                tour: Some(sample_tour(
+                    Step::SearchCleanup {
+                        term: "previous-query".into(),
+                        shown: false,
+                    },
+                    3,
+                    PathBuf::new(),
+                )),
+                ..SpeedProbe::default()
+            };
+            app.speed_probe = Some(Rc::new(RefCell::new(probe)));
+
+            app.end_speed_test();
+            assert_eq!(app.find_term, "previous-query");
+            assert!(!app.show_find_replace);
+        });
     }
 }
