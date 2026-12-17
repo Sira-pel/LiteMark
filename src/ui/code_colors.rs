@@ -193,11 +193,9 @@ impl CodeColorCache {
         let end = highlight_line(lang, state, lexed(text), out);
         self.next = Some((idx + 1, Some(lang), end));
         if long {
-            if doc
-                .lines
-                .get(idx + 1)
-                .is_some_and(|l| l.kind() == LineKind::CodeLine)
-            {
+            if doc.lines.get(idx + 1).is_some_and(|l| {
+                l.kind() == LineKind::CodeLine && l.quote_depth == line.quote_depth
+            }) {
                 self.checkpoints.insert(idx + 1, (Some(lang), end));
                 self.trim(idx + 1);
             }
@@ -223,10 +221,15 @@ impl CodeColorCache {
         content: &str,
         idx: usize,
     ) -> Option<(Option<Lang>, LineState)> {
+        // Code lines next to each other share a block only at one quote
+        // depth: an unclosed `> ```rust` fence can sit right above an
+        // indented block outside the quote.
+        let depth = doc.lines[idx].quote_depth;
+        let same_block = |i: usize| doc.lines.get(i).is_some_and(|l| l.quote_depth == depth);
         if let Some((at, lang, state)) = self.next {
             // The line above was looked at and both are code lines, so they
             // share a block.
-            if at == idx {
+            if at == idx && idx > 0 && same_block(idx - 1) {
                 return Some((lang, state));
             }
         }
@@ -241,7 +244,10 @@ impl CodeColorCache {
             if let Some((k, (lang, state))) = nearest.filter(|&(k, _)| k == j) {
                 break (k, lang, state);
             }
-            let above = j.checked_sub(1).map(|a| &doc.lines[a]);
+            let above = j
+                .checked_sub(1)
+                .filter(|&a| same_block(a))
+                .map(|a| &doc.lines[a]);
             let lang = match above.map(ParsedLine::kind) {
                 Some(LineKind::CodeLine) => {
                     j -= 1;
@@ -650,6 +656,12 @@ mod tests {
             .rev()
             .find(|&i| doc.lines[i].kind() == LineKind::CodeLine)
             .unwrap()
+    }
+
+    #[test]
+    fn a_quoted_fence_does_not_colour_indented_code_below_it() {
+        let rows = spans_of("> ```rust\n> /* open\n    let plain\n");
+        assert_eq!(rows, [(1, vec!["/* open".to_string()])]);
     }
 
     #[test]

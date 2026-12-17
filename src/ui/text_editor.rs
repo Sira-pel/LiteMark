@@ -1461,8 +1461,10 @@ pub fn code_copy_for_position(paint: &EditorPaint, position: Point<Pixels>) -> O
 /// and without any blockquote or list prefix: what its Copy button copies.
 pub fn code_block_text(doc: &ParsedDocument, content: &str, fence: usize) -> String {
     let mut out = String::new();
+    let depth = doc.lines.get(fence).map(|l| l.quote_depth);
     for (i, line) in doc.lines.iter().skip(fence + 1).enumerate() {
-        if line.kind() != LineKind::CodeLine {
+        // A code line at another quote depth starts another block.
+        if line.kind() != LineKind::CodeLine || Some(line.quote_depth) != depth {
             break;
         }
         // Separate by position, not by whether `out` has text yet, so
@@ -6545,6 +6547,11 @@ mod tests {
         let text = "```\n\nprint(\"hi\")\n```\n";
         let doc = crate::markdown::parser::parse_document(text);
         assert_eq!(super::code_block_text(&doc, text, 0), "\nprint(\"hi\")");
+
+        // An unclosed quoted fence right above indented code: two blocks.
+        let text = "> ```rust\n> /* open\n    plain\n";
+        let doc = crate::markdown::parser::parse_document(text);
+        assert_eq!(super::code_block_text(&doc, text, 0), "/* open");
     }
 
     #[test]

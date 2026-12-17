@@ -149,7 +149,15 @@ fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
             out.push(event);
             continue;
         };
-        let word = info.split(' ').next().unwrap_or("");
+        // The language word as `Lang::from_fence_info` reads it: `rust`
+        // from `rust,ignore`, `rust\tx` or `{.rust}`.
+        let word = info
+            .trim()
+            .trim_start_matches('{')
+            .trim_start_matches('.')
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}'))
+            .next()
+            .unwrap_or("");
         let Some(lang) = Lang::from_fence_info(info) else {
             out.push(event);
             continue;
@@ -594,6 +602,17 @@ mod tests {
             export_to_plaintext(markdown).trim_end(),
             "before\n\nVisible & nested\nnext line\n\nafter"
         );
+    }
+
+    #[test]
+    fn export_html_names_only_the_language_word() {
+        for info in ["rust,ignore", "rust\tx", "{.rust}"] {
+            let html = export_to_html("t", &format!("```{info}\nfn a() {{}}\n```"));
+            assert!(
+                html.contains("<code class=\"language-rust\">"),
+                "{info:?}: {html}"
+            );
+        }
     }
 
     #[test]

@@ -2046,6 +2046,10 @@ impl Lexer<'_, '_> {
                     let close = "`".repeat(ticks);
                     if self.until(&close, false) {
                         self.emit(start, self.i, TokenKind::String);
+                    } else {
+                        // No closing run: the backticks are text and the rest
+                        // of the line is still coloured.
+                        self.i = start + ticks;
                     }
                 }
                 b'_' if start > 0 && self.b[start - 1].is_ascii_alphanumeric() => {
@@ -2468,6 +2472,11 @@ mod tests {
                 "con:~"
             ]
         );
+    }
+
+    #[test]
+    fn markdown_unclosed_backticks_leave_the_rest_coloured() {
+        assert_eq!(show(Lang::Markdown, &["a ` b **c**"]), ["con:**", "con:**"]);
     }
 
     #[test]
