@@ -2607,9 +2607,7 @@ impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
                     if touched || found.iter().any(|(l, _)| l.start == block_lines.start) {
                         continue;
                     }
-                    if let Some(latex) = content.get(latex) {
-                        found.push((block_lines, latex.to_owned()));
-                    }
+                    found.push((block_lines, latex));
                 }
             }
             for iv in &intervals {
@@ -2735,8 +2733,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
                         continue;
                     }
-                    let (_, line_h, top_gap, _) =
-                        wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
+                    let (_, line_h, top_gap, _) = parsed_line_metrics(line, font_size);
                     total += f32::from(top_gap + line_h);
                 }
                 (px(16.0 + total) + px(32.0)).max(px(64.0))
@@ -2765,8 +2762,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
                         return 0.0;
                     }
-                    let (row_fs, line_h, top_gap, indent_x) =
-                        wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
+                    let (row_fs, line_h, top_gap, indent_x) = parsed_line_metrics(line, font_size);
                     let row_wrap_cols = wysiwyg_line_wrap_cols(
                         word_wrap,
                         est_content_w,
@@ -3315,8 +3311,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
                     return 0.0;
                 }
-                let (row_fs, line_h, top_gap, indent_x) =
-                    wysiwyg_line_metrics(&kind, line.quote_depth, font_size);
+                let (row_fs, line_h, top_gap, indent_x) = parsed_line_metrics(line, font_size);
                 let row_wrap_cols =
                     wysiwyg_line_wrap_cols(word_wrap, content_width, indent_x, row_fs, font_size);
                 let wrapped = if row_wrap_cols == usize::MAX {
@@ -3650,14 +3645,62 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     ) {
                         break 'line;
                     }
+                    // A list marker before a quote belongs to the opening row,
+                    // even when that row is replaced by a display formula.
+                    let formula = math_fences.iter().find(|f| f.lines.contains(&line_idx));
+                    let list_formula =
+                        formula.is_some() && matches!(line_kind, LineKind::ListItem { .. });
+                    let list_x = if list_formula {
+                        px(24.0)
+                    } else {
+                        quote_list_indent(parsed_line)
+                    };
+                    if list_x > px(0.0)
+                        && (list_formula
+                            || matches!(line_kind, LineKind::CodeFence { opening: true, .. }))
+                    {
+                        let content = self.entity.read(cx).editor_content();
+                        if let Some(item) = content
+                            .get(parsed_line.source())
+                            .and_then(crate::markdown::scan_list_marker)
+                        {
+                            let label: SharedString = if item.ordered {
+                                format!("{}{}", item.number, item.punct as char).into()
+                            } else {
+                                "•".into()
+                            };
+                            let run = TextRun {
+                                len: label.len(),
+                                font: base_font.clone(),
+                                color: self.muted_color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let marker = window.text_system().shape_line(
+                                label,
+                                self.font_size,
+                                &[run],
+                                None,
+                            );
+                            decor_lines.push((
+                                point(
+                                    (base_x + list_x - marker.width - px(6.0)).max(base_x),
+                                    cur_y,
+                                ),
+                                self.font_size * 1.1,
+                                Rc::new(marker),
+                            ));
+                        }
+                    }
                     // A drawn ```math block: its opening fence's row shows the
                     // formula and the block's other lines take no room.
-                    if let Some(fence) = math_fences.iter().find(|f| f.lines.contains(&line_idx)) {
+                    if let Some(fence) = formula {
                         if line_idx == fence.lines.start {
                             // Inside a quote the formula is centred between
                             // the quote's bars and the right edge, and the
                             // bars run down beside it.
-                            let quote_x = px(16.0 * parsed_line.quote_depth as f32);
+                            let quote_x = list_x + px(16.0 * parsed_line.quote_depth as f32);
                             let area_w = (content_width - quote_x).max(px(0.0));
                             let (fit, row_h) = display_formula_box(
                                 &fence.image,
@@ -3668,7 +3711,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             for d in 0..parsed_line.quote_depth {
                                 bg_quads.push(fill(
                                     Bounds::new(
-                                        point(base_x + px(4.0 + 16.0 * d as f32), cur_y),
+                                        point(base_x + list_x + px(4.0 + 16.0 * d as f32), cur_y),
                                         size(px(3.0), row_h),
                                     ),
                                     self.border_color,
@@ -3700,7 +3743,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         break 'line;
                     }
                     let (row_font_size, row_line_height, top_gap, indent_x) =
-                        wysiwyg_line_metrics(&line_kind, parsed_line.quote_depth, self.font_size);
+                        parsed_line_metrics(parsed_line, self.font_size);
                     cur_y += top_gap;
 
                     if let LineKind::TableRow { is_header, .. } = line_kind {
@@ -5411,7 +5454,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
 
                         // Block backgrounds / decorations
                         let quote_bg_offset = px(16.0 * parsed_line.quote_depth as f32);
-                        let list_indent = indent_x - quote_bg_offset;
+                        let list_indent = if matches!(line_kind, LineKind::ListItem { .. }) {
+                            indent_x - quote_bg_offset
+                        } else {
+                            list_x
+                        };
                         for d in 0..parsed_line.quote_depth {
                             let mut bar_x = base_x + px(4.0 + 16.0 * d as f32);
                             if d >= parsed_line.outer_quote_depth() {
@@ -5422,8 +5469,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 self.border_color,
                             ));
                         }
-                        let code_bg_x = base_x + quote_bg_offset;
-                        let code_bg_w = (content_width - quote_bg_offset).max(px(0.0));
+                        let code_bg_x = base_x + list_x + quote_bg_offset;
+                        let code_bg_w = (content_width - list_x - quote_bg_offset).max(px(0.0));
                         match parsed_line.kind() {
                             LineKind::CodeFence { opening: true, .. } => {
                                 bg_quads.push(fill(
@@ -6323,6 +6370,25 @@ fn check_mark_color(fill: Hsla) -> Hsla {
     }
 }
 
+// A quoted fence has a code kind even when its first line contains a
+// bullet. Reserve the normal list gutter on every row of that quote.
+fn quote_list_indent(line: &crate::markdown::ParsedLine) -> Pixels {
+    if line.inner_quote_depth > 0 && !matches!(line.kind(), LineKind::ListItem { .. }) {
+        px(24.0)
+    } else {
+        px(0.0)
+    }
+}
+
+fn parsed_line_metrics(
+    line: &crate::markdown::ParsedLine,
+    font_size: Pixels,
+) -> (Pixels, Pixels, Pixels, Pixels) {
+    let (size, height, gap, indent) =
+        wysiwyg_line_metrics(&line.kind(), line.quote_depth, font_size);
+    (size, height, gap, indent + quote_list_indent(line))
+}
+
 fn wysiwyg_line_metrics(
     kind: &LineKind,
     quote_depth: u8,
@@ -6702,15 +6768,14 @@ fn display_formula_box(
 
 /// The formula of a ```math block inside a quote: each body line without its
 /// `> ` markers. `block` runs from the opening fence's line through the
-/// closing one's. `None` unless every line sits right in the same quote (not
-/// in a list inside it), so the drawn formula keeps the quote's bars.
+/// closing one's. All lines must stay inside the same quote and list item.
 fn quoted_fence_latex(block: &[crate::markdown::ParsedLine], content: &str) -> Option<String> {
     let (open, body) = block.split_first()?;
     let (_, body) = body.split_last()?;
     let depth = open.quote_depth;
     if block
         .iter()
-        .any(|line| line.quote_depth != depth || line.inner_quote_depth != 0)
+        .any(|line| line.quote_depth != depth || line.inner_quote_depth != open.inner_quote_depth)
     {
         return None;
     }

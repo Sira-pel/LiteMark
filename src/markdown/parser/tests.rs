@@ -4387,13 +4387,13 @@ fn display_gaps_replace_a_formula_atomically() {
     assert_eq!(line.display_text(input), input);
 }
 
-/// The multi-line `$$` formulas of `input` the editor draws as blocks, as
+/// The `$$` formulas of `input` found by the block scanner, as
 /// `(first line, last line, formula)`.
 fn display_blocks(input: &str) -> Vec<(usize, usize, String)> {
     let doc = parse_document(input);
     doc.display_math_blocks(0..doc.lines.len(), input)
         .into_iter()
-        .map(|(lines, latex)| (lines.start, lines.end - 1, input[latex].to_string()))
+        .map(|(lines, latex)| (lines.start, lines.end - 1, latex))
         .collect()
 }
 
@@ -4440,8 +4440,11 @@ fn unclosed_or_unclear_display_math_stays_text() {
     assert!(display_blocks("$$\na $b$ c\n$$").is_empty());
     assert!(display_blocks("$$x\n$$\ny\n$$").is_empty());
     assert!(display_blocks("$$\nx\n$$ tail").is_empty());
-    // Not in quotes, lists or code.
-    assert!(display_blocks("> $$\n> x\n> $$").is_empty());
+    // A blank quoted line, a new item or leaving the quote breaks the pair.
+    assert!(display_blocks("- > $$\n  > x\n- > $$").is_empty());
+    assert!(display_blocks("> $$\n> x\n>\n> $$").is_empty());
+    assert!(display_blocks("> $$\n> > x\n> $$").is_empty());
+    assert!(display_blocks("> $$\n> x\n$$").is_empty());
     assert!(display_blocks("```\n$$\nx\n$$\n```").is_empty());
     // One line is the single-line form, not a block.
     assert!(display_blocks("$$x^2$$").is_empty());
@@ -4465,6 +4468,8 @@ fn display_math_blocks_are_found_from_any_of_their_lines() {
 #[test]
 fn display_math_blocks_match_the_html_export() {
     for input in [
+        // A list marker interrupts the paragraph, even inside a quote.
+        "> > $$\n> > x\n> > + y\n> > $$",
         "$$\nx^2\n$$",
         "where $x$ is:\n$$\nx^2\n$$\nmore",
         "text\n$$\na\n$$\n$$\nb\n$$",
@@ -4480,4 +4485,67 @@ fn display_math_blocks_match_the_html_export() {
             "{input:?}: {html}"
         );
     }
+}
+
+#[test]
+fn quoted_dollars_strip_each_prefix_and_match_html() {
+    for (input, expected) in [
+        ("> $$x$$", "x"),
+        ("> $$\n> x^2\n> $$", "x^2"),
+        ("> > $$\r\n> > x\r\n> > = y\r\n> > $$", "x\n= y"),
+    ] {
+        let doc = parse_document(input);
+        let end = doc.lines.len();
+        for line in 0..end {
+            assert_eq!(
+                doc.display_math_blocks(line..line + 1, input),
+                [(0..end, expected.to_owned())]
+            );
+        }
+        let html = crate::markdown::exporter::markdown_to_html_body(input);
+        assert_eq!(html.matches("math math-display").count(), 1, "{input:?}");
+    }
+    assert_eq!(
+        display_blocks("> $$a$$\n> $$\n> b\n> $$"),
+        [(0, 0, "a".into()), (1, 3, "b".into())]
+    );
+    assert!(display_blocks("> ```rust\n> $$x$$\n> ```").is_empty());
+}
+
+#[test]
+fn quoted_fences_in_list_items_end_before_following_text() {
+    for (marker, quote, fence) in [("- ", "> ", "```"), ("10. ", "> > ", "~~~")] {
+        let prefix = format!("{}{quote}", " ".repeat(marker.len()));
+        let src = format!("{marker}{quote}{fence}rust\n{prefix}> value\n{prefix}{fence}\n{prefix}after\n{prefix}# Title\n\nOutside");
+        let doc = parse_document(&src);
+        assert_eq!(doc.lines[0].fence_language(&src), Some("rust"));
+        assert_eq!(doc.lines[1].kind(), LineKind::CodeLine);
+        assert_eq!(doc.resolve_line(1, &src).display_text(&src), "> value");
+        assert!(matches!(
+            doc.lines[2].kind(),
+            LineKind::CodeFence { opening: false, .. }
+        ));
+        assert_eq!(doc.code_blocks.len(), 1);
+        assert_eq!(doc.code_blocks[0].1.start, doc.lines[2].source_start);
+        assert_eq!(doc.lines[3].kind(), LineKind::Blockquote);
+        assert_eq!(doc.lines[4].kind(), LineKind::Heading { level: 1 });
+        assert_eq!(doc.lines[6].kind(), LineKind::Paragraph);
+    }
+}
+
+#[test]
+fn quoted_list_fences_stop_at_dedent_and_reparse_after_an_edit() {
+    let mut src = "- > ````rust\n  > ```\n  > value\n> outside\n".to_owned();
+    let mut doc = parse_document(&src);
+    assert_eq!(doc.lines[1].kind(), LineKind::CodeLine);
+    assert_eq!(doc.lines[2].kind(), LineKind::CodeLine);
+    assert_eq!(doc.lines[3].kind(), LineKind::Blockquote);
+    assert_eq!(doc.code_blocks[0].1.start, doc.lines[3].source_start);
+    let at = src.find("\n  > ```").unwrap() + 5;
+    src.insert(at, '`');
+    doc.apply_edit(&src, at..at, 1);
+    let fresh = parse_document(&src);
+    assert_eq!(doc.lines, fresh.lines);
+    assert_eq!(doc.code_blocks, fresh.code_blocks);
+    assert_eq!(doc.lines[2].kind(), LineKind::Blockquote);
 }

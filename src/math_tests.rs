@@ -436,3 +436,38 @@ fn a_quoted_math_block_that_leaves_the_quote_stays_code() {
         .0
         .contains("x^2"));
 }
+
+#[std_test]
+fn quoted_display_formulas_collapse_and_reopen_for_editing() {
+    for block in [
+        "> $$x$$",
+        "- > $$x$$",
+        "- > $$\n  > x^2\n  > $$",
+        "> $$\n> x^2\n> $$",
+        "> > $$\n> > x\n> > = y\n> > $$",
+        "- > ```math\n  > x^2\n  > ```",
+        "10. > > ~~~math\n    > > x^2\n    > > ~~~",
+    ] {
+        let doc = format!("intro\n\n{block}\n\nafter");
+        let open = doc.find(block).unwrap();
+        let body = doc.find('x').unwrap();
+        let body_line = doc[..body].rfind('\n').unwrap() + 1;
+        let (view, mut cx) = harness(&doc);
+        place_caret(&view, &mut cx, 0);
+        // Display math has one empty row for the image. Inline math
+        // would leave figure spaces in the shaped text instead.
+        assert!(row_at(&view, &cx, open).0.is_empty(), "{block}");
+        if body_line != open {
+            assert!(!has_row_at(&view, &cx, body_line), "{block}");
+        }
+        place_caret(&view, &mut cx, body);
+        assert!(row_at(&view, &cx, body_line).0.contains('x'), "{block}");
+        place_caret(&view, &mut cx, doc.len());
+        assert!(row_at(&view, &cx, open).0.is_empty(), "{block}");
+        let html = crate::markdown::exporter::markdown_to_html_body(&doc);
+        assert!(
+            html.contains("math math-display") && html.contains("<svg"),
+            "{block}"
+        );
+    }
+}
