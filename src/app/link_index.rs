@@ -221,13 +221,13 @@ impl LiteMarkApp {
             .iter()
             .find(|tab| tab.id == link.tab_id)
             .and_then(|tab| tab.file_path.clone());
-        let notes: Vec<WorkspaceFile> = self
+        // References only: no file record is copied per keystroke.
+        let notes: Vec<&WorkspaceFile> = self
             .workspace
             .files
             .iter()
             .filter(|file| is_indexed_note(file.file_type))
             .filter(|file| own.as_deref() != Some(file.path.as_path()))
-            .cloned()
             .collect();
         let recents: Vec<PathBuf> = if open.query.trim().is_empty() {
             self.settings

@@ -80,10 +80,19 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
         let before = out.len();
         links_in_line(body, start, &mut out);
         if out.len() > before {
-            for link in &mut out[before..] {
+            // The plain line is made once for all of its links, and each
+            // snippet only walks a short window of it, so a long line with
+            // many links stays linear.
+            let ats: Vec<usize> = out[before..]
+                .iter()
+                .map(|link| link.range.start - start)
+                .collect();
+            let (plain, plain_ats) = plain_line(body, &ats);
+            let plain = plain.trim_end();
+            for (link, at) in out[before..].iter_mut().zip(plain_ats) {
                 link.line = line_ix as u32;
                 link.col = (link.range.start - start) as u32;
-                link.snippet = snippet(body, link.range.start - start);
+                link.snippet = snippet(plain, at);
             }
         }
     }
@@ -213,6 +222,9 @@ fn find_run(b: &[u8], run: usize) -> Option<usize> {
     None
 }
 
+/// Characters that end a wiki link's note name, or the link itself.
+const WIKI_SPECIAL: [char; 4] = ['#', '|', '[', ']'];
+
 /// `[[Name]]`, `[[Name#Heading]]` or `[[Name|alias]]` at `start`: the end
 /// of the link and the note name.
 fn wiki_link(line: &str, start: usize) -> Option<(usize, String)> {
@@ -288,14 +300,28 @@ fn label_end(line: &str, start: usize) -> Option<usize> {
     }
 }
 
-/// `[label]: destination` reference definition, as a link.
+/// `[label]: destination` reference definition, as a link. As in
+/// CommonMark, the label ends at the first unescaped `]`, holds no other
+/// bracket and isn't blank, and a `:` follows it at once. `[[Name]]: …`
+/// is a wiki link, not a definition.
 fn reference_definition(line: &str, base: usize) -> Option<NoteLink> {
     let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 || !line[indent..].starts_with('[') || line[indent..].starts_with("[^") {
+    let b = line.as_bytes();
+    if indent > 3 || b.get(indent) != Some(&b'[') || matches!(b.get(indent + 1), Some(b'^' | b'['))
+    {
         return None;
     }
-    let close = line[indent..].find("]:")? + indent;
-    if close == indent + 1 {
+    let mut close = indent + 1;
+    loop {
+        match b.get(close)? {
+            b'\\' => close += 1,
+            b'[' => return None,
+            b']' => break,
+            _ => {}
+        }
+        close += 1;
+    }
+    if b.get(close + 1) != Some(&b':') || line[indent + 1..close].trim().is_empty() {
         return None;
     }
     let rest = line[close + 2..].trim_start();
@@ -323,33 +349,39 @@ fn note_destination(dest: &str) -> Option<String> {
     Some(dest.to_string())
 }
 
-/// The line around byte `at`, shortened to fit the backlinks list.
+/// The plain line `line` (see [`plain_line`], trailing spaces trimmed)
+/// around its byte `at`, shortened to fit the backlinks list. Walks at most
+/// a few hundred characters, however long the line.
 fn snippet(line: &str, at: usize) -> String {
-    let (plain, at) = plain_line(line, at);
-    let line = plain.trim_end();
-    let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let first = chars
-        .iter()
-        .position(|&(byte, c)| !c.is_whitespace() && byte <= at)
-        .unwrap_or(0);
-    let at_char = chars
-        .iter()
-        .position(|&(byte, _)| byte >= at)
-        .unwrap_or(chars.len());
-    let lead = if at_char.saturating_sub(first) > SNIPPET_LEAD_CHARS {
-        at_char - SNIPPET_LEAD_CHARS
-    } else {
-        first
-    };
-    let mut shown: String = chars[lead.min(chars.len())..]
-        .iter()
-        .take(SNIPPET_CHARS)
-        .map(|&(_, c)| if c == '\t' { ' ' } else { c })
+    let mut at = at.min(line.len());
+    while !line.is_char_boundary(at) {
+        at -= 1;
+    }
+    // The first visible character, unless the link sits in the indent.
+    let indent = line.len() - line.trim_start().len();
+    let first = if indent <= at { indent } else { 0 };
+    // Keep at most `SNIPPET_LEAD_CHARS` characters before the link.
+    let back: Vec<usize> = line[first..at]
+        .char_indices()
+        .rev()
+        .take(SNIPPET_LEAD_CHARS + 1)
+        .map(|(byte, _)| first + byte)
         .collect();
-    if lead > first {
+    let (lead, cut_before) = if back.len() > SNIPPET_LEAD_CHARS {
+        (back[SNIPPET_LEAD_CHARS - 1], true)
+    } else {
+        (first, false)
+    };
+    let mut rest = line[lead..].chars();
+    let mut shown: String = rest
+        .by_ref()
+        .take(SNIPPET_CHARS)
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .collect();
+    if cut_before {
         shown.insert(0, '…');
     }
-    if chars.len() - lead > SNIPPET_CHARS {
+    if rest.next().is_some() {
         shown.push('…');
     }
     shown
@@ -391,15 +423,15 @@ pub fn wiki_link_at(text: &str, at: usize) -> Option<(String, Option<String>)> {
 
 /// `line` with its links shown as their text (`[Meeting](m.md)` reads
 /// "Meeting", `[[Meeting|the meeting]]` reads "the meeting"), and where
-/// byte `at` of `line` ends up in it.
-fn plain_line(line: &str, at: usize) -> (String, usize) {
+/// each byte of `ats` (in ascending order) ends up in it. One pass.
+fn plain_line(line: &str, ats: &[usize]) -> (String, Vec<usize>) {
     let b = line.as_bytes();
     let mut out = String::with_capacity(line.len());
-    let mut new_at = None;
+    let mut new_ats = Vec::with_capacity(ats.len());
     let mut i = 0;
     while i < line.len() {
-        if i >= at && new_at.is_none() {
-            new_at = Some(out.len());
+        while new_ats.len() < ats.len() && i >= ats[new_ats.len()] {
+            new_ats.push(out.len());
         }
         if line[i..].starts_with("[[") {
             if let Some((end, _)) = wiki_link(line, i) {
@@ -426,8 +458,8 @@ fn plain_line(line: &str, at: usize) -> (String, usize) {
         out.push(ch);
         i += ch.len_utf8();
     }
-    let len = out.len();
-    (out, new_at.unwrap_or(len))
+    new_ats.resize(ats.len(), out.len());
+    (out, new_ats)
 }
 
 /// `path` with `.` and `..` folded away, without touching the disk.
@@ -522,6 +554,10 @@ impl NoteNames {
     /// `[[Name]]` or `[[folder/Name]]`: the note of that name, preferring
     /// one in the linking note's own folder, then the nearest by path.
     fn resolve_wiki(&self, source: &Path, name: &str) -> Option<&Path> {
+        // Never a name `wiki_link` would read back: it splits there.
+        if name.contains(WIKI_SPECIAL) {
+            return None;
+        }
         let folded = fold(name.trim());
         let folded = folded
             .strip_suffix(".md")
@@ -740,8 +776,9 @@ pub fn markdown_link_to(source_dir: &Path, target: &Path) -> String {
 /// The wiki link text the `[[` picker writes for `target` in the note at
 /// `source`: `[[Name]]`, or `[[folder/Name]]` when another note of the same
 /// name would win. `None` when no wiki link would point at `target` (a
-/// note at the top of the workspace sharing its name with a closer one);
-/// the picker writes a Markdown link then.
+/// note at the top of the workspace sharing its name with a closer one, or
+/// a name holding `#`, `|` or a bracket); the picker writes a Markdown
+/// link then.
 pub fn wiki_link_to(
     source: &Path,
     target: &Path,
@@ -753,10 +790,13 @@ pub fn wiki_link_to(
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     let target_key = fold(&normalize_path(target).to_string_lossy());
+    // `#`, `|` and brackets mean something inside `[[…]]`, so a name that
+    // holds one can't be written as a wiki link.
     let resolves = |name: &str| {
-        names
-            .resolve(source, &LinkTarget::Wiki(name.to_string()))
-            .is_some_and(|found| fold(&found.to_string_lossy()) == target_key)
+        !name.contains(WIKI_SPECIAL)
+            && names
+                .resolve(source, &LinkTarget::Wiki(name.to_string()))
+                .is_some_and(|found| fold(&found.to_string_lossy()) == target_key)
     };
     if resolves(&stem) {
         return Some(format!("[[{stem}]]"));
@@ -794,11 +834,17 @@ pub fn relative_path(from: &Path, target: &Path) -> String {
     parts.join("/")
 }
 
-/// A link destination with the characters that would end it encoded.
+/// A link destination with the characters that would end it, or change
+/// what it names, percent-encoded. [`NoteNames::resolve`] and the click
+/// handler split off `#heading` first, then decode.
 fn encode_destination(dest: &str) -> String {
     let mut out = String::with_capacity(dest.len());
     for c in dest.chars() {
         match c {
+            // `%` first, so a name that really holds `%20` reads back as
+            // written; `#` would start the heading part.
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
             ' ' => out.push_str("%20"),
             '(' => out.push_str("%28"),
             ')' => out.push_str("%29"),
@@ -1094,6 +1140,130 @@ mod tests {
         assert_eq!(wiki_link_at(text, at), Some(("Other".into(), None)));
         assert_eq!(wiki_link_at(text, text.find("see").unwrap()), None);
         assert_eq!(wiki_link_at("\\[[No]]", 4), None);
+    }
+
+    #[test]
+    fn a_wiki_link_followed_by_a_colon_is_not_a_definition() {
+        assert_eq!(targets("[[Project]]: status update"), vec![wiki("Project")]);
+        assert_eq!(targets("[a](a.md) see [b]: x"), vec![path("a.md")]);
+        // Real definitions still count, escapes included.
+        assert_eq!(targets("[ref]: other.md"), vec![path("other.md")]);
+        assert_eq!(targets("  [a\\]b]: <my note.md>"), vec![path("my note.md")]);
+        // Not definitions: a nested bracket, a blank label, a gap before `:`.
+        assert!(targets("[a[b]]: x.md").is_empty());
+        assert!(targets("[ ]: x.md").is_empty());
+        assert!(targets("[a] : x.md").is_empty());
+    }
+
+    #[test]
+    fn picker_links_round_trip_for_names_with_special_characters() {
+        let notes = [
+            "/w/Meeting #3.md",
+            "/w/sub/a|b.md",
+            "/w/sub/[draft] plan.md",
+            "/w/100% done.md",
+            "/w/My%20Note.md",
+            "/w/Q&A (old).md",
+        ];
+        let names = names(&notes);
+        let root = Path::new("/w");
+        let source = Path::new("/w/sub/s.md");
+        for target in notes {
+            let target = Path::new(target);
+            // Markdown style: read back and resolved to the same note.
+            let text = markdown_link_to(source.parent().unwrap(), target);
+            let links = note_links(&text);
+            assert_eq!(links.len(), 1, "{text}");
+            assert_eq!(&text[links[0].range.clone()], text, "{text}");
+            assert_eq!(
+                names.resolve(source, &links[0].target),
+                Some(target),
+                "{text}"
+            );
+            // The click handler cuts at `#` and decodes the same way.
+            match crate::services::link_policy::link_action(
+                match &links[0].target {
+                    LinkTarget::Path(dest) => dest,
+                    LinkTarget::Wiki(_) => unreachable!(),
+                },
+                source.parent(),
+            ) {
+                crate::services::link_policy::LinkAction::Note { path, heading } => {
+                    assert_eq!(normalize_path(&path), target, "{text}");
+                    assert_eq!(heading, None, "{text}");
+                }
+                other => panic!("{text}: {other:?}"),
+            }
+            // Wiki style: either a wiki link that resolves back, or none
+            // (the picker then writes the Markdown link above).
+            if let Some(wiki_text) = wiki_link_to(source, target, root, &names) {
+                let links = note_links(&wiki_text);
+                assert_eq!(links.len(), 1, "{wiki_text}");
+                assert_eq!(
+                    names.resolve(source, &links[0].target),
+                    Some(target),
+                    "{wiki_text}"
+                );
+            }
+        }
+        let wiki_for = |target: &str| wiki_link_to(source, Path::new(target), root, &names);
+        assert_eq!(wiki_for("/w/Meeting #3.md"), None);
+        assert_eq!(wiki_for("/w/sub/a|b.md"), None);
+        assert_eq!(wiki_for("/w/sub/[draft] plan.md"), None);
+        assert_eq!(
+            wiki_for("/w/100% done.md").as_deref(),
+            Some("[[100% done]]")
+        );
+        assert_eq!(
+            markdown_link_to(Path::new("/w"), Path::new("/w/Meeting #3.md")),
+            "[Meeting #3](Meeting%20%233.md)"
+        );
+        // A wiki name the parser would split never resolves.
+        assert_eq!(names.resolve(source, &wiki("Meeting #3")), None);
+    }
+
+    fn many_links_line(count: usize) -> String {
+        let mut line = String::with_capacity(count * 16);
+        for i in 0..count {
+            if i % 2 == 0 {
+                line.push_str(&format!("[[n{}]] ", i % 50));
+            } else {
+                line.push_str(&format!("[n](n{}.md) ", i % 50));
+            }
+        }
+        line
+    }
+
+    #[test]
+    fn one_line_with_many_links_is_indexed() {
+        let line = many_links_line(20_000);
+        let links = note_links(&line);
+        assert_eq!(links.len(), 20_000);
+        for link in [&links[0], &links[9_999], &links[19_999]] {
+            assert!(link.snippet.chars().count() <= SNIPPET_CHARS + 2);
+        }
+        assert!(
+            links[0].snippet.starts_with("n0 n n2"),
+            "{}",
+            links[0].snippet
+        );
+        assert!(links[19_999].snippet.starts_with('…'));
+        assert!(!links[19_999].snippet.ends_with('…'));
+    }
+
+    // Wall-clock limit: flaky on slow CI runners.
+    #[test]
+    #[ignore = "timing"]
+    fn one_line_with_many_links_builds_fast() {
+        use std::time::Instant;
+        let line = many_links_line(20_000);
+        let start = Instant::now();
+        let links = note_links(&line);
+        let took = start.elapsed();
+        eprintln!("20,000 links on one line: {took:?}");
+        assert_eq!(links.len(), 20_000);
+        let max_ms = if cfg!(debug_assertions) { 2_000 } else { 200 };
+        assert!(took.as_millis() < max_ms, "took {took:?}");
     }
 
     #[test]
