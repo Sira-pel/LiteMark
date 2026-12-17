@@ -2,6 +2,7 @@
 //! other notes, and to headings, are followed inside LiteMark.
 
 use super::*;
+use crate::markdown::{InlineTagKind, LineKind};
 use crate::model::outline::find_heading_anchor_in;
 
 impl LiteMarkApp {
@@ -34,10 +35,30 @@ impl LiteMarkApp {
     /// `[[Note|alias]]`) at `offset` of the active note. False when there is
     /// none there.
     pub(super) fn follow_wiki_link_at(&mut self, offset: usize, cx: &mut Context<Self>) -> bool {
-        let Some(tab) = self.active_tab() else {
+        let Some(tab) = self.active_tab_mut() else {
             return false;
         };
         if !tab.file_type.supports_markdown_features() {
+            return false;
+        }
+        let in_code_or_frontmatter = {
+            let parsed = tab.parsed();
+            parsed
+                .resolve_line_at_offset(offset, &tab.content)
+                .is_some_and(|line| {
+                    matches!(
+                        line.kind(),
+                        LineKind::CodeFence { .. }
+                            | LineKind::CodeLine
+                            | LineKind::Frontmatter { .. }
+                    ) || line.inline_pairs().any(|p| {
+                        p.kind == InlineTagKind::Code
+                            && offset >= p.inner.start
+                            && offset <= p.inner.end
+                    })
+                })
+        };
+        if in_code_or_frontmatter {
             return false;
         }
         let Some((name, heading)) = crate::model::note_links::wiki_link_at(&tab.content, offset)

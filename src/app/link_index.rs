@@ -233,14 +233,29 @@ impl LiteMarkApp {
             .filter(|file| is_indexed_note(file.file_type))
             .filter(|file| own.as_deref() != Some(file.path.as_path()))
             .collect();
+        let limit = crate::model::quick_open::MAX_NOTE_RESULTS;
         let recents: Vec<PathBuf> = if open.query.trim().is_empty() {
-            self.settings
-                .recent_notes
-                .iter()
-                .filter(|path| own.as_deref() != Some(path.as_path()))
-                .filter(|path| notes.iter().any(|file| &file.path == *path))
-                .cloned()
-                .collect()
+            let note_paths: HashSet<&Path> = notes.iter().map(|file| file.path.as_path()).collect();
+            let mut seen: HashSet<&Path> = HashSet::new();
+            let mut ordered: Vec<PathBuf> = Vec::with_capacity(notes.len().min(limit));
+            for path in &self.settings.recent_notes {
+                if ordered.len() >= limit {
+                    break;
+                }
+                let p = path.as_path();
+                if note_paths.contains(p) && seen.insert(p) {
+                    ordered.push(path.clone());
+                }
+            }
+            for file in &notes {
+                if ordered.len() >= limit {
+                    break;
+                }
+                if seen.insert(file.path.as_path()) {
+                    ordered.push(file.path.clone());
+                }
+            }
+            ordered
         } else {
             Vec::new()
         };
@@ -250,8 +265,9 @@ impl LiteMarkApp {
             &recents,
             &self.workspace.folder_path,
             &open.query,
-            crate::model::quick_open::MAX_NOTE_RESULTS,
+            limit,
         );
+        open.selected = 0;
         open.searching = false;
         open.scroll.scroll_to_item(0);
         cx.notify();
@@ -334,7 +350,10 @@ pub(crate) fn note_link_trigger(content: &str, caret: Range<usize>) -> Option<Ra
     }
     let at = caret.start;
     let before = &content[..at];
-    if !before.ends_with("[[") || before.ends_with("[[[") || before.ends_with("\\[[") {
+    if !before.ends_with("[[")
+        || before.ends_with("[[[")
+        || crate::model::note_links::is_escaped_at(before.as_bytes(), at - 2)
+    {
         return None;
     }
     let end = if content[at..].starts_with("]]") {
@@ -359,7 +378,15 @@ mod tests {
     fn trigger_skips_triple_escaped_and_selections() {
         assert_eq!(note_link_trigger("[[[]]]", 3..3), None);
         assert_eq!(note_link_trigger("\\[[]]", 3..3), None);
+        assert_eq!(note_link_trigger("\\\\\\[[]]", 5..5), None);
         assert_eq!(note_link_trigger("[[x]]", 2..3), None);
         assert_eq!(note_link_trigger("[x", 2..2), None);
+    }
+
+    #[test]
+    fn trigger_allows_even_preceding_backslashes() {
+        assert_eq!(note_link_trigger("\\\\[[", 4..4), Some(2..4));
+        assert_eq!(note_link_trigger("\\\\[[]]", 4..4), Some(2..6));
+        assert_eq!(note_link_trigger("\\\\\\\\[[", 6..6), Some(4..6));
     }
 }

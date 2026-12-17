@@ -137,7 +137,9 @@ fn typing_double_bracket_picks_a_note_and_writes_a_markdown_link() {
         app.maybe_start_note_link(cx);
         let picker = app.quick_open.as_ref().expect("the picker opens");
         assert!(picker.link.is_some());
-        // The note itself isn't offered.
+        // Other workspace notes are offered even with no other recent notes,
+        // and the note itself isn't offered.
+        assert_eq!(picker.notes.len(), 2);
         assert!(picker
             .notes
             .iter()
@@ -154,6 +156,49 @@ fn typing_double_bracket_picks_a_note_and_writes_a_markdown_link() {
             tab.content
         );
         assert_eq!(tab.caret.range, tab.content.len()..tab.content.len());
+    });
+}
+
+#[std_test]
+fn link_picker_lists_workspace_notes_when_recents_empty_and_puts_recents_first() {
+    let fixture = Fixture::new("picker-recents");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("inbox.md"), cx);
+    view.update(cx, |app, cx| {
+        // Clear recent_notes completely: workspace's other notes must still appear.
+        app.settings.recent_notes.clear();
+        type_at_end(app, "[[]]", 2);
+        app.maybe_start_note_link(cx);
+        let picker = app.quick_open.as_ref().expect("the picker opens");
+        let paths: Vec<_> = picker.notes.iter().map(|hit| hit.path.clone()).collect();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.contains(&fixture.path("projects/beta plan.md")));
+        assert!(paths.contains(&fixture.path("projects/notes.md")));
+        assert!(!paths.contains(&fixture.path("inbox.md")));
+        assert_eq!(picker.selected, 0);
+        app.close_quick_open(cx);
+
+        // When recent_notes has one other workspace note (plus own and an outside
+        // path), the matching recent appears first followed by remaining notes
+        // without duplicates.
+        app.settings.recent_notes = vec![
+            fixture.path("inbox.md"),
+            fixture.path("nonexistent.md"),
+            fixture.path("projects/notes.md"),
+            fixture.path("projects/notes.md"),
+        ];
+        app.maybe_start_note_link(cx);
+        let picker = app.quick_open.as_ref().expect("the picker opens");
+        let paths: Vec<_> = picker.notes.iter().map(|hit| hit.path.clone()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                fixture.path("projects/notes.md"),
+                fixture.path("projects/beta plan.md"),
+            ]
+        );
+        assert_eq!(picker.selected, 0);
     });
 }
 
@@ -218,6 +263,53 @@ fn ctrl_click_on_a_wiki_link_opens_the_note() {
     });
     cx.run_until_parked();
     view.update(cx, |app, _cx| {
+        assert_eq!(
+            app.active_tab().unwrap().file_path.as_deref(),
+            Some(fixture.path("projects/beta plan.md").as_path())
+        );
+    });
+}
+
+#[std_test]
+fn follow_wiki_link_ignores_code_blocks_inline_code_and_frontmatter() {
+    let fixture = Fixture::new("follow-ignore");
+    let doc = concat!(
+        "---\n",
+        "related: [[beta plan]]\n",
+        "---\n\n",
+        "Inline `[[beta plan]]` code.\n\n",
+        "```\n",
+        "[[beta plan]]\n",
+        "```\n\n",
+        "    [[beta plan]]\n\n",
+        "Real: [[[beta plan]]] and \\\\[[beta plan]]\n",
+    );
+    std::fs::write(fixture.path("projects/notes.md"), doc).unwrap();
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("projects/notes.md"), cx);
+    view.update(cx, |app, cx| {
+        let content = app.active_tab().unwrap().content.clone();
+        let positions: Vec<usize> = content.match_indices("beta plan").map(|(i, _)| i).collect();
+        assert_eq!(positions.len(), 6);
+        // Frontmatter, inline code, fenced code, indented code are all ignored.
+        assert!(!app.follow_wiki_link_at(positions[0], cx), "frontmatter");
+        assert!(!app.follow_wiki_link_at(positions[1], cx), "inline code");
+        assert!(!app.follow_wiki_link_at(positions[2], cx), "fenced code");
+        assert!(!app.follow_wiki_link_at(positions[3], cx), "indented code");
+        // Real wiki links with triple brackets work.
+        assert!(app.follow_wiki_link_at(positions[4], cx), "triple bracket");
+        assert_eq!(
+            app.active_tab().unwrap().file_path.as_deref(),
+            Some(fixture.path("projects/beta plan.md").as_path())
+        );
+    });
+    open(&view, fixture.path("projects/notes.md"), cx);
+    view.update(cx, |app, cx| {
+        let content = app.active_tab().unwrap().content.clone();
+        let positions: Vec<usize> = content.match_indices("beta plan").map(|(i, _)| i).collect();
+        // Real wiki links with even preceding backslashes work.
+        assert!(app.follow_wiki_link_at(positions[5], cx), "even backslash");
         assert_eq!(
             app.active_tab().unwrap().file_path.as_deref(),
             Some(fixture.path("projects/beta plan.md").as_path())

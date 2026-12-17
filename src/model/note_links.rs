@@ -302,8 +302,9 @@ fn label_end(line: &str, start: usize) -> Option<usize> {
 
 /// `[label]: destination` reference definition, as a link. As in
 /// CommonMark, the label ends at the first unescaped `]`, holds no other
-/// bracket and isn't blank, and a `:` follows it at once. `[[Name]]: …`
-/// is a wiki link, not a definition.
+/// bracket and isn't blank, a `:` follows it at once, and the rest of the
+/// line holds only a valid destination and an optional quoted title.
+/// `[[Name]]: …` is a wiki link, not a definition.
 fn reference_definition(line: &str, base: usize) -> Option<NoteLink> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     let b = line.as_bytes();
@@ -324,11 +325,15 @@ fn reference_definition(line: &str, base: usize) -> Option<NoteLink> {
     if b.get(close + 1) != Some(&b':') || line[indent + 1..close].trim().is_empty() {
         return None;
     }
-    let rest = line[close + 2..].trim_start();
-    let dest = match rest.strip_prefix('<') {
-        Some(inner) => inner.split('>').next()?,
-        None => rest.split([' ', '\t']).next()?,
+    let rest = line[close + 2..].trim_start_matches([' ', '\t']);
+    let (dest, after_dest) = if rest.starts_with('<') {
+        parse_angle_destination(rest)?
+    } else {
+        parse_bare_destination(rest)?
     };
+    if !is_valid_reference_tail(after_dest) {
+        return None;
+    }
     let dest = note_destination(dest)?;
     Some(NoteLink {
         target: LinkTarget::Path(dest),
@@ -337,6 +342,106 @@ fn reference_definition(line: &str, base: usize) -> Option<NoteLink> {
         col: 0,
         snippet: String::new(),
     })
+}
+
+/// Parse a `<destination>` at the start of `s`, returning `(dest, remainder)`.
+/// Requires a closing `>` and rejects unescaped `<` inside.
+fn parse_angle_destination(s: &str) -> Option<(&str, &str)> {
+    let rest = s.strip_prefix('<')?;
+    let b = rest.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                if b.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b'<' => return None,
+            b'>' => return Some((&rest[..i], &rest[i + 1..])),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Parse a bare CommonMark link destination at the start of `s`, returning
+/// `(dest, remainder)`. Rejects ASCII control characters, unbalanced
+/// parentheses, and unescaped `[` or `]`.
+fn parse_bare_destination(s: &str) -> Option<(&str, &str)> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut parens = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' => break,
+            c if c <= 0x1F || c == 0x7F => return None,
+            b'\\' => {
+                if b.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b'[' | b']' => return None,
+            b'(' => {
+                parens += 1;
+                i += 1;
+            }
+            b')' => {
+                parens = parens.checked_sub(1)?;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if i == 0 || parens != 0 {
+        return None;
+    }
+    Some((&s[..i], &s[i..]))
+}
+
+/// Whether the text after a reference definition's destination is either empty
+/// (modulo spaces/tabs) or whitespace followed by a single valid CommonMark
+/// quoted title (`"..."`, `'...'`, or `(...)`) and optional spaces/tabs.
+fn is_valid_reference_tail(after_dest: &str) -> bool {
+    if after_dest.is_empty() {
+        return true;
+    }
+    let rest = after_dest.trim_start_matches([' ', '\t']);
+    if rest.len() == after_dest.len() {
+        return false;
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    let close = match rest.as_bytes()[0] {
+        b'"' => b'"',
+        b'\'' => b'\'',
+        b'(' => b')',
+        _ => return false,
+    };
+    let b = rest.as_bytes();
+    let mut i = 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                if b.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            c if c == close => {
+                return rest[i + 1..].trim_matches([' ', '\t']).is_empty();
+            }
+            b'(' if close == b')' => return false,
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 /// A destination that may name another note: not empty, not a web or mail
@@ -387,6 +492,17 @@ fn snippet(line: &str, at: usize) -> String {
     shown
 }
 
+/// Whether byte `at` is preceded by an odd number of consecutive backslashes.
+pub(crate) fn is_escaped_at(bytes: &[u8], at: usize) -> bool {
+    bytes[..at]
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count()
+        % 2
+        == 1
+}
+
 /// The wiki link `[[Name#Heading|alias]]` around byte `at` of `text`: its
 /// note name and heading. For Ctrl+click on a wiki link.
 pub fn wiki_link_at(text: &str, at: usize) -> Option<(String, Option<String>)> {
@@ -403,8 +519,12 @@ pub fn wiki_link_at(text: &str, at: usize) -> Option<(String, Option<String>)> {
         if start > at {
             break;
         }
+        if is_escaped_at(line.as_bytes(), start) {
+            from = start + 1;
+            continue;
+        }
         if let Some((end, name)) = wiki_link(line, start) {
-            if at < end && !(start > 0 && line.as_bytes()[start - 1] == b'\\') {
+            if at < end {
                 let inner = &line[start + 2..end - 2];
                 let inner = inner.split('|').next().unwrap_or("");
                 let heading = inner
@@ -415,7 +535,7 @@ pub fn wiki_link_at(text: &str, at: usize) -> Option<(String, Option<String>)> {
             }
             from = end;
         } else {
-            from = start + 2;
+            from = start + 1;
         }
     }
     None
@@ -1237,6 +1357,37 @@ mod tests {
     }
 
     #[test]
+    fn wiki_link_at_handles_triple_brackets_and_backslash_parity() {
+        // `[[[Note]]]` matches `[[Note]]` (consistent with `links_in_line`).
+        let triple = "[[[Note]]]";
+        assert_eq!(wiki_link_at(triple, 0), None);
+        assert_eq!(
+            wiki_link_at(triple, triple.find("Note").unwrap()),
+            Some(("Note".into(), None))
+        );
+        assert_eq!(targets(triple), vec![wiki("Note")]);
+
+        // Odd preceding backslashes escape `[[`; even backslashes do not.
+        assert_eq!(wiki_link_at("\\[[Note]]", 4), None);
+        assert_eq!(wiki_link_at("\\\\\\[[Note]]", 6), None);
+        assert_eq!(wiki_link_at("\\\\[[Note]]", 5), Some(("Note".into(), None)));
+        assert_eq!(
+            wiki_link_at("\\\\\\\\[[Note]]", 7),
+            Some(("Note".into(), None))
+        );
+        assert_eq!(targets("\\\\[[Note]]"), vec![wiki("Note")]);
+        assert!(targets("\\\\\\[[Note]]").is_empty());
+
+        // `\[[[Note]]]` escapes the outer `[` and leaves `[[Note]]`.
+        let escaped_outer = "\\[[[Note]]]";
+        assert_eq!(
+            wiki_link_at(escaped_outer, escaped_outer.find("Note").unwrap()),
+            Some(("Note".into(), None))
+        );
+        assert_eq!(targets(escaped_outer), vec![wiki("Note")]);
+    }
+
+    #[test]
     fn a_wiki_link_followed_by_a_colon_is_not_a_definition() {
         assert_eq!(targets("[[Project]]: status update"), vec![wiki("Project")]);
         assert_eq!(targets("[a](a.md) see [b]: x"), vec![path("a.md")]);
@@ -1247,6 +1398,62 @@ mod tests {
         assert!(targets("[a[b]]: x.md").is_empty());
         assert!(targets("[ ]: x.md").is_empty());
         assert!(targets("[a] : x.md").is_empty());
+    }
+
+    #[test]
+    fn reference_definition_rejects_prose_and_invalid_destinations_but_keeps_valid_titles() {
+        // Prose lines starting with `[tag]:` must not swallow real links.
+        assert_eq!(targets("[Q1]: [[Roadmap]]"), vec![wiki("Roadmap")]);
+        assert_eq!(
+            targets("[TODO]: review [[Beta Plan]] and [notes](notes.md)"),
+            vec![wiki("Beta Plan"), path("notes.md")]
+        );
+        assert_eq!(targets("[ref]: [bar](bar.md)"), vec![path("bar.md")]);
+
+        // Unclosed `<...>` or unescaped `<` inside `<...>` are not valid definitions.
+        assert!(targets("[ref]: <unclosed.md").is_empty());
+        assert_eq!(targets("[ref]: <unclosed and [[Note]]"), vec![wiki("Note")]);
+        assert!(targets("[ref]: <a <b.md>").is_empty());
+        assert_eq!(targets("[ref]: <a \\<b.md>"), vec![path("a \\<b.md")]);
+
+        // Valid CommonMark reference definitions with and without titles.
+        assert_eq!(targets("[a]: a.md   \t"), vec![path("a.md")]);
+        assert_eq!(targets("[a]: a.md \"Title\""), vec![path("a.md")]);
+        assert_eq!(
+            targets("[a]: a.md \"Title with \\\"quote\\\"\"  "),
+            vec![path("a.md")]
+        );
+        assert_eq!(
+            targets("[a]: a.md 'Single \\'title\\''"),
+            vec![path("a.md")]
+        );
+        assert_eq!(targets("[a]: a.md (Paren title)"), vec![path("a.md")]);
+        assert_eq!(
+            targets("[a]: a.md (Escaped \\(paren\\) title)"),
+            vec![path("a.md")]
+        );
+        assert_eq!(
+            targets("[a]: <my note.md> \"Quoted Title\""),
+            vec![path("my note.md")]
+        );
+
+        // Invalid title tails fall back to normal scanning.
+        assert_eq!(
+            targets("[a]: a.md (nested (paren)) [[Other]]"),
+            vec![wiki("Other")]
+        );
+        assert_eq!(
+            targets("[a]: a.md \"Title\" extra [[Other]]"),
+            vec![wiki("Other")]
+        );
+        assert_eq!(
+            targets("[a]: <a.md>\"NoSpace\" [[Other]]"),
+            vec![wiki("Other")]
+        );
+        assert_eq!(
+            targets("[a]: a.md \"unclosed [[Other]]"),
+            vec![wiki("Other")]
+        );
     }
 
     #[test]
