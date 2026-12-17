@@ -29,7 +29,8 @@ const CHECKPOINT_EVERY: usize = 64;
 /// line in a block that needs more is drawn plain this frame and coloured
 /// on a later one, so one huge block never stalls a frame.
 const CATCH_UP_PER_FRAME: usize = 20_000;
-/// Drop every checkpoint past this many (about 4 MB of code lines).
+/// Most checkpoints kept in one cache; the farthest from the current line
+/// are dropped to stay within this limit.
 const CHECKPOINTS_MAX: usize = 64 * 1024;
 /// Most bytes of one line that are lexed. The rest of a longer line is
 /// drawn plain, and the state after the cap is carried to the next line.
@@ -153,6 +154,7 @@ impl CodeColorCache {
         self.checkpoints.clear();
         self.long_lines.clear();
         self.next = None;
+        self.behind = false;
     }
 
     /// Colour code line `idx` of `doc` into `out` (cleared first). Returns
@@ -197,6 +199,7 @@ impl CodeColorCache {
                 .is_some_and(|l| l.kind() == LineKind::CodeLine)
             {
                 self.checkpoints.insert(idx + 1, (Some(lang), end));
+                self.trim(idx + 1);
             }
             self.long_lines.insert(
                 idx,
@@ -265,7 +268,7 @@ impl CodeColorCache {
                 self.checkpoints.insert(k, (None, LineState::START));
                 k += CHECKPOINT_EVERY;
             }
-            self.trim();
+            self.trim(idx);
             return Some((None, LineState::START));
         };
         // Then down to `idx`, keeping a checkpoint now and then.
@@ -282,16 +285,30 @@ impl CodeColorCache {
         if at < idx {
             self.checkpoints.insert(at, (Some(lang), state));
             self.behind = true;
-            self.trim();
+            self.trim(at);
             return None;
         }
-        self.trim();
+        self.trim(idx);
         Some((Some(lang), state))
     }
 
-    fn trim(&mut self) {
-        if self.checkpoints.len() > CHECKPOINTS_MAX {
-            self.checkpoints.clear();
+    fn trim(&mut self, keep_near: usize) {
+        trim_checkpoints(&mut self.checkpoints, keep_near, CHECKPOINTS_MAX);
+    }
+}
+
+/// Keep at most `max` checkpoints, dropping those farthest from `keep_near`.
+fn trim_checkpoints<T>(checkpoints: &mut BTreeMap<usize, T>, keep_near: usize, max: usize) {
+    while checkpoints.len() > max {
+        let (Some((&first, _)), Some((&last, _))) =
+            (checkpoints.first_key_value(), checkpoints.last_key_value())
+        else {
+            break;
+        };
+        if keep_near.abs_diff(first) > keep_near.abs_diff(last) {
+            checkpoints.pop_first();
+        } else {
+            checkpoints.pop_last();
         }
     }
 }
@@ -337,6 +354,7 @@ impl RawCodeColors {
         self.long_lines.clear();
         self.next = None;
         self.line = None;
+        self.behind = false;
     }
 
     /// Spans of the code line holding the raw row that starts at byte
@@ -392,6 +410,7 @@ impl RawCodeColors {
         let next = next_line(bytes, line_end, body_end);
         if text.len() > LONG_LINE {
             self.checkpoints.insert(next, (lang, state));
+            self.trim(next);
             self.long_lines.insert(
                 line_start,
                 LongLine {
@@ -430,7 +449,10 @@ impl RawCodeColors {
         let mut walked = 0usize;
         while at < line_start {
             if walked == self.budget {
-                self.checkpoints.insert(at, (lang, state));
+                if walked > 0 {
+                    self.checkpoints.insert(at, (lang, state));
+                    self.trim(at);
+                }
                 self.budget = 0;
                 self.behind = true;
                 return None;
@@ -445,10 +467,12 @@ impl RawCodeColors {
             }
         }
         self.budget -= walked;
-        if self.checkpoints.len() > CHECKPOINTS_MAX {
-            self.checkpoints.clear();
-        }
+        self.trim(at);
         Some(state)
+    }
+
+    fn trim(&mut self, keep_near: usize) {
+        trim_checkpoints(&mut self.checkpoints, keep_near, CHECKPOINTS_MAX);
     }
 }
 
@@ -1043,5 +1067,154 @@ mod tests {
         let lens: Vec<_> = runs.iter().map(|r| (r.len, r.color == base)).collect();
         assert_eq!(lens, [(1, false), (4, true), (5, false)]);
         assert_ne!(spans_key(1, &spans, 4..14), spans_key(1, &spans, 0..4));
+    }
+
+    #[test]
+    fn clear_resets_behind_flag() {
+        let mut text = String::from("```python\n\"\"\"\n");
+        for _ in 0..(CATCH_UP_PER_FRAME + 10) {
+            text.push_str("x\n");
+        }
+        text.push_str("\"\"\" + 1\n```\n");
+
+        let doc = parse_document(&text);
+        let last = last_code_line(&doc);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        cache.begin_frame();
+        assert!(!cache.line_spans(&doc, &text, last, &mut out));
+        assert!(cache.behind);
+        cache.clear();
+        assert!(!cache.behind);
+        assert!(cache.checkpoints.is_empty());
+
+        let (_, fences) = outline_entries_and_fences_raw(&text);
+        let last_start = text.rfind("\"\"\" + 1").unwrap();
+        let mut raw = RawCodeColors::default();
+        raw.begin_frame();
+        assert!(raw.row_spans(&fences, &text, last_start, true).is_none());
+        assert!(raw.behind);
+        raw.clear();
+        assert!(!raw.behind);
+        assert!(raw.checkpoints.is_empty());
+    }
+
+    #[test]
+    fn trim_checkpoints_keeps_entries_nearest_to_target() {
+        let mut map: BTreeMap<usize, usize> = (0..10).map(|i| (i * 10, i)).collect();
+        // No-op when within cap.
+        trim_checkpoints(&mut map, 50, 10);
+        assert_eq!(map.len(), 10);
+
+        // Frontier at the high end: evict oldest keys from the front.
+        trim_checkpoints(&mut map, 90, 4);
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [60, 70, 80, 90]);
+
+        // Target at the low end: evict farthest keys from the back.
+        let mut map: BTreeMap<usize, usize> = (0..10).map(|i| (i * 10, i)).collect();
+        trim_checkpoints(&mut map, 0, 4);
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [0, 10, 20, 30]);
+
+        // Target in the middle: survives even when trimmed down to 1.
+        let mut map: BTreeMap<usize, usize> = (0..10).map(|i| (i * 10, i)).collect();
+        trim_checkpoints(&mut map, 40, 1);
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [40]);
+    }
+
+    #[test]
+    fn wysiwyg_catch_up_converges_when_checkpoints_exceed_cap() {
+        let mut text = String::with_capacity(CHECKPOINTS_MAX + (CATCH_UP_PER_FRAME + 200) * 2);
+        for _ in 0..CHECKPOINTS_MAX {
+            text.push('\n');
+        }
+        text.push_str("```python\n\"\"\"\n");
+        for _ in 0..(CATCH_UP_PER_FRAME + 100) {
+            text.push_str("x\n");
+        }
+        text.push_str("\"\"\" + 1\n```\n");
+
+        let doc = parse_document(&text);
+        let first_code = CHECKPOINTS_MAX + 1;
+        let last = last_code_line(&doc);
+        let mut cache = CodeColorCache::default();
+        for i in 0..CHECKPOINTS_MAX {
+            cache.checkpoints.insert(i, (None, LineState::START));
+        }
+
+        let mut out = Vec::new();
+        // Frame 1: exceeds CHECKPOINTS_MAX while behind, must keep frontier.
+        cache.begin_frame();
+        assert!(!cache.line_spans(&doc, &text, last, &mut out));
+        assert!(cache.behind);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+        assert!(cache
+            .checkpoints
+            .contains_key(&(first_code + CATCH_UP_PER_FRAME)));
+
+        // Frame 2: resumes from frontier and finishes monotonically.
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        assert!(!cache.behind);
+        assert_eq!(out[0].kind, TokenKind::String);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+
+        // Frame 3: checkpoints near `last` survived completion trim.
+        cache.begin_frame();
+        cache.budget = CHECKPOINT_EVERY;
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        assert!(!cache.behind);
+        assert_eq!(out[0].kind, TokenKind::String);
+    }
+
+    #[test]
+    fn raw_catch_up_converges_when_checkpoints_exceed_cap() {
+        let mut text = String::with_capacity(CHECKPOINTS_MAX + (CATCH_UP_PER_FRAME + 200) * 2);
+        for _ in 0..CHECKPOINTS_MAX {
+            text.push('\n');
+        }
+        text.push_str("```python\n\"\"\"\n");
+        for _ in 0..(CATCH_UP_PER_FRAME + 100) {
+            text.push_str("x\n");
+        }
+        text.push_str("\"\"\" + 1\n```\n");
+
+        let (_, fences) = outline_entries_and_fences_raw(&text);
+        let body_start = fences[0].open_end as usize;
+        let last_start = text.rfind("\"\"\" + 1").unwrap();
+        let mut cache = RawCodeColors::default();
+        for i in 0..CHECKPOINTS_MAX {
+            cache
+                .checkpoints
+                .insert(i, (Lang::Python, LineState::START));
+        }
+
+        // Frame 1: trims while behind and preserves catch-up frontier.
+        cache.begin_frame();
+        assert!(cache.row_spans(&fences, &text, last_start, true).is_none());
+        assert!(cache.behind);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+        assert!(
+            cache
+                .checkpoints
+                .range((body_start + 1)..last_start)
+                .next_back()
+                .is_some(),
+            "expected frontier checkpoint to survive trim"
+        );
+
+        // Frame 2: resumes from frontier and finishes monotonically.
+        cache.begin_frame();
+        let (_, spans) = cache.row_spans(&fences, &text, last_start, true).unwrap();
+        assert_eq!(spans[0].kind, TokenKind::String);
+        assert!(!cache.behind);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+
+        // Frame 3: checkpoints near `last_start` survived completion trim so
+        // repainting doesn't restart from byte 0.
+        cache.begin_frame();
+        cache.budget = CHECKPOINT_EVERY;
+        let (_, spans) = cache.row_spans(&fences, &text, last_start, true).unwrap();
+        assert_eq!(spans[0].kind, TokenKind::String);
+        assert!(!cache.behind);
     }
 }

@@ -921,12 +921,12 @@ impl LayoutCache {
     /// use them). `reset` keeps their capacity for reuse; this frees it. The
     /// next WYSIWYG layout rebuilds them from scratch.
     fn release_wysiwyg(&mut self) {
+        self.code.clear();
         if self.lines.capacity() == 0 && self.estimate.slots.capacity() == 0 {
             return;
         }
         self.lines = crate::fxhash::FxHashMap::default();
         self.estimate = HeightEstimates::default();
-        self.code.clear();
         // No parse has this generation, so `keep_for` starts over.
         self.generation = u64::MAX;
     }
@@ -1056,6 +1056,8 @@ impl EditorPaint {
         self.total_height = px(0.0);
         self.painted_generation = u64::MAX;
         self.layout_cache.redrawn_for = None;
+        self.layout_cache.code.behind = false;
+        self.layout_cache.raw_code.behind = false;
         self.checkbox_hits.clear();
         self.code_copy_hits.clear();
         self.pictures.clear();
@@ -2590,6 +2592,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         paint_borrow.layout_cache.keep_for(&self.parsed);
         let estimated_height = if self.view_mode == ViewMode::Wysiwyg {
             paint_borrow.layout_cache.raw_rows = None;
+            paint_borrow.layout_cache.raw_code.clear();
             let cache = &mut paint_borrow.layout_cache;
             let est_content_w = cache.content_width;
             let font_size = self.font_size;
@@ -5779,7 +5782,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             }
             paint.table_width_cache = std::mem::take(&mut prepaint.table_width_cache);
             paint.layout_cache = std::mem::take(&mut prepaint.layout_cache);
-            if paint.layout_cache.code.behind || paint.layout_cache.raw_code.behind {
+            let code_behind = match self.view_mode {
+                ViewMode::Wysiwyg => paint.layout_cache.code.behind,
+                ViewMode::Raw => paint.layout_cache.raw_code.behind,
+            };
+            if code_behind {
                 // A huge code block is still being caught up: colour more of
                 // it on the next frame.
                 let entity = self.entity.clone();
