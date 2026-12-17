@@ -734,10 +734,14 @@ impl NoteNames {
         }
         let name = name.trim();
         let folded = fold(name);
-        let folded = folded
-            .strip_suffix(".md")
-            .or_else(|| folded.strip_suffix(".markdown"))
-            .unwrap_or(&folded);
+        // `[[plan.md]]` names that file even beside a `plan.markdown`.
+        let (folded, ext) = match folded.strip_suffix(".md") {
+            Some(stem) => (stem, Some("md")),
+            None => match folded.strip_suffix(".markdown") {
+                Some(stem) => (stem, Some("markdown")),
+                None => (folded.as_str(), None),
+            },
+        };
         let (folder, stem) = match folded.rsplit_once('/') {
             Some((folder, stem)) => (Some(folder), stem),
             None => (None, folded),
@@ -754,6 +758,12 @@ impl NoteNames {
                     dir == folder || dir.ends_with(&format!("/{folder}"))
                 }),
                 None => true,
+            })
+            .filter(|path| {
+                ext.is_none_or(|ext| {
+                    path.extension()
+                        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+                })
             })
             .min_by_key(|path| {
                 // Count the steps up to the common ancestor and back down.
@@ -873,18 +883,24 @@ fn add_backlinks(
     links: &[NoteLink],
     names: &NoteNames,
 ) {
-    let mut last = None;
     for link in links {
         let Some(target) = names.resolve(source, &link.target) else {
             continue;
         };
-        // A note's links to itself aren't backlinks, and one line that
-        // links twice to the same note is listed once.
-        if target == source || last == Some((target, link.line)) {
+        // A note's links to itself aren't backlinks.
+        if target == source {
             continue;
         }
-        last = Some((target, link.line));
         let list = by_target.entry(target.to_path_buf()).or_default();
+        // One line that links to the same note more than once is listed
+        // once, even with other links between. A source's links are added
+        // together, so its earlier row for the line is the last one.
+        if list
+            .last()
+            .is_some_and(|b| b.source == source && b.line == link.line)
+        {
+            continue;
+        }
         if list.len() >= MAX_BACKLINKS {
             continue;
         }
@@ -1702,5 +1718,28 @@ mod tests {
             targets("[a](a.md 'x') [b](b.md (y))"),
             vec![path("a.md"), path("b.md")]
         );
+    }
+
+    #[test]
+    fn an_explicit_extension_picks_that_file() {
+        let names = names(&["/w/plan.md", "/w/plan.markdown"]);
+        let source = Path::new("/w/a.md");
+        let resolve = |name: &str| names.resolve(source, &wiki(name)).map(Path::to_path_buf);
+        assert_eq!(resolve("plan.md"), Some(PathBuf::from("/w/plan.md")));
+        assert_eq!(
+            resolve("plan.markdown"),
+            Some(PathBuf::from("/w/plan.markdown"))
+        );
+    }
+
+    #[test]
+    fn one_line_linking_a_note_twice_is_one_backlink() {
+        let names = names(&["/w/alpha.md", "/w/beta.md", "/w/a.md"]);
+        let source = PathBuf::from("/w/a.md");
+        let mut by_target = HashMap::new();
+        let links = note_links("Compare [[alpha]] with [[beta]], then update [[alpha]].\n");
+        add_backlinks(&mut by_target, &source, &links, &names);
+        assert_eq!(by_target[Path::new("/w/alpha.md")].len(), 1);
+        assert_eq!(by_target[Path::new("/w/beta.md")].len(), 1);
     }
 }

@@ -176,7 +176,14 @@ impl LiteMarkApp {
             };
             let line_start =
                 crate::model::quick_open::line_start_offset(&tab.content, link.line as usize + 1);
-            let mut offset = (line_start + link.col as usize).min(tab.content.len());
+            // The line may have got shorter since the index read it: stay
+            // on it rather than run into the next one.
+            let rest = &tab.content[line_start..];
+            let line_end = line_start
+                + rest
+                    .find('\n')
+                    .map_or(rest.len(), |i| i - usize::from(rest[..i].ends_with('\r')));
+            let mut offset = (line_start + link.col as usize).min(line_end);
             while !tab.content.is_char_boundary(offset) {
                 offset -= 1;
             }
