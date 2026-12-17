@@ -45,6 +45,8 @@ LiteMark is written in Rust on [GPUI](https://github.com/zed-industries/zed/tree
 ### 📄 Big files stay usable
 LiteMark is tested with notes of several megabytes, up to about 15 MB and 80,000 blocks, in both raw and WYSIWYG view. Off-screen content is not laid out or painted, and long runs of lines are styled line by line so typing stays responsive. Paste in a long log, a book draft or a data dump and keep working.
 
+Check it on your own machine: **Settings → Run speed test** opens a generated 15 MB note, scrolls through it, switches views, jumps through the outline, searches and types, then shows how long each step took. **Show speed overlay** keeps frame time, fps and memory in the corner while you work, and `litemark --speed-test` prints the results in a terminal.
+
 ### 📁 Your folder stays clean
 Notes are ordinary `.md` files, and LiteMark keeps its own settings in your system's app-config folder, so your notes folder holds only your notes. Pasted or dropped images are saved to an `assets/` folder next to the note and linked with standard Markdown, so every other editor can read them too.
 

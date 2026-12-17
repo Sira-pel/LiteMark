@@ -43,6 +43,7 @@ mod render;
 mod scroll;
 mod sidebar;
 mod sidebar_clipboard;
+mod speed_test;
 mod tabs;
 
 pub(crate) use quick_open::QuickOpen;
@@ -237,6 +238,17 @@ pub struct LiteMarkApp {
     /// discard, workspace delete/move). The next render tells
     /// `note_image_cache` to release pictures no open tab references.
     pub(crate) closed_tab_ids: Vec<String>,
+    /// The speed test's meter and tour; `None` unless the test or its
+    /// overlay is on, so normal frames pay one check.
+    speed_probe: Option<Rc<RefCell<speed_test::SpeedProbe>>>,
+    /// The results card after a speed test.
+    speed_report: Option<speed_test::SpeedReport>,
+    /// The test note may be open: delete it once its tab is gone.
+    speed_note_open: bool,
+    /// Size of the note the speed test generates (smaller in tests).
+    speed_note_bytes: usize,
+    /// Folder the test note is written to (one per test in tests).
+    speed_note_dir: PathBuf,
     /// Error toast queued when a deferred tab fails synchronous load on
     /// activation; flushed by `ensure_active_tab_loaded`.
     pending_deferred_toast: Option<String>,
@@ -800,6 +812,11 @@ impl LiteMarkApp {
             editor_paint: Rc::new(RefCell::new(EditorPaint::default())),
             note_image_cache: crate::ui::note_images::NoteImageCache::new(cx),
             closed_tab_ids: Vec::new(),
+            speed_probe: None,
+            speed_report: None,
+            speed_note_open: false,
+            speed_note_bytes: crate::speed_test::NOTE_BYTES,
+            speed_note_dir: crate::speed_test::note_dir(),
             pending_deferred_toast: None,
             deferred_loading_tab: None,
             selection_words: None,
@@ -1029,6 +1046,11 @@ impl LiteMarkApp {
             editor_paint: Rc::new(RefCell::new(EditorPaint::default())),
             note_image_cache: crate::ui::note_images::NoteImageCache::new(cx),
             closed_tab_ids: Vec::new(),
+            speed_probe: None,
+            speed_report: None,
+            speed_note_open: false,
+            speed_note_bytes: crate::speed_test::NOTE_BYTES,
+            speed_note_dir: crate::speed_test::note_dir(),
             pending_deferred_toast: None,
             deferred_loading_tab: None,
             selection_words: None,
@@ -1269,6 +1291,10 @@ mod table_drag_handler_tests;
 #[cfg(test)]
 #[path = "viewport_culling_tests.rs"]
 mod viewport_culling_tests;
+
+#[cfg(test)]
+#[path = "speed_test_app_tests.rs"]
+mod speed_test_app_tests;
 
 #[cfg(all(test, feature = "heap-count", not(feature = "mimalloc")))]
 #[path = "memory_bench_tests.rs"]

@@ -134,6 +134,8 @@ impl LiteMarkApp {
             self.menu_open_submenu_ix = None;
         } else if self.show_about_modal {
             self.show_about_modal = false;
+        } else if self.speed_report.is_some() {
+            self.speed_report = None;
         } else if self.show_shortcuts_modal {
             self.show_shortcuts_modal = false;
         } else if self.show_pdf_export_modal {

@@ -14,6 +14,7 @@ mod markdown;
 mod model;
 mod services;
 mod single_instance;
+mod speed_test;
 mod theme;
 mod ui;
 
@@ -245,11 +246,23 @@ fn write_crash_report(dir: &std::path::Path, report: &str) -> std::io::Result<()
 fn main() {
     install_crash_log();
     let args: Vec<String> = env::args().collect();
-    let initial_file = args.get(1).map(PathBuf::from).filter(|p| p.exists());
+    // `litemark --speed-test` runs the built-in speed test, prints the
+    // results and quits. It runs beside an open LiteMark instead of handing
+    // over to it.
+    let speed_test = args.iter().skip(1).any(|arg| arg == "--speed-test");
+    let initial_file = args
+        .get(1)
+        .filter(|_| !speed_test)
+        .map(PathBuf::from)
+        .filter(|p| p.exists());
     // A file opened while LiteMark is already running goes to that window.
-    let incoming = match single_instance::claim(initial_file.as_deref()) {
-        single_instance::Claim::HandedOff => return,
-        single_instance::Claim::Primary(rx) => rx,
+    let incoming = if speed_test {
+        None
+    } else {
+        match single_instance::claim(initial_file.as_deref()) {
+            single_instance::Claim::HandedOff => return,
+            single_instance::Claim::Primary(rx) => rx,
+        }
     };
 
     Application::new()
@@ -524,6 +537,9 @@ fn main() {
                     std::process::exit(1);
                 }
             };
+            if speed_test {
+                let _ = window.update(cx, |app, _, cx| app.start_speed_test(true, cx));
+            }
             // Files other launches hand over open as tabs here.
             if let Some(incoming) = incoming {
                 // A thread blocks on the handover channel and wakes the UI
