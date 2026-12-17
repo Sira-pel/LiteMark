@@ -1,0 +1,244 @@
+//! Linked notes: the `[[` picker writes a link, the background index finds
+//! the notes that link here, and Ctrl+click follows a wiki link.
+
+use super::*;
+use crate::model::note_links::Backlink;
+use crate::model::settings::LinkStyle;
+use gpui::TestAppContext;
+
+// `use gpui::*` in this crate re-exports a `test` attribute that is not
+// the std one. Pin the std one so these stay ordinary unit tests.
+use ::core::prelude::v1::test as std_test;
+
+/// A temp workspace with a few notes, removed on drop.
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "litemark-linked-notes-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        std::fs::write(
+            root.join("inbox.md"),
+            "Today: see [the plan](projects/beta%20plan.md).\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("projects").join("beta plan.md"),
+            "No headings here, just text.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("projects").join("notes.md"),
+            "# Notes\n\nLinks to [[beta plan#Next steps|the plan]] too.\n",
+        )
+        .unwrap();
+        Self { root }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn app_in<'a>(
+    fixture: &Fixture,
+    cx: &'a mut TestAppContext,
+) -> (Entity<LiteMarkApp>, &'a mut gpui::VisualTestContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("", cx));
+    view.update(cx, |app, cx| {
+        app.workspace = scan_workspace_dir(&fixture.root, true).into();
+        app.refresh_workspace_ids();
+        app.start_link_index(cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn open(view: &Entity<LiteMarkApp>, path: PathBuf, cx: &mut gpui::VisualTestContext) {
+    view.update(cx, |app, cx| app.open_recent(path, cx));
+    cx.run_until_parked();
+}
+
+/// Type `text` at the end of the active note with the caret after it.
+fn type_at_end(app: &mut LiteMarkApp, text: &str, caret_back: usize) {
+    let tab = app.active_tab_mut().unwrap();
+    let end = tab.content.len();
+    tab.edit(end..end, text);
+    tab.caret.move_to(end + text.len() - caret_back);
+    tab.refresh_cursor();
+}
+
+#[std_test]
+fn the_index_lists_the_notes_that_link_here() {
+    let fixture = Fixture::new("index");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("projects/beta plan.md"), cx);
+    view.update(cx, |app, _cx| {
+        let back: Vec<Backlink> = app.active_backlinks().to_vec();
+        let sources: Vec<_> = back.iter().map(|b| b.source.clone()).collect();
+        assert_eq!(
+            sources,
+            vec![fixture.path("inbox.md"), fixture.path("projects/notes.md")]
+        );
+        assert_eq!(back[0].snippet, "Today: see the plan.");
+        assert_eq!((back[1].line, back[1].col), (2, 9));
+        // No headings, but notes link here: the card still shows.
+        assert!(app.outline_visible());
+    });
+}
+
+#[std_test]
+fn a_saved_link_shows_up_after_the_next_build() {
+    let fixture = Fixture::new("save");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    let alpha = fixture.path("alpha.md");
+    std::fs::write(&alpha, "[[notes]]\n").unwrap();
+    view.update(cx, |app, cx| {
+        app.links.note_saved(&alpha);
+        app.workspace = scan_workspace_dir(&fixture.root, true).into();
+        app.refresh_workspace_ids();
+        app.start_link_index(cx);
+    });
+    cx.run_until_parked();
+    open(&view, fixture.path("projects/notes.md"), cx);
+    view.update(cx, |app, _cx| {
+        assert!(app.links.is_idle());
+        let sources: Vec<_> = app
+            .active_backlinks()
+            .iter()
+            .map(|b| b.source.clone())
+            .collect();
+        assert_eq!(sources, vec![alpha.clone()]);
+    });
+}
+
+#[std_test]
+fn typing_double_bracket_picks_a_note_and_writes_a_markdown_link() {
+    let fixture = Fixture::new("picker");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("inbox.md"), cx);
+    view.update(cx, |app, cx| {
+        type_at_end(app, "Next: [[]]", 2);
+        app.maybe_start_note_link(cx);
+        let picker = app.quick_open.as_ref().expect("the picker opens");
+        assert!(picker.link.is_some());
+        // The note itself isn't offered.
+        assert!(picker
+            .notes
+            .iter()
+            .all(|hit| hit.path != fixture.path("inbox.md")));
+
+        app.quick_open_query_changed("bplan".into(), cx);
+        app.quick_open_activate(None, cx);
+        assert!(app.quick_open.is_none());
+        let tab = app.active_tab().unwrap();
+        assert!(
+            tab.content
+                .ends_with("Next: [beta plan](projects/beta%20plan.md)"),
+            "{}",
+            tab.content
+        );
+        assert_eq!(tab.caret.range, tab.content.len()..tab.content.len());
+    });
+}
+
+#[std_test]
+fn tab_switches_the_picker_to_wiki_links() {
+    let fixture = Fixture::new("wiki");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("projects/notes.md"), cx);
+    view.update(cx, |app, cx| {
+        type_at_end(app, "[[", 0);
+        app.maybe_start_note_link(cx);
+        app.quick_open_switch_mode(cx);
+        assert_eq!(app.settings.link_style, LinkStyle::Wiki);
+        app.quick_open_query_changed("inbox".into(), cx);
+        app.quick_open_activate(None, cx);
+        let tab = app.active_tab().unwrap();
+        assert!(tab.content.ends_with("[[inbox]]"), "{}", tab.content);
+    });
+}
+
+#[std_test]
+fn an_edit_while_the_picker_is_open_cancels_the_link() {
+    let fixture = Fixture::new("stale");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("inbox.md"), cx);
+    view.update(cx, |app, cx| {
+        type_at_end(app, "[[]]", 2);
+        app.maybe_start_note_link(cx);
+        type_at_end(app, "x", 0);
+        let before = app.active_tab().unwrap().content.clone();
+        app.quick_open_activate(None, cx);
+        assert_eq!(app.active_tab().unwrap().content, before);
+    });
+}
+
+#[std_test]
+fn brackets_in_code_do_not_open_the_picker() {
+    let fixture = Fixture::new("code");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("inbox.md"), cx);
+    view.update(cx, |app, cx| {
+        type_at_end(app, "\n```\nlet a = b[[]]", 2);
+        app.maybe_start_note_link(cx);
+        assert!(app.quick_open.is_none());
+    });
+}
+
+#[std_test]
+fn ctrl_click_on_a_wiki_link_opens_the_note() {
+    let fixture = Fixture::new("follow");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("projects/notes.md"), cx);
+    view.update(cx, |app, cx| {
+        let content = app.active_tab().unwrap().content.clone();
+        // Plain text is not a link: nothing happens.
+        assert!(!app.follow_wiki_link_at(content.find("Notes").unwrap(), cx));
+        assert!(app.follow_wiki_link_at(content.find("the plan").unwrap(), cx));
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, _cx| {
+        assert_eq!(
+            app.active_tab().unwrap().file_path.as_deref(),
+            Some(fixture.path("projects/beta plan.md").as_path())
+        );
+    });
+}
+
+#[std_test]
+fn the_card_draws_the_linked_from_list() {
+    let fixture = Fixture::new("render");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("projects/beta plan.md"), cx);
+    view.update(cx, |app, cx| {
+        app.outline_open = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Drawing the card with its backlinks must not panic, and keeps it open.
+    view.update(cx, |app, _cx| {
+        assert!(app.outline_expanded());
+        assert_eq!(app.active_backlinks().len(), 2);
+    });
+}

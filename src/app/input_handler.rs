@@ -443,6 +443,10 @@ impl EntityInputHandler for LiteMarkApp {
                         tab.refresh_cursor();
                     }
                     self.refresh_find();
+                    if ch == '[' {
+                        // A second `[` opens the note picker for a link.
+                        self.maybe_start_note_link(cx);
+                    }
                     window.refresh();
                     cx.notify();
                     return;
@@ -454,6 +458,9 @@ impl EntityInputHandler for LiteMarkApp {
             tab.insert_text_in_mode(range, text, mode);
         }
         self.refresh_find();
+        if text == "[" {
+            self.maybe_start_note_link(cx);
+        }
         window.refresh();
         cx.notify();
     }

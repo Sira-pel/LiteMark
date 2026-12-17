@@ -46,6 +46,16 @@ pub enum ContentAlignment {
     Left,
 }
 
+/// How a link picked from the `[[` note picker is written into the note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LinkStyle {
+    /// `[Note title](relative/path.md)`: plain Markdown every editor reads.
+    #[default]
+    Markdown,
+    /// `[[Note title]]`: shorter, read by LiteMark and wiki-style editors.
+    Wiki,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PdfPageSize {
     #[default]
@@ -194,6 +204,9 @@ pub struct EditorSettings {
     pub base_font_size: f32,
     #[serde(default)]
     pub content_alignment: ContentAlignment,
+    /// How links picked from the `[[` note picker are written.
+    #[serde(default)]
+    pub link_style: LinkStyle,
     /// Workspace folders used before, most recent first (never the current one).
     #[serde(default)]
     pub recent_folders: Vec<PathBuf>,
@@ -246,6 +259,7 @@ impl Default for EditorSettings {
             word_wrap: true,
             base_font_size: 17.0,
             content_alignment: ContentAlignment::Centered,
+            link_style: LinkStyle::Markdown,
             recent_folders: Vec::new(),
             workspace_folder: None,
             check_for_updates: true,

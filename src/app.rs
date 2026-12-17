@@ -34,6 +34,7 @@ mod file_ops;
 mod find;
 mod input_handler;
 mod key_bindings;
+mod link_index;
 mod menus;
 mod note_assets;
 mod note_links;
@@ -329,6 +330,8 @@ pub struct LiteMarkApp {
     pub quick_open_field: Entity<LineField>,
     /// Number of the content search that may still report back.
     quick_open_epoch: Arc<AtomicU64>,
+    /// Which notes link to which, built in the background.
+    pub(crate) links: link_index::LinkState,
     pub pending_create_focus: bool,
     pub field_owns_keys: bool,
     pub field_focus: TextInput,
@@ -855,6 +858,7 @@ impl LiteMarkApp {
             quick_open: None,
             quick_open_field,
             quick_open_epoch: Arc::new(AtomicU64::new(0)),
+            links: Default::default(),
             pending_create_focus: false,
             field_owns_keys: false,
             field_focus: TextInput::Editor,
@@ -1084,6 +1088,7 @@ impl LiteMarkApp {
             quick_open: None,
             quick_open_field: Self::dummy_line_field(cx, "quick-open-field"),
             quick_open_epoch: Arc::new(AtomicU64::new(0)),
+            links: Default::default(),
             pending_create_focus: false,
             field_owns_keys: false,
             field_focus: TextInput::Editor,
@@ -1356,6 +1361,9 @@ mod sidebar_clipboard_tests;
 #[path = "tab_restore_tests.rs"]
 mod tab_restore_tests;
 
+#[cfg(test)]
+#[path = "linked_notes_tests.rs"]
+mod linked_notes_tests;
 #[cfg(test)]
 #[path = "quick_open_tests.rs"]
 mod quick_open_tests;

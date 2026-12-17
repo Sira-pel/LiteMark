@@ -248,6 +248,13 @@ impl LiteMarkApp {
                     }
                     self.show_toast(format!("Saved {title}"), cx);
                 }
+                // Saving may have added or removed links: read this note
+                // again for the backlinks, in the background.
+                if crate::model::note_links::is_indexed_note(FileType::from_filename(
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                )) {
+                    self.links.note_saved(path);
+                }
             }
             AsyncSave::Conflict(deleted) => {
                 if still_there {

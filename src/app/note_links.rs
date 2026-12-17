@@ -30,6 +30,44 @@ impl LiteMarkApp {
         cx.notify();
     }
 
+    /// Ctrl/Cmd+click on a wiki link (`[[Note]]`, `[[Note#Heading]]`,
+    /// `[[Note|alias]]`) at `offset` of the active note. False when there is
+    /// none there.
+    pub(super) fn follow_wiki_link_at(&mut self, offset: usize, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.active_tab() else {
+            return false;
+        };
+        if !tab.file_type.supports_markdown_features() {
+            return false;
+        }
+        let Some((name, heading)) = crate::model::note_links::wiki_link_at(&tab.content, offset)
+        else {
+            return false;
+        };
+        let source = tab
+            .file_path
+            .clone()
+            .unwrap_or_else(|| self.workspace.folder_path.join("untitled.md"));
+        let target = crate::model::note_links::LinkTarget::Wiki(name.clone());
+        let found = self
+            .links
+            .index
+            .names()
+            .resolve(&source, &target)
+            .map(Path::to_path_buf);
+        match found {
+            Some(path) => {
+                let heading = heading.map(|h| crate::model::outline::heading_slug(&h));
+                self.open_note_link(path, heading, cx);
+            }
+            None => self.show_error(format!(
+                "No note named \u{201c}{name}\u{201d} in this workspace yet."
+            )),
+        }
+        cx.notify();
+        true
+    }
+
     /// Open the note at `path` in a tab (or switch to it), then scroll to
     /// `heading` when the link named one.
     fn open_note_link(&mut self, path: PathBuf, heading: Option<String>, cx: &mut Context<Self>) {
