@@ -4353,6 +4353,25 @@ fn math_spans_follow_dollar_rules() {
 }
 
 #[test]
+fn a_rejected_formula_keeps_the_enclosing_style_and_link() {
+    let styled = |input: &str, piece: &str| {
+        let doc = parse_document(input);
+        let line = doc.resolve_line(0, input);
+        let at = input.find(piece).unwrap();
+        let base = line.source_start();
+        line.styled_segments()
+            .iter()
+            .find(|s| s.source(base).contains(&at))
+            .copied()
+            .unwrap_or_else(|| panic!("no segment over {piece:?} in {input:?}"))
+    };
+    let seg = styled("**between $5 and$10**", "5 and");
+    assert!(seg.bold() && !seg.math());
+    let seg = styled("[$x$5](https://example.com)", "x$");
+    assert!(seg.is_link() && !seg.math());
+}
+
+#[test]
 fn math_source_stays_visible_and_unstyled() {
     let input = "Sum $a_1 + b_2 \\{x\\}$ and *em*";
     let doc = parse_document(input);

@@ -4053,11 +4053,8 @@ pub(super) fn parse_inline_with_pulldown(
                 }
                 // `$5 and $10` style text: a closing `$` right before a digit
                 // doesn't close a formula, so the pair stays plain text.
-                if matches!(math, pulldown_cmark::Event::InlineMath(_))
-                    && !crate::markdown::math::closes_inline_math(input.as_bytes().get(range.end))
-                {
-                    continue;
-                }
+                let rejected = matches!(math, pulldown_cmark::Event::InlineMath(_))
+                    && !crate::markdown::math::closes_inline_math(input.as_bytes().get(range.end));
                 // A formula keeps its source visible (the editor draws it over
                 // a gap once rendered), so nothing inside it is markup: no
                 // emphasis from `_`, no hidden escape backslashes. A formula
@@ -4065,7 +4062,23 @@ pub(super) fn parse_inline_with_pulldown(
                 let one_line = input
                     .get(range.start..range.end)
                     .is_some_and(|raw| !raw.contains(['\n', '\r']));
-                if one_line && abs_end > abs_start {
+                if (rejected || !one_line) && abs_end > abs_start {
+                    // Plain text, but still inside any enclosing bold, italic,
+                    // strike, underline or link, like a `Text` event.
+                    styled_segments.push(RawStyledSegment {
+                        source: abs_start..abs_end,
+                        bold: !bold_stack.is_empty(),
+                        italic: !italic_stack.is_empty(),
+                        underline: !underline_stack.is_empty(),
+                        strike: strike_stack.iter().any(Option::is_some),
+                        highlight: false,
+                        code: false,
+                        math: false,
+                        link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
+                    });
+                    continue;
+                }
+                if abs_end > abs_start {
                     blocked_ranges.push(abs_start..abs_end);
                     scratch.math_spans.push(abs_start..abs_end);
                     styled_segments.push(RawStyledSegment {

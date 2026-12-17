@@ -987,5 +987,18 @@ mod tests {
             assert_eq!(export_to_plaintext(text).trim(), text);
         }
         assert_eq!(export_to_plaintext("*See* $a*b*c$").trim(), "See $a*b*c$");
+        // A formula over lines in a quote leaves its `> ` markers out.
+        let plain = export_to_plaintext("> $$\n> x^2\n> $$\n");
+        assert!(!plain.contains("\n>"), "{plain:?}");
+        assert!(plain.contains("x^2"), "{plain:?}");
+    }
+
+    #[test]
+    fn highlights_around_formulas_close() {
+        for text in ["==$x$==", "==foo $x$==", "==$x$ foo=="] {
+            let html = markdown_to_html_body(text);
+            assert!(html.contains("<mark>"), "{text:?}: {html}");
+            assert!(!html.contains("=="), "{text:?}: {html}");
+        }
     }
 }

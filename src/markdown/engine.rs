@@ -301,7 +301,10 @@ pub(crate) fn apply_highlights<'a>(
                     } else if idx > 0 {
                         match &items[idx - 1].0 {
                             Event::End(t) if is_inline_end(t) => Some(')'),
-                            Event::Code(_) | Event::InlineHtml(_) => Some(')'),
+                            Event::Code(_)
+                            | Event::InlineHtml(_)
+                            | Event::InlineMath(_)
+                            | Event::DisplayMath(_) => Some(')'),
                             Event::Text(prev) => prev.chars().next_back(),
                             _ => None,
                         }
@@ -314,7 +317,10 @@ pub(crate) fn apply_highlights<'a>(
                     } else if idx + 1 < items.len() {
                         match &items[idx + 1].0 {
                             Event::Start(t) if is_inline_start(t) => Some('('),
-                            Event::Code(_) | Event::InlineHtml(_) => Some('('),
+                            Event::Code(_)
+                            | Event::InlineHtml(_)
+                            | Event::InlineMath(_)
+                            | Event::DisplayMath(_) => Some('('),
                             Event::Text(next) => next.chars().next(),
                             _ => None,
                         }
@@ -428,7 +434,20 @@ pub(crate) fn parse_export_events<'a>(
             _ => false,
         };
         if literal {
-            *event = Event::Text(CowStr::Borrowed(&body[range.clone()]));
+            let raw = &body[range.clone()];
+            // A formula over several lines inside a blockquote or list has its
+            // `> ` markers and indentation in the raw range, so rebuild it
+            // from the formula text, which has them stripped.
+            let text = if raw.contains(['\n', '\r']) {
+                match event {
+                    Event::InlineMath(tex) => CowStr::from(format!("${tex}$")),
+                    Event::DisplayMath(tex) => CowStr::from(format!("$${tex}$$")),
+                    _ => CowStr::Borrowed(raw),
+                }
+            } else {
+                CowStr::Borrowed(raw)
+            };
+            *event = Event::Text(text);
         }
     }
     (body, events)

@@ -251,6 +251,16 @@ fn a_math_code_block_is_one_formula_off_the_caret() {
 }
 
 #[std_test]
+fn a_caret_on_the_line_below_a_math_block_leaves_it_drawn() {
+    let doc = "```math\nx^2\n```\nafter\n";
+    let body = doc.find("x^2").unwrap();
+    let after = doc.find("after").unwrap();
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, after);
+    assert!(!has_row_at(&view, &cx, body));
+}
+
+#[std_test]
 fn other_code_blocks_and_broken_or_unclosed_math_blocks_stay_code() {
     let doc = "```rust\nlet x = 1;\n```\n```math\n\\frac{a}\n```\ntext\n```math\nx^2\n";
     let (view, mut cx) = harness(doc);

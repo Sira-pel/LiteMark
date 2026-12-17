@@ -2642,8 +2642,11 @@ impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
                             close_line.kind(),
                             LineKind::CodeFence { opening: false, .. }
                         );
-                    let touched =
-                        self.selection.start <= close.end && self.selection.end >= open.start;
+                    // `close.end` includes the line ending (it is the next
+                    // line's start), so use the closing line's own end: a caret
+                    // on the line below the fence must not expand it.
+                    let touched = self.selection.start <= close_line.source_end()
+                        && self.selection.end >= open_line.source_start();
                     if !is_math || !closed || touched {
                         continue;
                     }
