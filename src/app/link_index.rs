@@ -9,7 +9,7 @@ use super::*;
 use crate::markdown::{InlineTagKind, LineKind};
 use crate::model::note_links::{
     build_link_index, is_indexed_note, markdown_link_to, normalize_path, wiki_link_to, Backlink,
-    LinkIndex,
+    LinkIndex, NoteNames,
 };
 use std::collections::HashSet;
 use std::time::Instant;
@@ -21,6 +21,11 @@ const MAX_INDEXED_BYTES: u64 = crate::model::quick_open::MAX_SEARCH_BYTES;
 /// The link index and the state of its next build.
 pub(crate) struct LinkState {
     pub index: Arc<LinkIndex>,
+    /// The workspace's notes as of the last scan, kept in step with the
+    /// file list rather than the background build, so following a
+    /// `[[link]]` or writing one never resolves against another workspace
+    /// or misses a note just created or renamed.
+    names: NoteNames,
     /// The workspace changed (scan, save): build again at the next frame.
     wanted: bool,
     running: bool,
@@ -34,6 +39,7 @@ impl Default for LinkState {
     fn default() -> Self {
         Self {
             index: Arc::default(),
+            names: NoteNames::default(),
             // Build once at startup.
             wanted: true,
             running: false,
@@ -44,9 +50,27 @@ impl Default for LinkState {
 }
 
 impl LinkState {
-    /// The workspace's files changed: rebuild in the background.
-    pub fn invalidate(&mut self) {
+    /// The workspace's files changed: take its notes' names now and
+    /// rebuild the backlinks in the background.
+    pub fn invalidate(&mut self, files: &[crate::model::WorkspaceFile]) {
+        self.names = NoteNames::new(
+            files
+                .iter()
+                .filter(|file| is_indexed_note(file.file_type))
+                .map(|file| file.path.as_path()),
+        );
         self.wanted = true;
+    }
+
+    /// The workspace's notes, for resolving and writing wiki links.
+    pub fn names(&self) -> &NoteNames {
+        &self.names
+    }
+
+    /// Another workspace was opened: the old backlinks don't apply to it.
+    pub fn reset(&mut self) {
+        self.index = Arc::default();
+        self.force.clear();
     }
 
     /// A note was written: read it again at the next build.
@@ -302,7 +326,7 @@ impl LiteMarkApp {
             .clone()
             .unwrap_or_else(|| root.join("untitled.md"));
         let wiki = match self.settings.link_style {
-            LinkStyle::Wiki => wiki_link_to(&source, target, root, self.links.index.names()),
+            LinkStyle::Wiki => wiki_link_to(&source, target, root, self.links.names()),
             LinkStyle::Markdown => None,
         };
         Some(wiki.unwrap_or_else(|| markdown_link_to(source.parent().unwrap_or(root), target)))

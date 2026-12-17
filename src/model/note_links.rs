@@ -54,6 +54,9 @@ pub struct NoteLink {
 /// links and wiki links, outside code. Web links, mail links, pictures and
 /// links to a heading of the same note are left out.
 pub fn note_links(text: &str) -> Vec<NoteLink> {
+    // An opened note drops its byte order mark, so offsets and columns are
+    // taken without it too; it would also hide a fence on the first line.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
     let mut line_start = 0usize;
@@ -273,10 +276,38 @@ fn inline_link(line: &str, start: usize) -> Option<(usize, String)> {
         }
         (line[j..k.min(line.len())].to_string(), k)
     };
-    // An optional title, then the closing paren.
-    let close = line.get(k..)?.find(')')? + k;
-    k = close + 1;
-    Some((k, dest))
+    // An optional title (`"..."`, `'...'` or `(...)`), then the closing
+    // paren. Anything else means this is no link, so a later one on the
+    // line isn't swallowed and a `)` inside the title doesn't end it.
+    let skip_space = |mut k: usize| {
+        while matches!(b.get(k), Some(b' ' | b'\t')) {
+            k += 1;
+        }
+        k
+    };
+    let had_space = b.get(k).is_some_and(|&c| c == b' ' || c == b'\t');
+    k = skip_space(k);
+    if b.get(k) != Some(&b')') {
+        let closer = match b.get(k) {
+            Some(b'"') if had_space => b'"',
+            Some(b'\'') if had_space => b'\'',
+            Some(b'(') if had_space => b')',
+            _ => return None,
+        };
+        k += 1;
+        loop {
+            match *b.get(k)? {
+                b'\\' => k += 2,
+                c if c == closer => break,
+                _ => k += 1,
+            }
+        }
+        k = skip_space(k + 1);
+        if b.get(k) != Some(&b')') {
+            return None;
+        }
+    }
+    Some((k + 1, dest))
 }
 
 /// The `]` that closes the label opened by the `[` at `start`.
@@ -588,11 +619,15 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     for part in path.components() {
         match part {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
+            // Only a named folder cancels a `..`: a leading `..` stays
+            // (`../../a.md`), and `..` at the root stays at the root.
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir | Component::CurDir) => out.push(".."),
+            },
             other => out.push(other.as_os_str()),
         }
     }
@@ -810,11 +845,6 @@ impl LinkIndex {
         self.by_target = by_target;
     }
 
-    /// The workspace notes the index knows.
-    pub fn names(&self) -> &NoteNames {
-        &self.names
-    }
-
     /// Notes that link to `target`, ordered by note path then line.
     pub fn backlinks(&self, target: &Path) -> &[Backlink] {
         self.names
@@ -913,7 +943,12 @@ pub fn markdown_link_to(source_dir: &Path, target: &Path) -> String {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let dest = relative_path(source_dir, target);
+    let mut dest = relative_path(source_dir, target);
+    // `Notes: Q4.md` would read as a `Notes:` URL (or `a:b.md` as a drive
+    // path), which isn't indexed and won't open: `./` keeps it a file.
+    if !Path::new(&dest).is_absolute() && dest.split('/').next().is_some_and(|s| s.contains(':')) {
+        dest.insert_str(0, "./");
+    }
     format!("[{}]({})", escape_label(&title), encode_destination(&dest))
 }
 
@@ -1591,6 +1626,68 @@ mod tests {
         assert_eq!(
             wiki_link_to(other, Path::new("/w/work/plan.md"), root, &names).as_deref(),
             Some("[[work/plan]]")
+        );
+    }
+
+    #[test]
+    fn markdown_link_to_a_name_with_a_colon_stays_a_file() {
+        let link = markdown_link_to(Path::new("/w"), Path::new("/w/Notes: Q4.md"));
+        assert_eq!(link, "[Notes: Q4](./Notes:%20Q4.md)");
+        assert_eq!(targets(&link), vec![path("./Notes:%20Q4.md")]);
+        assert_eq!(
+            markdown_link_to(Path::new("/w"), Path::new("/w/a:b/c.md")),
+            "[c](./a:b/c.md)"
+        );
+        assert_eq!(
+            markdown_link_to(Path::new("/w/sub"), Path::new("/w/a:b.md")),
+            "[a:b](../a:b.md)"
+        );
+    }
+
+    #[test]
+    fn normalize_path_keeps_leading_parents_and_the_root() {
+        assert_eq!(
+            normalize_path(Path::new("../../a.md")),
+            PathBuf::from("../../a.md")
+        );
+        assert_eq!(
+            normalize_path(Path::new("a/../../b.md")),
+            PathBuf::from("../b.md")
+        );
+        assert_eq!(
+            normalize_path(Path::new("/w/../../w/b.md")),
+            PathBuf::from("/w/b.md")
+        );
+        assert_eq!(
+            normalize_path(Path::new("/w/./x/../b.md")),
+            PathBuf::from("/w/b.md")
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_hides_no_fence_and_shifts_no_column() {
+        let text = "\u{feff}```\n[[Inside]]\n```\n[[After]]\n";
+        assert_eq!(targets(text), vec![wiki("After")]);
+        let links = note_links("\u{feff}See [[Plan]]\n");
+        assert_eq!((links[0].line, links[0].col), (0, 4));
+    }
+
+    #[test]
+    fn inline_link_needs_a_title_or_its_closing_paren() {
+        assert_eq!(
+            targets("Check [item](unclosed \u{2014} see [real](real.md)"),
+            vec![path("real.md")]
+        );
+        let text = "[plan](plan.md \"v1 (final)\") and [[Next]]";
+        let links = note_links(text);
+        assert_eq!(
+            &text[links[0].range.clone()],
+            "[plan](plan.md \"v1 (final)\")"
+        );
+        assert_eq!(links[1].target, wiki("Next"));
+        assert_eq!(
+            targets("[a](a.md 'x') [b](b.md (y))"),
+            vec![path("a.md"), path("b.md")]
         );
     }
 }

@@ -72,7 +72,6 @@ impl LiteMarkApp {
         let target = crate::model::note_links::LinkTarget::Wiki(name.clone());
         let found = self
             .links
-            .index
             .names()
             .resolve(&source, &target)
             .map(Path::to_path_buf);
