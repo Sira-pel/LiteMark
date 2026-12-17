@@ -575,7 +575,9 @@ impl NoteNames {
             None => (None, folded),
         };
         let candidates = self.by_name.get(stem)?;
-        let source_dir = source.parent().map(|dir| fold(&dir.to_string_lossy()));
+        let source_dir = fold(&source.parent()?.to_string_lossy());
+        let source_dir = Path::new(&source_dir);
+        let source_depth = source_dir.components().count();
         let best = candidates
             .iter()
             .filter(|path| match folder {
@@ -586,13 +588,17 @@ impl NoteNames {
                 None => true,
             })
             .min_by_key(|path| {
-                let dir = path.parent().map(|dir| fold(&dir.to_string_lossy()));
-                let same = dir == source_dir;
-                (
-                    !same,
-                    path.components().count(),
-                    fold(&path.to_string_lossy()),
-                )
+                // Count the steps up to the common ancestor and back down.
+                // Prefer shallower paths, then alphabetical order, on ties.
+                let key = fold(&path.to_string_lossy());
+                let dir = Path::new(&key).parent().unwrap_or(Path::new(""));
+                let depth = dir.components().count();
+                let shared = source_dir
+                    .components()
+                    .zip(dir.components())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                (source_depth + depth - 2 * shared, depth, key)
             })
             .map(PathBuf::as_path)?;
         // A folded path can name multiple real files. Accept a unique exact
@@ -1012,6 +1018,30 @@ mod tests {
         assert_eq!(
             names.resolve(Path::new("/w/s.md"), &wiki("x/plan")),
             Some(Path::new("/w/work/deep/x/plan.md"))
+        );
+    }
+
+    #[test]
+    fn wiki_names_prefer_the_shortest_walk_from_the_source_folder() {
+        let source = Path::new("/notes/client/work/home.md");
+        let notes = names(&[
+            "/notes/Plan.md",
+            "/notes/client/Plan.md",
+            "/notes/other/Plan.md",
+            "/notes/Ideas.md",
+            "/notes/client/work/drafts/Ideas.md",
+        ]);
+        assert_eq!(
+            notes.resolve(source, &wiki("Plan")),
+            Some(Path::new("/notes/client/Plan.md"))
+        );
+        assert_eq!(
+            notes.resolve(source, &wiki("Ideas")),
+            Some(Path::new("/notes/client/work/drafts/Ideas.md"))
+        );
+        assert_eq!(
+            notes.resolve(source, &wiki("other/Plan")),
+            Some(Path::new("/notes/other/Plan.md"))
         );
     }
 

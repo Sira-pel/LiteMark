@@ -51,6 +51,10 @@ impl LinkState {
 
     /// A note was written: read it again at the next build.
     pub fn note_saved(&mut self, path: &Path) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !is_indexed_note(FileType::from_filename(&name)) {
+            return;
+        }
         self.force.insert(normalize_path(path));
         self.wanted = true;
     }

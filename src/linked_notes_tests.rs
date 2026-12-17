@@ -242,3 +242,28 @@ fn the_card_draws_the_linked_from_list() {
         assert_eq!(app.active_backlinks().len(), 2);
     });
 }
+
+#[std_test]
+fn save_on_close_updates_backlinks() {
+    let fixture = Fixture::new("review-save-close");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    let target = fixture.path("projects/notes.md");
+    let source = fixture.path("inbox.md");
+    open(&view, target.clone(), cx);
+    open(&view, source.clone(), cx);
+    view.update(cx, |app, cx| {
+        type_at_end(app, "[[notes]]", 0);
+        app.handle_close_tab(app.active_tab_id.clone());
+        app.answer_prompt("Save", cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(std::fs::read_to_string(&source)
+        .unwrap()
+        .contains("[[notes]]"));
+    open(&view, target, cx);
+    view.update(cx, |app, _| {
+        assert!(app.active_backlinks().iter().any(|b| b.source == source));
+    });
+}
