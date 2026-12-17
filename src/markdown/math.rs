@@ -345,7 +345,7 @@ mod tests {
                 );
                 assert!(raster.baseline <= raster.height, "{latex}");
                 assert!(
-                    raster.rgba.chunks_exact(4).any(|p| p[3] > 0),
+                    raster.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
                     "{latex}: nothing drawn"
                 );
                 let svg = r

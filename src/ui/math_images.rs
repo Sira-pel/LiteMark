@@ -134,7 +134,7 @@ impl MathImageCache {
             let raster = renderer().raster(&latex, mode, px_per_em, color).ok()?;
             let mut pixels = raster.rgba;
             // GPUI textures are BGRA.
-            for p in pixels.chunks_exact_mut(4) {
+            for p in pixels.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
             let buffer = image::RgbaImage::from_raw(raster.width, raster.height, pixels)?;
