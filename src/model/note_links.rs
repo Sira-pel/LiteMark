@@ -498,8 +498,8 @@ fn folded_stem(path: &Path) -> Option<String> {
 /// The workspace's notes, by path and by name, for resolving link targets.
 #[derive(Debug, Default, Clone)]
 pub struct NoteNames {
-    /// Each note's own path, keyed by its case-folded path.
-    by_path: HashMap<String, PathBuf>,
+    /// Case-insensitive lookup is a fallback. Different files can share a key.
+    by_path: HashMap<String, Vec<PathBuf>>,
     /// Notes keyed by case-folded name without extension. Several notes
     /// can share a name in different folders.
     by_name: HashMap<String, Vec<PathBuf>>,
@@ -513,7 +513,11 @@ impl NoteNames {
             if let Some(stem) = folded_stem(&path) {
                 names.by_name.entry(stem).or_default().push(path.clone());
             }
-            names.by_path.insert(fold(&path.to_string_lossy()), path);
+            names
+                .by_path
+                .entry(fold(&path.to_string_lossy()))
+                .or_default()
+                .push(path);
         }
         names
     }
@@ -546,9 +550,11 @@ impl NoteNames {
     }
 
     fn lookup(&self, path: &Path) -> Option<&Path> {
-        self.by_path
-            .get(&fold(&path.to_string_lossy()))
-            .map(PathBuf::as_path)
+        let matches = self.by_path.get(&fold(&path.to_string_lossy()))?;
+        match matches.as_slice() {
+            [only] => Some(only),
+            _ => matches.iter().find(|p| *p == path).map(PathBuf::as_path),
+        }
     }
 
     /// `[[Name]]` or `[[folder/Name]]`: the note of that name, preferring
@@ -558,7 +564,8 @@ impl NoteNames {
         if name.contains(WIKI_SPECIAL) {
             return None;
         }
-        let folded = fold(name.trim());
+        let name = name.trim();
+        let folded = fold(name);
         let folded = folded
             .strip_suffix(".md")
             .or_else(|| folded.strip_suffix(".markdown"))
@@ -569,7 +576,7 @@ impl NoteNames {
         };
         let candidates = self.by_name.get(stem)?;
         let source_dir = source.parent().map(|dir| fold(&dir.to_string_lossy()));
-        candidates
+        let best = candidates
             .iter()
             .filter(|path| match folder {
                 Some(folder) => path.parent().is_some_and(|dir| {
@@ -587,7 +594,19 @@ impl NoteNames {
                     fold(&path.to_string_lossy()),
                 )
             })
-            .map(PathBuf::as_path)
+            .map(PathBuf::as_path)?;
+        // A folded path can name multiple real files. Accept a unique exact
+        // spelling, including any folder the author specified, or let the
+        // picker fall back to a Markdown path.
+        let variants = self.by_path.get(&fold(&best.to_string_lossy()))?;
+        if variants.len() == 1 {
+            return Some(best);
+        }
+        let mut exact = variants
+            .iter()
+            .filter(|path| path.ends_with(name) || path.with_extension("").ends_with(name));
+        let found = exact.next()?;
+        exact.next().is_none().then_some(found.as_path())
     }
 }
 
@@ -632,8 +651,8 @@ pub struct SourceLinks {
 pub struct LinkIndex {
     /// Every indexed note's own links, by its path.
     pub sources: HashMap<PathBuf, SourceLinks>,
-    /// Backlinks by the case-folded path of the note they point at.
-    by_target: HashMap<String, Vec<Backlink>>,
+    /// Backlinks by the exact workspace path of the resolved note.
+    by_target: HashMap<PathBuf, Vec<Backlink>>,
     /// The workspace notes the links were resolved against.
     names: NoteNames,
 }
@@ -654,7 +673,7 @@ impl LinkIndex {
     /// Recompute every backlink from the stored links.
     pub fn relink(&mut self) {
         let names = &self.names;
-        let mut by_target: HashMap<String, Vec<Backlink>> = HashMap::new();
+        let mut by_target: HashMap<PathBuf, Vec<Backlink>> = HashMap::new();
         // Visit sources in a fixed order, so the list doesn't reshuffle
         // between builds.
         let mut sources: Vec<(&PathBuf, &SourceLinks)> = self.sources.iter().collect();
@@ -672,32 +691,31 @@ impl LinkIndex {
 
     /// Notes that link to `target`, ordered by note path then line.
     pub fn backlinks(&self, target: &Path) -> &[Backlink] {
-        self.by_target
-            .get(&fold(&normalize_path(target).to_string_lossy()))
+        self.names
+            .lookup(&normalize_path(target))
+            .and_then(|path| self.by_target.get(path))
             .map_or(&[], Vec::as_slice)
     }
 }
 
 fn add_backlinks(
-    by_target: &mut HashMap<String, Vec<Backlink>>,
+    by_target: &mut HashMap<PathBuf, Vec<Backlink>>,
     source: &Path,
     links: &[NoteLink],
     names: &NoteNames,
 ) {
-    let source_key = fold(&source.to_string_lossy());
-    let mut last: Option<(String, u32)> = None;
+    let mut last = None;
     for link in links {
         let Some(target) = names.resolve(source, &link.target) else {
             continue;
         };
-        let key = fold(&target.to_string_lossy());
         // A note's links to itself aren't backlinks, and one line that
         // links twice to the same note is listed once.
-        if key == source_key || last.as_ref() == Some(&(key.clone(), link.line)) {
+        if target == source || last == Some((target, link.line)) {
             continue;
         }
-        last = Some((key.clone(), link.line));
-        let list = by_target.entry(key).or_default();
+        last = Some((target, link.line));
+        let list = by_target.entry(target.to_path_buf()).or_default();
         if list.len() >= MAX_BACKLINKS {
             continue;
         }
@@ -789,14 +807,14 @@ pub fn wiki_link_to(
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let target_key = fold(&normalize_path(target).to_string_lossy());
+    let target_key = normalize_path(target);
     // `#`, `|` and brackets mean something inside `[[…]]`, so a name that
     // holds one can't be written as a wiki link.
     let resolves = |name: &str| {
         !name.contains(WIKI_SPECIAL)
             && names
                 .resolve(source, &LinkTarget::Wiki(name.to_string()))
-                .is_some_and(|found| fold(&found.to_string_lossy()) == target_key)
+                .is_some_and(|found| found == target_key)
     };
     if resolves(&stem) {
         return Some(format!("[[{stem}]]"));
@@ -1001,6 +1019,52 @@ mod tests {
         SourceLinks {
             stamp: None,
             links: Arc::new(note_links(text)),
+        }
+    }
+
+    #[test]
+    fn case_distinct_notes_keep_their_own_links_and_backlinks() {
+        let root = Path::new("/notes");
+        let source = root.join("home.md");
+        let upper = root.join("Plan.md");
+        let lower = root.join("plan.md");
+        for targets in [[&upper, &lower], [&lower, &upper]] {
+            let names = NoteNames::new(targets.map(PathBuf::as_path));
+            for target in targets {
+                let text = wiki_link_to(&source, target, root, &names)
+                    .unwrap_or_else(|| markdown_link_to(root, target));
+                assert_eq!(
+                    names.resolve(&source, &note_links(&text)[0].target),
+                    Some(target.as_path()),
+                    "{text}"
+                );
+            }
+            assert_eq!(names.resolve(&source, &wiki("PLAN")), None);
+            let sources = HashMap::from([
+                (source.clone(), entry("[p](plan.md)")),
+                (lower.clone(), entry("[[Plan]]")),
+            ]);
+            let index = LinkIndex::from_sources(sources, names);
+            assert_eq!(index.backlinks(&upper).len(), 1);
+            assert_eq!(index.backlinks(&upper)[0].source, lower);
+            assert_eq!(index.backlinks(&lower).len(), 1);
+            assert_eq!(index.backlinks(&lower)[0].source, source);
+        }
+    }
+
+    #[test]
+    fn ambiguous_stem_needs_an_explicit_extension() {
+        let root = Path::new("/notes");
+        let source = root.join("home.md");
+        let names = names(&["/notes/plan.md", "/notes/plan.MD"]);
+        assert_eq!(names.resolve(&source, &wiki("plan")), None);
+        for target in [root.join("plan.md"), root.join("plan.MD")] {
+            let text = wiki_link_to(&source, &target, root, &names)
+                .unwrap_or_else(|| markdown_link_to(root, &target));
+            assert_eq!(
+                names.resolve(&source, &note_links(&text)[0].target),
+                Some(target.as_path())
+            );
         }
     }
 
