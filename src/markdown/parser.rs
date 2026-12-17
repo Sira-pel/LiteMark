@@ -618,6 +618,9 @@ pub const STYLE_STRIKE: u8 = 1 << 3;
 pub const STYLE_CODE: u8 = 1 << 4;
 pub const STYLE_LINK: u8 = 1 << 5;
 pub const STYLE_HIGHLIGHT: u8 = 1 << 6;
+/// A math formula (`$x$` or `$$x$$`): the segment covers the whole span,
+/// dollar signs included, and its text stays visible as source.
+pub const STYLE_MATH: u8 = 1 << 7;
 
 /// Compact line-relative styled segment (`12 B`, `Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +659,11 @@ impl StyledSegment {
     #[inline]
     pub const fn code(&self) -> bool {
         (self.flags & STYLE_CODE) != 0
+    }
+
+    #[inline]
+    pub const fn math(&self) -> bool {
+        (self.flags & STYLE_MATH) != 0
     }
 
     #[inline]
@@ -705,6 +713,7 @@ pub(super) struct RawStyledSegment {
     pub(super) strike: bool,
     pub(super) highlight: bool,
     pub(super) code: bool,
+    pub(super) math: bool,
     pub(super) link_url: Option<Arc<str>>,
 }
 
@@ -717,6 +726,7 @@ impl RawStyledSegment {
             && !self.strike
             && !self.highlight
             && !self.code
+            && !self.math
             && self.link_url.is_none()
     }
 }
@@ -1638,6 +1648,9 @@ impl ResolvedInline {
             if seg.code {
                 flags |= STYLE_CODE;
             }
+            if seg.math {
+                flags |= STYLE_MATH;
+            }
             let link_index = if let Some(url) = seg.link_url {
                 flags |= STYLE_LINK;
                 if seg.source.end > seg.source.start {
@@ -1827,6 +1840,74 @@ impl ResolvedLine {
     #[inline]
     pub fn substitutions(&self) -> &[LineSubstitution] {
         self.inline.as_deref().map_or(&[], |i| &i.substitutions)
+    }
+
+    /// Document-absolute source ranges of the formulas on this line
+    /// (`$x$` or `$$x$$`, dollar signs included), in order.
+    pub fn math_spans(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let base = self.line.source_start();
+        self.styled_segments()
+            .iter()
+            .filter(|s| s.math())
+            .map(move |s| s.source(base))
+    }
+
+    /// This line with each `(source range, replacement)` shown as one atomic
+    /// unit, the way an HTML entity is: the editor puts a gap there and draws
+    /// a rendered formula in it. Ranges that overlap hidden markup or another
+    /// substitution are left as they are.
+    pub fn with_display_gaps(
+        &self,
+        content: &str,
+        gaps: &[(std::ops::Range<usize>, Box<str>)],
+    ) -> ResolvedLine {
+        let base = self.line.source_start();
+        let Some(raw_line) = content.get(self.line.source()) else {
+            return self.clone();
+        };
+        let mut scratch = [LineRange::new(0, 0); 1];
+        let hidden: Vec<LineRange> = self.hidden_ranges_slice(&mut scratch).to_vec();
+        let mut subs: Vec<LineSubstitution> = self.substitutions().to_vec();
+        let mut added = false;
+        for (range, replacement) in gaps {
+            if range.start < base || range.end > self.line.source_end() || range.is_empty() {
+                continue;
+            }
+            let rel = LineRange::from_rel((range.start - base)..(range.end - base));
+            let overlaps = |r: &LineRange| r.start < rel.end && rel.start < r.end;
+            if hidden.iter().any(overlaps) || subs.iter().any(|s| overlaps(&s.range)) {
+                continue;
+            }
+            subs.push(LineSubstitution {
+                range: rel,
+                replacement: replacement.clone(),
+            });
+            added = true;
+        }
+        if !added {
+            return self.clone();
+        }
+        subs.sort_by_key(|s| s.range.start);
+        let display = build_display(raw_line, self.line.prefix_len as usize, &hidden, &subs);
+        let mut inline = match self.inline.as_deref() {
+            Some(inl) => inl.clone(),
+            None => ResolvedInline {
+                content_end: self.content_end(),
+                prefix_hidden: self.prefix_hidden(),
+                hidden_ranges: Box::default(),
+                inline_pairs: Box::default(),
+                display_text_owned: None,
+                styled_segments: Box::default(),
+                link_hits: None,
+                substitutions: Box::default(),
+            },
+        };
+        inline.display_text_owned = display;
+        inline.substitutions = subs.into_boxed_slice();
+        ResolvedLine {
+            line: self.line,
+            inline: Some(Arc::new(inline)),
+        }
     }
 
     /// If `offset` sits strictly inside or at the right edge of a substitution
@@ -3247,6 +3328,8 @@ pub(super) struct InlineScratch {
     rebuilt: Vec<RawStyledSegment>,
     code_inner_tmp: Vec<std::ops::Range<usize>>,
     code_inner: Vec<std::ops::Range<usize>>,
+    /// Source ranges of formulas found on the line being parsed.
+    math_spans: Vec<std::ops::Range<usize>>,
     prefixed_buf: String,
 }
 
@@ -3267,6 +3350,7 @@ impl InlineScratch {
         self.rebuilt.clear();
         self.code_inner_tmp.clear();
         self.code_inner.clear();
+        self.math_spans.clear();
     }
 
     fn clear_table(&mut self) {
@@ -3347,7 +3431,7 @@ fn parse_inline_syntax_inner(
 }
 
 /// Byte classification for fast inline-syntax pre-check:
-/// 0 = plain byte, 1 = immediate trigger (`*`, `_`, `` ` ``, `[`, `<`, `\`),
+/// 0 = plain byte, 1 = immediate trigger (`*`, `_`, `` ` ``, `[`, `<`, `\`, `$`),
 /// 2 = `=`, 3 = `~`, 4 = `&`, 5 = `;`, 6 = `]` (cross-line link closer).
 const INLINE_BYTE_CLASS: [u8; 256] = {
     let mut table = [0u8; 256];
@@ -3357,6 +3441,7 @@ const INLINE_BYTE_CLASS: [u8; 256] = {
     table[b'[' as usize] = 1;
     table[b'<' as usize] = 1;
     table[b'\\' as usize] = 1;
+    table[b'$' as usize] = 1;
     table[b'=' as usize] = 2;
     table[b'~' as usize] = 3;
     table[b'&' as usize] = 4;
@@ -3530,6 +3615,7 @@ pub(super) fn parse_inline_with_pulldown(
     };
     let mut options = pulldown_cmark::Options::empty();
     options.insert(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
+    options.insert(pulldown_cmark::Options::ENABLE_MATH);
     // Use the same bracket precedence as export while borrowing the document's
     // reference definitions. A link inside a label takes precedence over an
     // enclosing reference, and brackets in HTML or code are treated atomically.
@@ -3593,6 +3679,7 @@ pub(super) fn parse_inline_with_pulldown(
                                 strike: strike_stack.iter().any(Option::is_some),
                                 highlight: false,
                                 code: false,
+                                math: false,
                                 link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                             });
                         }
@@ -3666,6 +3753,7 @@ pub(super) fn parse_inline_with_pulldown(
                             strike: strike_stack.iter().any(Option::is_some),
                             highlight: false,
                             code: false,
+                            math: false,
                             link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                         });
                     }
@@ -3704,6 +3792,7 @@ pub(super) fn parse_inline_with_pulldown(
                                 strike: strike_stack.iter().any(Option::is_some),
                                 highlight: false,
                                 code: false,
+                                math: false,
                                 link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                             });
                         }
@@ -3765,6 +3854,7 @@ pub(super) fn parse_inline_with_pulldown(
                             strike: false,
                             highlight: false,
                             code: false,
+                            math: false,
                             link_url: Some(Arc::clone(&last_link.url)),
                         });
                     }
@@ -3818,6 +3908,7 @@ pub(super) fn parse_inline_with_pulldown(
                         strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: true,
+                        math: false,
                         link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                     });
                 }
@@ -3849,7 +3940,35 @@ pub(super) fn parse_inline_with_pulldown(
                         strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: false,
+                        math: false,
                         link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
+                    });
+                }
+            }
+            pulldown_cmark::Event::InlineMath(_) | pulldown_cmark::Event::DisplayMath(_) => {
+                if let Some(last_link) = link_stack.last_mut() {
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
+                }
+                // A formula keeps its source visible (the editor draws it over
+                // a gap once rendered), so nothing inside it is markup: no
+                // emphasis from `_`, no hidden escape backslashes. A formula
+                // that runs over a line break stays plain text.
+                let one_line = input
+                    .get(range.start..range.end)
+                    .is_some_and(|raw| !raw.contains(['\n', '\r']));
+                if one_line && abs_end > abs_start {
+                    blocked_ranges.push(abs_start..abs_end);
+                    scratch.math_spans.push(abs_start..abs_end);
+                    styled_segments.push(RawStyledSegment {
+                        source: abs_start..abs_end,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        strike: false,
+                        highlight: false,
+                        code: false,
+                        math: true,
+                        link_url: None,
                     });
                 }
             }
@@ -3905,7 +4024,8 @@ pub(super) fn parse_inline_with_pulldown(
             inline_pairs
                 .iter()
                 .filter(|p| p.kind == InlineTagKind::Code)
-                .map(|p| p.inner.clone()),
+                .map(|p| p.inner.clone())
+                .chain(scratch.math_spans.iter().cloned()),
         );
         merge_ranges_into(&mut scratch.code_inner_tmp, &mut scratch.code_inner);
         let code_inner = &scratch.code_inner;
@@ -4107,6 +4227,7 @@ fn plain_styled_with_kind(range: std::ops::Range<usize>, kind: InlineTagKind) ->
         strike: false,
         highlight: false,
         code: false,
+        math: false,
         link_url: None,
     };
     apply_inline_tag_kind(&mut seg, kind);

@@ -824,6 +824,7 @@ impl LiteMarkApp {
             focus: self.focus_handle.clone(),
             paint: self.editor_paint.clone(),
             note_image_cache: self.note_image_cache.clone(),
+            math_cache: self.math_cache.clone(),
             content_key,
             last_edit,
             parsed,

@@ -4316,3 +4316,66 @@ fn highlight_inline_parsing_and_nesting() {
         .iter()
         .any(|s| s.highlight()));
 }
+
+fn math_texts(input: &str) -> Vec<String> {
+    let doc = parse_document(input);
+    let mut out = Vec::new();
+    for idx in 0..doc.lines.len() {
+        let line = doc.resolve_line(idx, input);
+        out.extend(line.math_spans().map(|r| input[r].to_string()));
+    }
+    out
+}
+
+#[test]
+fn math_spans_follow_dollar_rules() {
+    assert_eq!(
+        math_texts("Euler: $e^{i\\pi}+1=0$ done"),
+        ["$e^{i\\pi}+1=0$"]
+    );
+    assert_eq!(math_texts("$$\\int_0^1 x\\,dx$$"), ["$$\\int_0^1 x\\,dx$$"]);
+    assert_eq!(math_texts("a $x$ and $y_1$"), ["$x$", "$y_1$"]);
+    // Prices and escaped dollars are not formulas.
+    assert!(math_texts("It costs $5 and $10 today").is_empty());
+    assert!(math_texts("Pay \\$5 or \\$6").is_empty());
+    assert!(math_texts("a $ b $ c").is_empty());
+    // Code keeps its dollars.
+    assert!(math_texts("run `echo $HOME$` now").is_empty());
+    assert!(math_texts("```\n$x$\n```").is_empty());
+    assert!(math_texts("    $x$ indented code").len() <= 1);
+}
+
+#[test]
+fn math_source_stays_visible_and_unstyled() {
+    let input = "Sum $a_1 + b_2 \\{x\\}$ and *em*";
+    let doc = parse_document(input);
+    let line = doc.resolve_line(0, input);
+    // Underscores make no italics and escape backslashes stay in the text.
+    assert_eq!(line.display_text(input), "Sum $a_1 + b_2 \\{x\\}$ and em");
+    let math: Vec<_> = line.styled_segments().iter().filter(|s| s.math()).collect();
+    assert_eq!(math.len(), 1);
+    assert!(!line
+        .styled_segments()
+        .iter()
+        .any(|s| s.italic() && input[s.source(0)].contains("1 + b")));
+}
+
+#[test]
+fn display_gaps_replace_a_formula_atomically() {
+    let input = "x $a^2$ y";
+    let doc = parse_document(input);
+    let line = doc.resolve_line(0, input);
+    let span = line.math_spans().next().unwrap();
+    let gapped = line.with_display_gaps(input, &[(span.clone(), "\u{2007}\u{2007}".into())]);
+    assert_eq!(gapped.display_text(input), "x \u{2007}\u{2007} y");
+    // Offsets inside the formula snap to its edges.
+    assert_eq!(gapped.source_to_display(span.start), 2);
+    assert_eq!(
+        gapped.source_to_display(span.end),
+        2 + "\u{2007}\u{2007}".len()
+    );
+    assert_eq!(gapped.display_to_source(1), 1);
+    assert_eq!(gapped.display_to_source(gapped.display_len()), input.len());
+    // The original line is untouched.
+    assert_eq!(line.display_text(input), input);
+}

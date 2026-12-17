@@ -385,9 +385,12 @@ pub(crate) fn apply_highlights<'a>(
 }
 
 /// Standard `pulldown-cmark` options for LiteMark's export pipelines.
-pub(crate) fn export_pulldown_options(footnotes: bool) -> Options {
+pub(crate) fn export_pulldown_options(footnotes: bool, math: bool) -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
+    if math {
+        options.insert(Options::ENABLE_MATH);
+    }
     if footnotes {
         options.insert(Options::ENABLE_FOOTNOTES);
     }
@@ -402,13 +405,17 @@ pub(crate) fn export_pulldown_options(footnotes: bool) -> Options {
 ///
 /// Returns `(body_without_frontmatter, events)` where every event's byte range
 /// indexes into `body_without_frontmatter`.
+///
+/// With `math`, `$...$` and `$$...$$` come out as math events; without it
+/// they stay text, as plain-text and PDF export show formulas.
 pub(crate) fn parse_export_events<'a>(
     markdown: &'a str,
     footnotes: bool,
     emit_highlight_html: bool,
+    math: bool,
 ) -> (&'a str, Vec<(Event<'a>, Range<usize>)>) {
     let body = strip_frontmatter(markdown);
-    let options = export_pulldown_options(footnotes);
+    let options = export_pulldown_options(footnotes, math);
     let raw = Parser::new_ext(body, options).into_offset_iter();
     let normalized = normalize_strikethrough(body, raw);
     let events = apply_highlights(body, normalized, emit_highlight_html);
@@ -422,7 +429,7 @@ pub(crate) fn parse_text_export_events(
     footnotes: bool,
     emit_highlight_html: bool,
 ) -> (&str, Vec<(Event<'_>, Range<usize>)>) {
-    let (body, events) = parse_export_events(markdown, footnotes, emit_highlight_html);
+    let (body, events) = parse_export_events(markdown, footnotes, emit_highlight_html, false);
     if !events
         .iter()
         .any(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock)))

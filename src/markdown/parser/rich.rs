@@ -414,6 +414,7 @@ fn emit_visible_footnote_gaps(
                 strike: false,
                 highlight: false,
                 code: true,
+                math: false,
                 link_url: None,
             };
             push_merged_raw_segment(out, seg);
@@ -434,6 +435,7 @@ fn emit_visible_footnote_gaps(
             strike: false,
             highlight: false,
             code: true,
+            math: false,
             link_url: None,
         };
         push_merged_raw_segment(out, seg);

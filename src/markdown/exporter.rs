@@ -82,11 +82,19 @@ pub fn markdown_to_html_body_in(
     base_dir: Option<&Path>,
     scope: Option<&Path>,
 ) -> String {
-    let (body, events) = parse_export_events(markdown, true, true);
+    let (body, events) = parse_export_events(markdown, true, true, true);
     let mut budget = MAX_EMBED_TOTAL;
     let events = events
         .into_iter()
         .map(|(event, range)| match (event, base_dir) {
+            (Event::InlineMath(tex), _) => (
+                Event::InlineHtml(CowStr::from(formula_html(&tex, false))),
+                range,
+            ),
+            (Event::DisplayMath(tex), _) => (
+                Event::InlineHtml(CowStr::from(formula_html(&tex, true))),
+                range,
+            ),
             (
                 Event::Start(Tag::Link {
                     link_type,
@@ -134,6 +142,34 @@ pub fn markdown_to_html_body_in(
         with_image_widths(body, events).into_iter(),
     );
     html_output
+}
+
+/// A formula as an SVG picture sized in `em`, so it scales with the page's
+/// text and needs no script or font. One that can't be drawn keeps its
+/// source, in code style.
+fn formula_html(tex: &str, display: bool) -> String {
+    use crate::markdown::math::{renderer, MathMode};
+    let (mode, class, delim) = if display {
+        (MathMode::Display, "math math-display", "$$")
+    } else {
+        (MathMode::Inline, "math math-inline", "$")
+    };
+    let label = escape_html_text(tex.trim());
+    let drawn = renderer().svg(tex, mode).ok().and_then(|svg| {
+        // Same size as in the editor: a little larger than the text.
+        const EM: f64 = 1.1;
+        let open_end = svg.svg.find('>')?;
+        let size_at = svg.svg[..open_end].find(" width=")?;
+        Some(format!(
+            "<span class=\"{class}\">{} width=\"{:.3}em\" height=\"{:.3}em\" style=\"vertical-align: {:.3}em\" role=\"img\" aria-label=\"{label}\"{}</span>",
+            &svg.svg[..size_at],
+            svg.width_em * EM,
+            (svg.height_em + svg.depth_em) * EM,
+            -svg.depth_em * EM,
+            &svg.svg[open_end..],
+        ))
+    });
+    drawn.unwrap_or_else(|| format!("<code class=\"math-error\">{delim}{label}{delim}</code>"))
 }
 
 /// The width and height of the image written at `range` of `markdown`: the
@@ -339,6 +375,7 @@ pub fn export_to_html_in(
     th, td {{ border: 1px solid #ddd; padding: 8px 12px; text-align: left; }}
     th {{ background: #f8f8f8; font-weight: 600; }}
     img {{ max-width: 100%; height: auto; }}
+    .math-display {{ display: block; text-align: center; margin: 0.6em 0; overflow-x: auto; }}
     ul.contains-task-list {{ list-style-type: none; padding-left: 0; }}
     li.task-list-item {{ display: flex; align-items: center; gap: 8px; }}
   </style>
@@ -816,5 +853,38 @@ mod tests {
             plain,
             "Normal marked, bold, inner, ==code==, a == b == c, ==esc=="
         );
+    }
+
+    #[test]
+    fn html_export_draws_formulas_as_svg() {
+        let html = markdown_to_html_body("Area $\\pi r^2$ here.\n\n$$\\frac{a}{b}$$\n");
+        assert!(
+            html.contains("<span class=\"math math-inline\"><svg "),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"math math-display\"><svg "),
+            "{html}"
+        );
+        assert!(html.contains("aria-label=\"\\pi r^2\""), "{html}");
+        assert!(!html.contains("<text"), "glyphs are paths: {html}");
+        assert!(html.contains("em\" height="), "{html}");
+    }
+
+    #[test]
+    fn html_export_keeps_a_broken_formula_as_code() {
+        let html = markdown_to_html_body("Bad $\\frac{a}$ and $x<y$\n");
+        assert!(
+            html.contains("<code class=\"math-error\">$\\frac{a}$</code>"),
+            "{html}"
+        );
+        assert!(html.contains("aria-label=\"x&lt;y\""), "{html}");
+        assert!(!html.contains("x<y"), "source is escaped: {html}");
+    }
+
+    #[test]
+    fn text_exports_keep_formula_source() {
+        let plain = export_to_plaintext("Area $\\pi r^2$ here.");
+        assert!(plain.contains("$\\pi r^2$"), "{plain}");
     }
 }

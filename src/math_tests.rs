@@ -1,0 +1,169 @@
+//! Math formulas in the editor: drawn off the caret, source on it, and the
+//! source again whenever a formula can't be drawn.
+
+use super::*;
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+// `use gpui::*` in this crate re-exports a `test` attribute that is not
+// Rust's `#[test]`. Pin the std one so these stay ordinary unit tests.
+use ::core::prelude::v1::test as std_test;
+
+const FIGURE_SPACE: char = '\u{2007}';
+
+fn harness(content: &str) -> (Entity<LiteMarkApp>, VisualTestContext) {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut app = LiteMarkApp::test_new(content, cx);
+        app.settings.view_mode = ViewMode::Wysiwyg;
+        app
+    });
+    let mut cx = cx.clone();
+    redraw(&mut cx);
+    (view, cx)
+}
+
+/// Draws, lets the formulas finish on their background thread, and draws
+/// again with them.
+fn redraw(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.update(|window, _cx| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+fn place_caret(view: &Entity<LiteMarkApp>, cx: &mut VisualTestContext, offset: usize) {
+    view.update(cx, |app, _cx| {
+        app.active_tab_mut().expect("tab").place(offset, false);
+    });
+    redraw(cx);
+}
+
+/// `(shaped text, line height)` of the row starting at `offset`.
+fn row_at(view: &Entity<LiteMarkApp>, cx: &VisualTestContext, offset: usize) -> (String, f32) {
+    view.read_with(cx, |app, _| {
+        let paint = app.editor_paint.borrow();
+        let row = paint
+            .rows
+            .iter()
+            .find(|r| r.byte_start() == offset)
+            .unwrap_or_else(|| panic!("no row at {offset}"));
+        (row.shaped.text.to_string(), f32::from(row.line_height))
+    })
+}
+
+fn text_row_height(view: &Entity<LiteMarkApp>, cx: &VisualTestContext) -> f32 {
+    view.read_with(cx, |app, _| {
+        f32::from(app.editor_paint.borrow().line_height)
+    })
+}
+
+#[std_test]
+fn an_inline_formula_is_drawn_off_the_caret_and_shown_as_source_on_it() {
+    let doc = "Area $\\pi r^2$ of a circle\n";
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, 0);
+
+    let (text, _) = row_at(&view, &cx, 0);
+    assert!(text.starts_with("Area "), "{text:?}");
+    assert!(text.ends_with(" of a circle"), "{text:?}");
+    assert!(!text.contains('$'), "the source is hidden: {text:?}");
+    assert!(
+        text.contains(FIGURE_SPACE),
+        "a gap is left for it: {text:?}"
+    );
+
+    // Caret inside the formula: its source, to edit.
+    place_caret(&view, &mut cx, doc.find("r^2").unwrap());
+    let (text, _) = row_at(&view, &cx, 0);
+    assert!(text.contains("$\\pi r^2$"), "{text:?}");
+    assert!(!text.contains(FIGURE_SPACE), "{text:?}");
+
+    // Caret right after the closing dollar also shows it.
+    place_caret(&view, &mut cx, doc.find(" of").unwrap());
+    assert!(row_at(&view, &cx, 0).0.contains("$\\pi r^2$"));
+}
+
+#[std_test]
+fn a_lone_display_formula_becomes_a_block_off_the_caret() {
+    let doc = "intro\n$$\\sum_{i=1}^{n} \\frac{1}{i^2}$$\nafter\n";
+    let start = doc.find("$$").unwrap();
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, 0);
+    let text_h = text_row_height(&view, &cx);
+
+    let (_, block_h) = row_at(&view, &cx, start);
+    assert!(
+        block_h > text_h,
+        "a display formula is taller than a text row: {block_h} vs {text_h}"
+    );
+
+    // Caret on the line: the source, at text height.
+    place_caret(&view, &mut cx, start + 3);
+    let (text, h) = row_at(&view, &cx, start);
+    assert!(text.contains("\\sum_{i=1}"), "{text:?}");
+    assert_eq!(h, text_h);
+
+    // Back off the line: the block again.
+    place_caret(&view, &mut cx, doc.len());
+    assert_eq!(row_at(&view, &cx, start).1, block_h);
+}
+
+#[std_test]
+fn a_formula_that_cannot_be_drawn_keeps_its_source() {
+    let doc = "Bad $\\frac{a}$ here\n$$\\notacommand{x}$$\nend\n";
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, doc.len());
+    let text_h = text_row_height(&view, &cx);
+
+    assert!(row_at(&view, &cx, 0).0.contains("$\\frac{a}$"));
+    let (text, h) = row_at(&view, &cx, doc.find("$$").unwrap());
+    assert!(text.contains("\\notacommand{x}"), "{text:?}");
+    assert_eq!(h, text_h);
+}
+
+#[std_test]
+fn dollars_in_code_and_prices_stay_text() {
+    let doc = "It costs $5 and $10.\n`$x$` stays code\n";
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, doc.len());
+    assert_eq!(row_at(&view, &cx, 0).0, "It costs $5 and $10.");
+    let code_row = row_at(&view, &cx, doc.find('`').unwrap()).0;
+    assert!(code_row.contains("$x$"), "{code_row:?}");
+}
+
+#[std_test]
+fn typing_inside_a_formula_draws_nothing_until_the_caret_leaves() {
+    let doc = "Sum $a + b$ done\n";
+    let inside = doc.find(" b").unwrap();
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut app = LiteMarkApp::test_new(doc, cx);
+        app.settings.view_mode = ViewMode::Wysiwyg;
+        app.active_tab_mut().unwrap().place(inside, false);
+        app
+    });
+    let mut cx = cx.clone();
+    redraw(&mut cx);
+    for ch in [" +", " c"] {
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.replace_text_in_range(None, ch, window, cx);
+            });
+        });
+        redraw(&mut cx);
+    }
+    view.read_with(&cx, |app, cx| {
+        assert_eq!(app.active_tab().unwrap().content, "Sum $a + + c b$ done\n");
+        assert_eq!(
+            app.math_cache.read(cx).len(),
+            0,
+            "no formula is drawn while the caret is in it"
+        );
+    });
+    assert!(row_at(&view, &cx, 0).0.contains("$a + + c b$"));
+
+    // Caret leaves: now it is drawn.
+    place_caret(&view, &mut cx, 0);
+    view.read_with(&cx, |app, cx| assert_eq!(app.math_cache.read(cx).len(), 1));
+    assert!(row_at(&view, &cx, 0).0.contains(FIGURE_SPACE));
+}
