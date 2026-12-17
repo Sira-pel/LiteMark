@@ -380,7 +380,7 @@ impl RawCodeColors {
         } else {
             // A row more than the colour cap into its line stays plain.
             let from = body_start.max(row_start.saturating_sub(LINE_COLOR_MAX));
-            match memchr::memrchr(b'\n', &bytes[from..row_start]) {
+            match memchr::memrchr2(b'\n', b'\r', &bytes[from..row_start]) {
                 Some(i) => from + i + 1,
                 None if from == body_start => body_start,
                 None => return None,
@@ -476,14 +476,11 @@ impl RawCodeColors {
     }
 }
 
-/// End of the line starting at `start` (before `\r\n` or `\n`), at most `limit`.
+/// End of the line starting at `start` (before `\r\n`, `\n` or a bare `\r`), at most `limit`.
 fn raw_line_end(bytes: &[u8], start: usize, limit: usize) -> usize {
-    let end = memchr::memchr(b'\n', &bytes[start..limit]).map_or(limit, |i| start + i);
-    if end > start && bytes[end - 1] == b'\r' {
-        end - 1
-    } else {
-        end
-    }
+    // A bare `\r` ends a line too, as in `RawRowIndex`; for `\r\n` this
+    // stops on the `\r`.
+    memchr::memchr2(b'\n', b'\r', &bytes[start..limit]).map_or(limit, |i| start + i)
 }
 
 /// Start of the line after the one ending at `end`, at most `limit`.
@@ -773,6 +770,16 @@ mod tests {
             .row_spans(&fences, text, text.find("abc").unwrap(), true)
             .unwrap();
         assert!(spans.is_empty(), "unexpected spans on abc: {spans:?}");
+    }
+
+    #[test]
+    fn raw_colors_end_lines_at_a_bare_cr() {
+        let text = "```rust\r// comment\rlet x = 1;\r```\r";
+        assert_eq!(raw_kinds(text, "//"), Some(vec![TokenKind::Comment]));
+        assert_eq!(
+            raw_kinds(text, "let"),
+            Some(vec![TokenKind::Keyword, TokenKind::Number])
+        );
     }
 
     #[test]

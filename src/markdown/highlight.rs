@@ -1064,6 +1064,49 @@ impl Lexer<'_, '_> {
         depth
     }
 
+    /// A Rust `#[...]` / `#![...]` attribute from its `#`, up to and
+    /// including the `]` that balances the first `[`. Brackets inside string
+    /// literals (`#[doc = "see [Vec]"]`) and nested brackets don't end it.
+    /// Runs to the end of the line when it doesn't close.
+    fn attribute(&mut self) {
+        let n = self.b.len();
+        let mut depth = 0usize;
+        while self.i < n {
+            let c = self.b[self.i];
+            match c {
+                b'[' => {
+                    depth += 1;
+                    self.i += 1;
+                }
+                b']' => {
+                    self.i += 1;
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                b'"' => {
+                    self.i += 1;
+                    self.quoted(b'"', true);
+                }
+                b'r' if self.i == 0 || !is_name_char(self.b[self.i - 1]) => {
+                    let hashes = self.b[self.i + 1..]
+                        .iter()
+                        .take_while(|&&h| h == b'#')
+                        .count();
+                    if self.b.get(self.i + 1 + hashes) == Some(&b'"') && hashes <= u8::MAX as usize
+                    {
+                        self.i += 1 + hashes + 1;
+                        self.raw_string(hashes as u8);
+                    } else {
+                        self.i += 1;
+                    }
+                }
+                _ => self.skip_other(),
+            }
+        }
+    }
+
     /// Rust raw string body after the opening quote; `hashes` is the number
     /// of `#`. Returns whether it closed.
     fn raw_string(&mut self, hashes: u8) -> bool {
@@ -1175,9 +1218,8 @@ impl Lexer<'_, '_> {
                     (Some(b'['), _) | (Some(b'!'), Some(b'['))
                 )
             {
-                let close = memchr::memchr(b']', &self.b[start..]).map_or(n, |p| start + p + 1);
-                self.i = close;
-                self.emit(start, close, TokenKind::Property);
+                self.attribute();
+                self.emit(start, self.i, TokenKind::Property);
                 continue;
             }
             if spec.triple_quotes
@@ -1288,8 +1330,10 @@ impl Lexer<'_, '_> {
         let start = self.i;
         let rest = &self.b[start + 1..];
         if rest.first() == Some(&b'\\') {
-            if let Some(p) = memchr::memchr(b'\'', &rest[1..]) {
-                self.i = start + 1 + 1 + p + 1;
+            // Skip the escaped character itself, so `'\''` closes on the
+            // second quote rather than the escaped one.
+            if let Some(p) = rest.get(2..).and_then(|r| memchr::memchr(b'\'', r)) {
+                self.i = start + 1 + 2 + p + 1;
                 return Some(TokenKind::String);
             }
             return None;
@@ -2097,6 +2141,44 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn escaped_quote_char_literal_closes_on_its_own_quote() {
+        assert_eq!(
+            show(Lang::Rust, &[r#"match c { '\''|'"' => {} }"#, "let x = 1;"]),
+            ["kw:match", r"str:'\''", r#"str:'"'"#, "kw:let", "num:1"]
+        );
+        assert_eq!(
+            show(Lang::C, &[r"char c = '\\';"]),
+            ["ty:char", r"str:'\\'"]
+        );
+    }
+
+    #[test]
+    fn rust_attribute_skips_brackets_in_strings() {
+        assert_eq!(
+            show(
+                Lang::Rust,
+                &[
+                    r#"#[doc = "see [Vec]"]"#,
+                    "#[cfg(all(a, b))] fn x() {}",
+                    "let y = 2;"
+                ]
+            ),
+            [
+                r#"prop:#[doc = "see [Vec]"]"#,
+                "prop:#[cfg(all(a, b))]",
+                "kw:fn",
+                "fn:x",
+                "kw:let",
+                "num:2"
+            ]
+        );
+        assert_eq!(
+            show(Lang::Rust, &[r##"#![doc = r#"a]"#] let"##]),
+            [r##"prop:#![doc = r#"a]"#]"##, "kw:let"]
+        );
     }
 
     #[test]

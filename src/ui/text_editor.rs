@@ -1461,11 +1461,13 @@ pub fn code_copy_for_position(paint: &EditorPaint, position: Point<Pixels>) -> O
 /// and without any blockquote or list prefix: what its Copy button copies.
 pub fn code_block_text(doc: &ParsedDocument, content: &str, fence: usize) -> String {
     let mut out = String::new();
-    for line in doc.lines.iter().skip(fence + 1) {
+    for (i, line) in doc.lines.iter().skip(fence + 1).enumerate() {
         if line.kind() != LineKind::CodeLine {
             break;
         }
-        if !out.is_empty() {
+        // Separate by position, not by whether `out` has text yet, so
+        // leading blank lines are kept.
+        if i > 0 {
             out.push('\n');
         }
         let start = line.prefix_end().min(line.source_end());
@@ -6539,6 +6541,10 @@ mod tests {
             "fn main() {\n\tlet x = 1;\n}"
         );
         assert_eq!(super::code_block_text(&doc, text, fences[1]), "quoted");
+
+        let text = "```\n\nprint(\"hi\")\n```\n";
+        let doc = crate::markdown::parser::parse_document(text);
+        assert_eq!(super::code_block_text(&doc, text, 0), "\nprint(\"hi\")");
     }
 
     #[test]
