@@ -395,3 +395,44 @@ fn off_screen_formulas_are_kept_within_a_byte_budget() {
         });
     });
 }
+
+#[std_test]
+fn a_math_code_block_in_a_quote_is_one_formula_off_the_caret() {
+    for doc in [
+        "intro\n> ```math\n> \\int_0^1 x\\,dx\n> = \\frac{1}{2}\n> ```\nafter\n",
+        "intro\n> > ```math\n> > \\int_0^1 x\\,dx\n> > ```\nafter\n",
+    ] {
+        let open = doc.find('>').unwrap();
+        let body = doc.find("\\int").unwrap();
+        let body_line = doc[..body].rfind('\n').unwrap() + 1;
+        let close = doc.rfind("> ```").unwrap();
+        let close_line = doc[..close].rfind('\n').unwrap() + 1;
+        let (view, mut cx) = harness(doc);
+        place_caret(&view, &mut cx, 0);
+        let text_h = text_row_height(&view, &cx);
+
+        let (_, block_h) = row_at(&view, &cx, open);
+        assert!(block_h > text_h, "{doc:?}: {block_h} vs {text_h}");
+        assert!(!has_row_at(&view, &cx, body_line), "{doc:?}");
+        assert!(!has_row_at(&view, &cx, close_line), "{doc:?}");
+
+        // Caret inside: the quoted source, line by line.
+        place_caret(&view, &mut cx, body + 2);
+        assert!(
+            row_at(&view, &cx, body_line).0.contains("\\int_0^1"),
+            "{doc:?}"
+        );
+        assert!(has_row_at(&view, &cx, close_line), "{doc:?}");
+    }
+}
+
+#[std_test]
+fn a_quoted_math_block_that_leaves_the_quote_stays_code() {
+    // The quote ends before the closing fence, so the block ends with it.
+    let doc = "> ```math\n> x^2\n\n```\nafter\n";
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, doc.find("after").unwrap());
+    assert!(row_at(&view, &cx, doc.find("> x^2").unwrap())
+        .0
+        .contains("x^2"));
+}

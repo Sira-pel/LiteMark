@@ -2635,9 +2635,9 @@ impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
                     else {
                         continue;
                     };
-                    let is_math = open_line.quote_depth == 0
-                        && matches!(open_line.kind(), LineKind::CodeFence { opening: true, .. })
-                        && open_line.fence_language(content).is_some_and(is_math_fence);
+                    let is_math =
+                        matches!(open_line.kind(), LineKind::CodeFence { opening: true, .. })
+                            && open_line.fence_language(content).is_some_and(is_math_fence);
                     // An unclosed fence runs to the end of the note: not a formula.
                     let closed = close_idx > open_idx
                         && matches!(
@@ -2649,13 +2649,18 @@ impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
                     if !is_math || !closed || touched {
                         continue;
                     }
-                    let Some(latex) = content.get(open.end..close.start) else {
+                    let latex = if open_line.quote_depth == 0 {
+                        content.get(open.end..close.start).map(str::to_owned)
+                    } else {
+                        quoted_fence_latex(&lines[open_idx..=close_idx], content)
+                    };
+                    let Some(latex) = latex else {
                         continue;
                     };
                     if latex.trim().is_empty() {
                         continue;
                     }
-                    found.push((open_idx..close_idx + 1, latex.to_owned()));
+                    found.push((open_idx..close_idx + 1, latex));
                 }
             }
         }
@@ -3649,16 +3654,30 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     // formula and the block's other lines take no room.
                     if let Some(fence) = math_fences.iter().find(|f| f.lines.contains(&line_idx)) {
                         if line_idx == fence.lines.start {
+                            // Inside a quote the formula is centred between
+                            // the quote's bars and the right edge, and the
+                            // bars run down beside it.
+                            let quote_x = px(16.0 * parsed_line.quote_depth as f32);
+                            let area_w = (content_width - quote_x).max(px(0.0));
                             let (fit, row_h) = display_formula_box(
                                 &fence.image,
-                                content_width,
+                                area_w,
                                 self.font_size,
                                 self.font_size * 1.65,
                             );
+                            for d in 0..parsed_line.quote_depth {
+                                bg_quads.push(fill(
+                                    Bounds::new(
+                                        point(base_x + px(4.0 + 16.0 * d as f32), cur_y),
+                                        size(px(3.0), row_h),
+                                    ),
+                                    self.border_color,
+                                ));
+                            }
                             math_paints.push((
                                 Bounds::new(
                                     point(
-                                        base_x + (content_width - fit.width) * 0.5,
+                                        base_x + quote_x + (area_w - fit.width) * 0.5,
                                         cur_y + (row_h - fit.height) * 0.5,
                                     ),
                                     fit,
@@ -6679,6 +6698,29 @@ fn display_formula_box(
     let drawn = size(img.size.width * fit, img.size.height * fit);
     let row_h = (drawn.height + font_size).max(line_height);
     (drawn, row_h)
+}
+
+/// The formula of a ```math block inside a quote: each body line without its
+/// `> ` markers. `block` runs from the opening fence's line through the
+/// closing one's. `None` unless every line sits right in the same quote (not
+/// in a list inside it), so the drawn formula keeps the quote's bars.
+fn quoted_fence_latex(block: &[crate::markdown::ParsedLine], content: &str) -> Option<String> {
+    let (open, body) = block.split_first()?;
+    let (_, body) = body.split_last()?;
+    let depth = open.quote_depth;
+    if block
+        .iter()
+        .any(|line| line.quote_depth != depth || line.inner_quote_depth != 0)
+    {
+        return None;
+    }
+    let mut latex = String::new();
+    for line in body {
+        let start = line.source_start() + line.prefix_len as usize;
+        latex.push_str(content.get(start.min(line.source_end())..line.source_end())?);
+        latex.push('\n');
+    }
+    Some(latex)
 }
 
 /// A ```math block (or a multi-line `$$` one) drawn as one formula this
