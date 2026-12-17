@@ -2741,9 +2741,12 @@ impl ParsedDocument {
                     }
                     continue;
                 }
-                if depth > 0 && open.is_none() {
+                // A whole `$$a$$` line is one closed formula, so a `$$` block
+                // after it in the paragraph still pairs. Outside a quote the
+                // line's own math span draws it; inside one it is a block here.
+                if open.is_none() {
                     if let Some(latex) = super::math::lone_display_formula(t) {
-                        if i >= lines.start {
+                        if depth > 0 && i >= lines.start {
                             out.push((i..i + 1, latex.to_owned()));
                         }
                         continue;

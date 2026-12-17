@@ -4504,6 +4504,14 @@ fn multi_line_display_math_is_found_as_a_block() {
 }
 
 #[test]
+fn a_lone_display_formula_line_does_not_end_the_paragraph() {
+    let text = "$$a$$\n$$\nb\n$$\n";
+    let doc = parse_document(text);
+    let blocks = doc.display_math_blocks(0..doc.lines.len(), text);
+    assert_eq!(blocks, [(1..4, "b".to_string())]);
+}
+
+#[test]
 fn unclosed_or_unclear_display_math_stays_text() {
     // Unclosed.
     assert!(display_blocks("$$\nx^2").is_empty());

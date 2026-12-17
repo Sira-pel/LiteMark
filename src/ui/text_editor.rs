@@ -3653,10 +3653,13 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     let formula = math_fences.iter().find(|f| f.lines.contains(&line_idx));
                     let list_formula =
                         formula.is_some() && matches!(line_kind, LineKind::ListItem { .. });
-                    let list_x = if list_formula {
-                        px(24.0)
-                    } else {
-                        quote_list_indent(parsed_line)
+                    // The list item's own text indent, so a formula in a
+                    // nested item stays where its source sits.
+                    let list_x = match line_kind {
+                        LineKind::ListItem { indent_cols, .. } if list_formula => {
+                            px(24.0 + (indent_cols / 2) as f32 * 18.0)
+                        }
+                        _ => quote_list_indent(parsed_line),
                     };
                     if list_x > px(0.0)
                         && (list_formula
