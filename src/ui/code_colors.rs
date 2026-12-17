@@ -386,6 +386,8 @@ impl RawCodeColors {
         let mut state = self.state_at(lang, content, body_start, line_start)?;
         let line_end = raw_line_end(bytes, line_start, body_end);
         let text = content.get(line_start..line_end)?;
+        // The lexer appends. Only wrapped rows of the same line reuse its spans.
+        self.spans.clear();
         state = highlight_line(lang, state, lexed(text), &mut self.spans);
         let next = next_line(bytes, line_end, body_end);
         if text.len() > LONG_LINE {
@@ -730,6 +732,37 @@ mod tests {
         cache
             .row_spans(&fences, text, start, true)
             .map(|(_, spans)| spans.iter().map(|s| s.kind).collect())
+    }
+
+    use crate::model::outline::outline_entries_and_fences_raw;
+
+    #[test]
+    fn raw_colors_do_not_leak_to_next_line() {
+        let text = "```rust\n// comment\nabc\n```\n";
+        let (_, fences) = outline_entries_and_fences_raw(text);
+        let mut cache = RawCodeColors::default();
+        cache.begin_frame();
+        cache
+            .row_spans(&fences, text, text.find("//").unwrap(), true)
+            .unwrap();
+        let (_, spans) = cache
+            .row_spans(&fences, text, text.find("abc").unwrap(), true)
+            .unwrap();
+        assert!(spans.is_empty(), "unexpected spans on abc: {spans:?}");
+    }
+
+    #[test]
+    fn raw_colors_do_not_grow_across_frames() {
+        let text = "```rust\n// comment\n```\n";
+        let (_, fences) = outline_entries_and_fences_raw(text);
+        let mut cache = RawCodeColors::default();
+        for _ in 0..100 {
+            cache.begin_frame();
+            cache
+                .row_spans(&fences, text, text.find("//").unwrap(), true)
+                .unwrap();
+        }
+        assert_eq!(cache.spans.len(), 1);
     }
 
     #[test]
