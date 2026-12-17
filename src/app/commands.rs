@@ -128,6 +128,7 @@ impl LiteMarkApp {
             && !self.show_shortcuts_modal
             && !self.show_pdf_modal
             && !self.show_pdf_export_modal
+            && self.speed_report.is_none()
             && !self.show_find_replace
             && !self.zen_mode
         {
@@ -1198,6 +1199,9 @@ impl LiteMarkApp {
                 if type_changed {
                     self.refresh_find();
                 }
+                // A speed test note saved elsewhere leaves its run folder
+                // unused: delete it now, not at the next tab close.
+                self.sweep_speed_note();
                 self.rescan_workspace();
             }
             Err(err) => self.show_file_error(format!("Couldn't save {}: {err}", path.display())),

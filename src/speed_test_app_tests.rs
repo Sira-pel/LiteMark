@@ -100,6 +100,17 @@ fn tour_on_a_1_mb_note_reports_every_step() {
         assert!(!app.settings.recent_notes.contains(&path));
     });
 
+    // Esc closes the results first, even with an error banner behind them.
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.error_message = Some("behind".into());
+            app.handle_close_modal(window, cx);
+            assert!(app.speed_report.is_none());
+            assert!(app.error_message.is_some());
+            app.error_message = None;
+        })
+    });
+
     // Closing its tab deletes the note.
     view.update(&mut cx, |app, cx| {
         app.close_speed_results(cx);
