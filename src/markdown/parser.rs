@@ -4317,6 +4317,8 @@ fn push_merged_synth_segment(out: &mut Vec<RawStyledSegment>, s: RawStyledSegmen
             && last.strike == s.strike
             && last.highlight == s.highlight
             && last.code == s.code
+            && !last.math
+            && !s.math
             && last.link_url == s.link_url
         {
             last.source.end = s.source.end;

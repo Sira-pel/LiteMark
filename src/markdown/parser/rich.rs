@@ -377,6 +377,8 @@ fn push_merged_raw_segment(out: &mut Vec<RawStyledSegment>, seg: RawStyledSegmen
             && last.strike == seg.strike
             && last.highlight == seg.highlight
             && last.code == seg.code
+            && !last.math
+            && !seg.math
             && last.link_url == seg.link_url
         {
             last.source.end = seg.source.end;

@@ -3445,6 +3445,9 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             }
         }
         let initial_intervals = merge_line_intervals(intervals);
+        self.math_cache
+            .update(cx, |cache, _| cache.begin_frame(window, self.text_color));
+        let math_version = self.math_cache.read(cx).version();
         // ```math blocks in reach, drawn as one formula while the caret is
         // outside them. Their lines from the opening fence on are laid out
         // together, so the formula shows even when only its end is in view.
@@ -3478,9 +3481,6 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         let mut tables: Vec<TableGeom> = Vec::new();
         let mut images: Vec<AnyElement> = Vec::new();
         let mut math_paints: Vec<(Bounds<Pixels>, Arc<RenderImage>)> = Vec::new();
-        self.math_cache
-            .update(cx, |cache, _| cache.begin_frame(window, self.text_color));
-        let math_version = self.math_cache.read(cx).version();
         let mut pictures: Vec<(Range<usize>, Bounds<Pixels>)> = Vec::new();
         let mut picture_handle: Option<PictureHandleGeom> = None;
         // Squares drawn on the corner of the selected picture.

@@ -4368,6 +4368,65 @@ fn math_source_stays_visible_and_unstyled() {
 }
 
 #[test]
+fn math_spans_survive_highlights_synthesized_emphasis_and_footnotes() {
+    let cases: &[(&str, &[&str])] = &[
+        ("foo $x^2$ ==hi==", &["$x^2$"]),
+        ("$x^2$ text ==hi==", &["$x^2$"]),
+        ("$a$ and $b$ ==hi==", &["$a$", "$b$"]),
+        ("$$a$$$$b$$ ==hi==", &["$$a$$", "$$b$$"]),
+        ("foo $x^2$ **bold!**word", &["$x^2$"]),
+        ("Area $x^2$ noted[^1].\n\n[^1]: note", &["$x^2$"]),
+        ("$$a$$$$b$$ noted[^1].\n\n[^1]: note", &["$$a$$", "$$b$$"]),
+    ];
+
+    for &(input, expected) in cases {
+        let doc = parse_document(input);
+        let line = doc.resolve_line(0, input);
+        let spans: Vec<&str> = line.math_spans().map(|r| &input[r]).collect();
+        assert_eq!(spans, expected, "unexpected math_spans for {input:?}");
+
+        // Every STYLE_MATH segment must be one of the exact expected formulas,
+        // never merged with surrounding prose or an adjacent formula.
+        let base = line.source_start();
+        let math_segs: Vec<&str> = line
+            .styled_segments()
+            .iter()
+            .filter(|s| (s.flags & STYLE_MATH) != 0)
+            .map(|s| &input[s.source(base)])
+            .collect();
+        assert_eq!(
+            math_segs, expected,
+            "unexpected STYLE_MATH segments for {input:?}"
+        );
+    }
+
+    // Also verify the sibling inline styles on those lines remained intact.
+    let hi_input = "foo $x^2$ ==hi==";
+    let hi_doc = parse_document(hi_input);
+    let hi_line = hi_doc.resolve_line(0, hi_input);
+    assert!(hi_line
+        .styled_segments()
+        .iter()
+        .any(|s| s.highlight() && !s.math() && &hi_input[s.source(0)] == "hi"));
+
+    let synth_input = "foo $x^2$ **bold!**word";
+    let synth_doc = parse_document(synth_input);
+    let synth_line = synth_doc.resolve_line(0, synth_input);
+    assert!(synth_line
+        .styled_segments()
+        .iter()
+        .any(|s| s.bold() && !s.math() && &synth_input[s.source(0)] == "bold!"));
+
+    let fn_input = "Area $x^2$ noted[^1].\n\n[^1]: note";
+    let fn_doc = parse_document(fn_input);
+    let fn_line = fn_doc.resolve_line(0, fn_input);
+    assert!(fn_line
+        .styled_segments()
+        .iter()
+        .any(|s| s.code() && !s.math() && &fn_input[s.source(0)] == "1]"));
+}
+
+#[test]
 fn display_gaps_replace_a_formula_atomically() {
     let input = "x $a^2$ y";
     let doc = parse_document(input);
