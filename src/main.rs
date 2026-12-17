@@ -250,6 +250,12 @@ fn main() {
     // results and quits. It runs beside an open LiteMark instead of handing
     // over to it.
     let speed_test = args.iter().skip(1).any(|arg| arg == "--speed-test");
+    // A release build on Windows has no console of its own: print the
+    // results to the terminal that started it.
+    #[cfg(windows)]
+    if speed_test {
+        attach_parent_console();
+    }
     let initial_file = args
         .get(1)
         .filter(|_| !speed_test)
@@ -526,7 +532,7 @@ fn main() {
                     titlebar: window_titlebar(),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(|cx| LiteMarkApp::new(initial_file.clone(), cx)),
+                move |_, cx| cx.new(|cx| LiteMarkApp::new(initial_file.clone(), speed_test, cx)),
             );
             // No display server, or the window system refused the window:
             // say so instead of panicking with a raw unwrap message.
@@ -576,6 +582,21 @@ fn main() {
                 .detach();
             }
         });
+}
+
+/// Sends stdout and stderr to the console of the process that started
+/// LiteMark, if it has one (a terminal running `litemark --speed-test`).
+/// Release builds use the Windows subsystem, which starts with no console,
+/// so without this the results would go nowhere. Output already redirected
+/// to a file or a pipe keeps going there.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    // SAFETY: takes no pointers; failing (no parent console, or one already
+    // attached) leaves the process as it was.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
 }
 
 /// macOS only builds a resizable/zoomable window when a titlebar is given;

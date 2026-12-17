@@ -22,26 +22,56 @@ pub const SCROLL_FRAMES: usize = 240;
 /// Headings the outline step jumps to.
 pub const OUTLINE_JUMPS: usize = 10;
 
-const DIR_NAME: &str = "litemark-speed-test";
+/// Each run's folder is this, then the process id, the time and a counter.
+const DIR_PREFIX: &str = "litemark-speed-test-";
 const FILE_NAME: &str = "LiteMark speed test.md";
 
-/// Where the test note is written. It never goes in the notes folder.
-pub fn note_dir() -> PathBuf {
-    note_dir_in(&std::env::temp_dir())
+/// Where the test folders go. The note never goes in the notes folder.
+pub fn note_base() -> PathBuf {
+    std::env::temp_dir()
 }
 
-/// The test note's folder under `base` (tests use their own `base`).
-pub fn note_dir_in(base: &Path) -> PathBuf {
-    base.join(DIR_NAME)
+/// Makes a new, private folder for one run under `base`: a name no other
+/// run uses, made with `create_dir` so it fails rather than reuse a folder
+/// (or a link) someone else put there, and readable only by this user.
+pub fn create_run_dir(base: &Path) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    let mut last_err = None;
+    for _ in 0..8 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("{DIR_PREFIX}{}-{nanos}-{n}", std::process::id()));
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(err),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("no free folder name")))
 }
 
 pub fn note_path_in(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
 }
 
-#[cfg(test)]
-pub fn note_path() -> PathBuf {
-    note_path_in(&note_dir())
+/// Writes the note as a new file: never through a link, never over a file
+/// that is already there.
+pub fn write_new_note(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)
 }
 
 /// True for the generated note, so it stays out of the reopened tabs and the
@@ -51,10 +81,11 @@ pub fn is_test_note(path: &Path) -> bool {
         && path
             .parent()
             .and_then(Path::file_name)
-            .is_some_and(|dir| dir == DIR_NAME)
+            .and_then(|dir| dir.to_str())
+            .is_some_and(|dir| dir.starts_with(DIR_PREFIX))
 }
 
-/// Removes the test note and its folder, if they are there.
+/// Removes a run's folder and the note in it, if they are there.
 pub fn remove_note_dir(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -757,11 +788,49 @@ mod tests {
 
     #[std_test]
     fn test_note_path_is_recognised_and_others_are_not() {
-        assert!(is_test_note(&note_path()));
+        let base = std::env::temp_dir().join(format!("litemark-st-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = create_run_dir(&base).unwrap();
+        assert!(is_test_note(&note_path_in(&dir)));
         assert!(!is_test_note(Path::new(
             "/home/me/Notes/LiteMark speed test.md"
         )));
-        assert!(!is_test_note(&note_dir().join("other.md")));
+        assert!(!is_test_note(&dir.join("other.md")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[std_test]
+    fn each_run_gets_its_own_private_folder_and_a_new_note() {
+        let base = std::env::temp_dir().join(format!("litemark-st-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let a = create_run_dir(&base).unwrap();
+        let b = create_run_dir(&base).unwrap();
+        assert_ne!(a, b, "two runs never share a folder");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&a).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        }
+        let note = note_path_in(&a);
+        write_new_note(&note, b"# one\n").unwrap();
+        // A note that is already there (or a link put in its place) is
+        // never written through.
+        assert!(write_new_note(&note, b"# two\n").is_err());
+        assert_eq!(std::fs::read(&note).unwrap(), b"# one\n");
+        #[cfg(unix)]
+        {
+            let target = base.join("target.md");
+            std::fs::write(&target, b"keep").unwrap();
+            let link = note_path_in(&b);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(write_new_note(&link, b"overwritten").is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        }
+        remove_note_dir(&a);
+        assert!(!a.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[std_test]

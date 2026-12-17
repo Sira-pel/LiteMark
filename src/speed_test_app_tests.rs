@@ -14,23 +14,44 @@ fn redraw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// A folder of its own per test, as the tests run side by side.
-fn test_dir(name: &str) -> PathBuf {
-    crate::speed_test::note_dir_in(
-        &std::env::temp_dir().join(format!("litemark-test-{}-{name}", std::process::id())),
-    )
+/// A base folder of its own per test, as the tests run side by side. Each
+/// run makes its own folder inside it.
+fn test_base(name: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("litemark-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("test folder");
+    base
+}
+
+/// A headless app whose speed test writes a small note under `name`.
+fn test_app(content: &str, bytes: usize, name: &str, cx: &mut Context<LiteMarkApp>) -> LiteMarkApp {
+    let mut app = LiteMarkApp::test_new(content, cx);
+    app.speed_note_bytes = bytes;
+    app.speed_note_base = test_base(name);
+    app
+}
+
+/// Redraws until the test note is the active tab.
+fn wait_for_note(view: &Entity<LiteMarkApp>, cx: &mut VisualTestContext) -> PathBuf {
+    for _ in 0..500 {
+        let open = view.read_with(cx, |app, _| {
+            app.active_tab()
+                .and_then(|tab| tab.file_path.clone())
+                .filter(|path| crate::speed_test::is_test_note(path))
+        });
+        if let Some(path) = open {
+            return path;
+        }
+        redraw(cx);
+    }
+    panic!("the note never opened");
 }
 
 #[std_test]
 fn tour_on_a_1_mb_note_reports_every_step() {
     let mut cx = TestAppContext::single();
-    let (view, cx) = cx.add_window_view(|_window, cx| {
-        let mut app = LiteMarkApp::test_new("# Start\n", cx);
-        // Under the 1 MiB line, so the note opens on the UI thread here.
-        app.speed_note_bytes = 1_000_000;
-        app.speed_note_dir = test_dir("tour");
-        app
-    });
+    // Under the 1 MiB line, so the note opens on the UI thread here.
+    let (view, cx) = cx.add_window_view(|_window, cx| test_app("# Start\n", 1_000_000, "tour", cx));
     let mut cx = cx.clone();
     redraw(&mut cx);
     let mode_before = view.read_with(&cx, |app, _| app.settings.view_mode);
@@ -93,6 +114,10 @@ fn tour_on_a_1_mb_note_reports_every_step() {
         waited += 1;
     }
     assert!(!path.exists(), "the test note was not deleted");
+    assert!(
+        !path.parent().expect("run folder").exists(),
+        "the run folder was not deleted"
+    );
     let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("parent"));
 }
 
@@ -121,12 +146,8 @@ fn overlay_turns_on_and_off_by_hand() {
 #[std_test]
 fn switching_away_from_the_note_stops_the_tour() {
     let mut cx = TestAppContext::single();
-    let (view, cx) = cx.add_window_view(|_window, cx| {
-        let mut app = LiteMarkApp::test_new("# Mine\n\nkeep me\n", cx);
-        app.speed_note_bytes = 200_000;
-        app.speed_note_dir = test_dir("switch");
-        app
-    });
+    let (view, cx) =
+        cx.add_window_view(|_window, cx| test_app("# Mine\n\nkeep me\n", 200_000, "switch", cx));
     let mut cx = cx.clone();
     redraw(&mut cx);
     let mine = view.read_with(&cx, |app, _| app.active_tab_id.clone());
@@ -152,6 +173,121 @@ fn switching_away_from_the_note_stops_the_tour() {
         assert_eq!(tab.content, "# Mine\n\nkeep me\n");
         assert!(!tab.is_modified);
     });
-    let dir = view.read_with(&cx, |app, _| app.speed_note_dir.clone());
-    let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+    let base = view.read_with(&cx, |app, _| app.speed_note_base.clone());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[std_test]
+fn a_stuck_step_times_out_and_puts_the_view_back() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| test_app("# Mine\n", 200_000, "stuck", cx));
+    let mut cx = cx.clone();
+    redraw(&mut cx);
+    let mode_before = view.read_with(&cx, |app, _| app.settings.view_mode);
+    view.update(&mut cx, |app, cx| app.start_speed_test(false, cx));
+    wait_for_note(&view, &mut cx);
+    // Let the tour reach the view switches, then make it look stuck.
+    for _ in 0..(crate::speed_test::SCROLL_FRAMES + 8) {
+        redraw(&mut cx);
+    }
+    view.update(&mut cx, |app, _| {
+        app.backdate_speed_tour(std::time::Duration::from_secs(120))
+    });
+    redraw(&mut cx);
+    view.read_with(&cx, |app, _| {
+        assert!(app.speed_probe.is_none(), "the tour kept waiting");
+        assert!(app.speed_report.is_none());
+        let error = app.error_message.clone().unwrap_or_default();
+        assert!(error.contains("took longer than"), "{error}");
+        assert_eq!(app.settings.view_mode, mode_before);
+    });
+    let base = view.read_with(&cx, |app, _| app.speed_note_base.clone());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[std_test]
+fn the_command_line_run_fails_with_exit_code_1_when_stopped() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) =
+        cx.add_window_view(|_window, cx| test_app("# Mine\n", 200_000, "cli-fail", cx));
+    let mut cx = cx.clone();
+    redraw(&mut cx);
+    let mine = view.read_with(&cx, |app, _| app.active_tab_id.clone());
+    view.update(&mut cx, |app, cx| app.start_speed_test(true, cx));
+    let note = wait_for_note(&view, &mut cx);
+    view.update(&mut cx, |app, cx| {
+        app.active_tab_id = mine.clone();
+        cx.notify();
+    });
+    for _ in 0..5 {
+        redraw(&mut cx);
+    }
+    view.read_with(&cx, |app, _| {
+        assert_eq!(app.speed_exit_code, Some(1));
+        assert!(app.speed_probe.is_none());
+        assert!(app.speed_note_dirs.is_empty());
+    });
+    // The note was deleted before quitting.
+    assert!(!note.exists());
+    let base = view.read_with(&cx, |app, _| app.speed_note_base.clone());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[std_test]
+fn esc_cancels_and_running_again_starts_a_new_note() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| test_app("# Mine\n", 200_000, "cancel", cx));
+    let mut cx = cx.clone();
+    redraw(&mut cx);
+    view.update(&mut cx, |app, cx| app.start_speed_test(false, cx));
+    let first = wait_for_note(&view, &mut cx);
+    // Running it again starts over with a note of its own.
+    view.update(&mut cx, |app, cx| app.start_speed_test(false, cx));
+    let mut second = first.clone();
+    for _ in 0..500 {
+        second = wait_for_note(&view, &mut cx);
+        if second != first {
+            break;
+        }
+        redraw(&mut cx);
+    }
+    assert_ne!(first, second, "the second run reused the first note");
+    // Esc stops it.
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| app.handle_close_modal(window, cx));
+    });
+    redraw(&mut cx);
+    view.read_with(&cx, |app, _| {
+        assert!(app.speed_probe.is_none(), "Esc did not stop the test");
+        assert!(app.speed_report.is_none());
+    });
+    let base = view.read_with(&cx, |app, _| app.speed_note_base.clone());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[std_test]
+fn results_card_takes_the_keyboard() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("# Hi\n", cx));
+    let mut cx = cx.clone();
+    view.update(&mut cx, |app, cx| {
+        app.speed_report = Some(speed_test::SpeedReport {
+            results: crate::speed_test::SpeedResults::default(),
+            text: "results".into(),
+            copied: false,
+        });
+        cx.notify();
+    });
+    redraw(&mut cx);
+    view.read_with(&cx, |app, _| assert_eq!(app.modal_choice_count(), 1));
+    let focused = cx.update(|window, cx| view.read(cx).prompt_focus_handle.is_focused(window));
+    assert!(focused, "the results card did not take focus");
+    cx.dispatch_action(PromptConfirm);
+    redraw(&mut cx);
+    view.read_with(&cx, |app, _| {
+        assert!(app.speed_report.is_none(), "Enter did not close the card");
+        let tab = app.active_tab().expect("tab");
+        assert_eq!(tab.content, "# Hi\n");
+        assert!(!tab.is_modified);
+    });
 }

@@ -22,6 +22,11 @@ use std::time::Instant;
 const MEMORY_EVERY: Duration = Duration::from_millis(500);
 /// Characters typed during the test, in turn.
 const TYPED_TEXT: &str = "The quick speed test types these words at the end of the note. ";
+/// Longest wait for the note to be written and then opened before the test
+/// gives up.
+const OPEN_LIMIT: Duration = Duration::from_secs(30);
+/// Longest wait for any other step to show.
+const STEP_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Measure {
@@ -70,6 +75,14 @@ impl Step {
             Step::Finished => "Done",
         }
     }
+
+    /// How long the step may go without progress before the test stops.
+    fn time_limit(&self) -> Duration {
+        match self {
+            Step::Generating | Step::Opening { .. } => OPEN_LIMIT,
+            _ => STEP_LIMIT,
+        }
+    }
 }
 
 /// A running tour.
@@ -77,12 +90,20 @@ impl Step {
 pub(crate) struct Tour {
     step: Step,
     started: Instant,
+    /// When the tour last moved on: a step taken or the note written. A tour
+    /// that waits past its step's limit stops instead of hanging.
+    progress_at: Instant,
     results: SpeedResults,
+    /// Empty until the note is written, then the note in its run folder.
     note_path: PathBuf,
     /// The note's size on disk, to tell when it has loaded.
     note_len: usize,
     /// Print the results and quit (`--speed-test`).
     from_command_line: bool,
+    /// Which run this is, so a late write from a cancelled run is ignored.
+    run: u64,
+    /// The view mode before the test switched it, put back at the end.
+    view_mode_before: ViewMode,
 }
 
 /// The meter, and the tour when one runs. Shared with the overlay's paint.
@@ -147,17 +168,16 @@ pub(crate) struct SpeedReport {
 }
 
 impl LiteMarkApp {
-    /// Settings → Run speed test, or `--speed-test`.
+    /// Settings → Run speed test, or `--speed-test`. Running it while a test
+    /// runs cancels that one (even a stuck one) and starts afresh.
     pub(crate) fn start_speed_test(&mut self, from_command_line: bool, cx: &mut Context<Self>) {
-        if self
-            .speed_probe
-            .as_ref()
-            .is_some_and(|p| p.borrow().tour.is_some())
-        {
-            return; // one at a time
+        if self.speed_tour_running() {
+            self.end_speed_test();
         }
         self.open_menu = None;
         self.speed_report = None;
+        self.speed_runs += 1;
+        let run = self.speed_runs;
         let probe = self
             .speed_probe
             .get_or_insert_with(|| Rc::new(RefCell::new(SpeedProbe::default())))
@@ -166,31 +186,51 @@ impl LiteMarkApp {
         probe.borrow_mut().tour = Some(Tour {
             step: Step::Generating,
             started,
+            progress_at: started,
             results: SpeedResults::default(),
-            note_path: bench::note_path_in(&self.speed_note_dir),
+            note_path: PathBuf::new(),
             note_len: 0,
             from_command_line,
+            run,
+            view_mode_before: self.settings.view_mode,
         });
-        // Build and write the note off the UI thread.
+        // Build and write the note off the UI thread, in a new private
+        // folder of its own.
         let target = self.speed_note_bytes;
-        let dir = self.speed_note_dir.clone();
+        let base = self.speed_note_base.clone();
         let task = cx.background_executor().spawn(async move {
             let began = Instant::now();
             let (note, shape) = generate_note(NOTE_SEED, target);
             let generated = began.elapsed();
+            let dir = bench::create_run_dir(&base)?;
             let path = bench::note_path_in(&dir);
-            std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(&path, note.as_bytes()))
-                .map(|()| (path, shape, generated))
+            match bench::write_new_note(&path, note.as_bytes()) {
+                Ok(()) => Ok((dir, path, shape, generated)),
+                Err(err) => {
+                    bench::remove_note_dir(&dir);
+                    Err(err)
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
-            let written = task.await;
+            let written: std::io::Result<_> = task.await;
             this.update(cx, |this, cx| {
-                let Some(probe) = this.speed_probe.clone() else {
+                let current = this.speed_probe.clone().filter(|probe| {
+                    probe
+                        .borrow()
+                        .tour
+                        .as_ref()
+                        .is_some_and(|tour| tour.run == run)
+                });
+                let Some(probe) = current else {
+                    // The run was cancelled meanwhile: drop its note.
+                    if let Ok((dir, ..)) = written {
+                        remove_test_note_dirs(vec![dir]);
+                    }
                     return;
                 };
                 match written {
-                    Ok((path, shape, generated)) => {
+                    Ok((dir, path, shape, generated)) => {
                         {
                             let mut probe = probe.borrow_mut();
                             let Some(tour) = probe.tour.as_mut() else {
@@ -200,16 +240,18 @@ impl LiteMarkApp {
                             tour.results.generate = Some(generated);
                             tour.note_len = shape.bytes;
                             tour.note_path = path.clone();
-                            tour.step = Step::Opening {
-                                requested: Instant::now(),
-                            };
+                            let now = Instant::now();
+                            tour.progress_at = now;
+                            tour.step = Step::Opening { requested: now };
                         }
-                        this.speed_note_open = true;
+                        this.speed_note_dirs.push(dir);
                         this.open_path(path, cx);
                     }
                     Err(err) => {
-                        this.stop_speed_test();
-                        this.show_error(format!("The speed test couldn't write its note: {err}"));
+                        this.fail_speed_test(
+                            format!("The speed test couldn't write its note: {err}"),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -245,15 +287,113 @@ impl LiteMarkApp {
             .is_some_and(|p| p.borrow().overlay_by_hand)
     }
 
-    fn stop_speed_test(&mut self) {
-        let keep = self.speed_probe.as_ref().is_some_and(|p| {
-            let mut p = p.borrow_mut();
-            p.tour = None;
-            p.pending = None;
-            p.overlay_by_hand
-        });
+    fn speed_tour_running(&self) -> bool {
+        self.speed_probe
+            .as_ref()
+            .is_some_and(|p| p.borrow().tour.is_some())
+    }
+
+    /// Ends the tour, if one runs: the overlay goes unless it was turned on
+    /// by hand, and the view mode the test switched is put back.
+    fn end_speed_test(&mut self) -> Option<Tour> {
+        let (tour, keep) = match &self.speed_probe {
+            Some(p) => {
+                let mut p = p.borrow_mut();
+                p.pending = None;
+                (p.tour.take(), p.overlay_by_hand)
+            }
+            None => (None, false),
+        };
         if !keep {
             self.speed_probe = None;
+        }
+        if let Some(tour) = &tour {
+            self.restore_view_mode(tour.view_mode_before);
+            self.sweep_speed_note();
+        }
+        tour
+    }
+
+    /// Puts the view mode back as it was before the test, saving it only if
+    /// it changed, so the user's settings end as they started.
+    fn restore_view_mode(&mut self, before: ViewMode) {
+        if self.settings.view_mode == before {
+            return;
+        }
+        if self.view_locked_raw() {
+            self.settings.view_mode = before;
+            self.outline_cache = None;
+            self.save_settings();
+        } else {
+            self.handle_toggle_mode();
+        }
+    }
+
+    /// Stops the test with an error; from the command line, says why and
+    /// quits with a failure.
+    fn fail_speed_test(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let message = message.into();
+        let from_command_line = self
+            .end_speed_test()
+            .is_some_and(|tour| tour.from_command_line);
+        if from_command_line {
+            eprintln!("litemark: {message}");
+            self.quit_command_line(1, cx);
+            return;
+        }
+        self.show_error(message);
+        cx.notify();
+    }
+
+    /// Esc while the test runs: stop it. Returns whether one was running.
+    pub(super) fn cancel_speed_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(tour) = self.end_speed_test() else {
+            return false;
+        };
+        if tour.from_command_line {
+            eprintln!("litemark: the speed test was cancelled");
+            self.quit_command_line(1, cx);
+        } else {
+            self.show_toast("Speed test cancelled", cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// The end of `litemark --speed-test`: delete the note and quit with
+    /// `code` (0 when every step reported a time).
+    fn quit_command_line(&mut self, code: i32, cx: &mut Context<Self>) {
+        for dir in std::mem::take(&mut self.speed_note_dirs) {
+            bench::remove_note_dir(&dir);
+        }
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        self.speed_exit_code = Some(code);
+        // gpui's quit always ends the process with 0 (on macOS it never
+        // returns to `main`), so a failure exits here. Nothing of the
+        // user's is unsaved: this window writes nothing.
+        #[cfg(not(test))]
+        if code != 0 {
+            std::process::exit(code);
+        }
+        cx.quit();
+    }
+
+    /// The window is closing: delete every test note now.
+    pub(super) fn remove_speed_notes_for_exit(&mut self) {
+        for dir in std::mem::take(&mut self.speed_note_dirs) {
+            bench::remove_note_dir(&dir);
+        }
+    }
+
+    /// Tests: make the tour look stuck for `by`.
+    #[cfg(test)]
+    pub(crate) fn backdate_speed_tour(&self, by: Duration) {
+        if let Some(probe) = &self.speed_probe {
+            if let Some(tour) = probe.borrow_mut().tour.as_mut() {
+                tour.progress_at = tour.progress_at.checked_sub(by).unwrap_or(tour.progress_at);
+            }
         }
     }
 
@@ -280,6 +420,21 @@ impl LiteMarkApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A step that never shows (the note can't be read, a scroll that
+        // never lays out) stops the test instead of hanging it.
+        let now = Instant::now();
+        let stalled = probe.borrow().tour.as_ref().and_then(|tour| {
+            let limit = tour.step.time_limit();
+            (now.saturating_duration_since(tour.progress_at) > limit)
+                .then(|| (tour.step.label(), limit.as_secs()))
+        });
+        if let Some((label, secs)) = stalled {
+            self.fail_speed_test(
+                format!("The speed test stopped: \"{label}\" took longer than {secs} s."),
+                cx,
+            );
+            return;
+        }
         // A step waits for the frame that shows it.
         let waiting = probe.borrow().pending;
         if let Some(pending) = waiting {
@@ -300,24 +455,12 @@ impl LiteMarkApp {
         // (A large note becomes the active tab only once it has been read.)
         let opened = !matches!(step, Step::Generating | Step::Opening { .. });
         if opened && !self.speed_note_is_active(probe) {
-            let from_command_line = probe
-                .borrow()
-                .tour
-                .as_ref()
-                .is_some_and(|tour| tour.from_command_line);
-            self.stop_speed_test();
-            let message =
-                "The speed test stopped because its note was closed or another tab was opened.";
-            if from_command_line {
-                eprintln!("litemark: {message}");
-                cx.quit();
-                return;
-            }
-            self.show_error(message);
-            cx.notify();
+            self.fail_speed_test(
+                "The speed test stopped because its note was closed or another tab was opened.",
+                cx,
+            );
             return;
         }
-        let now = Instant::now();
         let mut next = step.clone();
         let mut pending: Option<(Measure, Instant)> = None;
         match step {
@@ -433,13 +576,16 @@ impl LiteMarkApp {
                 }
             }
             Step::Finished => {
-                self.finish_speed_test(probe, cx);
+                self.finish_speed_test(cx);
                 return;
             }
         }
         {
             let mut state = probe.borrow_mut();
             if let Some(tour) = state.tour.as_mut() {
+                if pending.is_some() || next != tour.step {
+                    tour.progress_at = now;
+                }
                 tour.step = next;
             }
             if let Some((measure, started)) = pending {
@@ -508,25 +654,20 @@ impl LiteMarkApp {
         }
     }
 
-    fn finish_speed_test(&mut self, probe: &Rc<RefCell<SpeedProbe>>, cx: &mut Context<Self>) {
-        let tour = probe.borrow_mut().tour.take();
-        probe.borrow_mut().pending = None;
-        let Some(mut tour) = tour else {
+    fn finish_speed_test(&mut self, cx: &mut Context<Self>) {
+        let Some(mut tour) = self.end_speed_test() else {
             return;
         };
         tour.results.peak_memory = bench::memory().map(|m| m.peak);
         tour.results.total = Some(tour.started.elapsed());
         let text = tour.results.to_text(&SystemInfo::current());
-        if !probe.borrow().overlay_by_hand {
-            self.speed_probe = None;
-        }
         if tour.from_command_line {
             print!("{text}");
-            if !tour.results.complete() {
+            let complete = tour.results.complete();
+            if !complete {
                 eprintln!("litemark: some speed test steps did not report a time");
             }
-            remove_test_note_dir(self.speed_note_dir.clone());
-            cx.quit();
+            self.quit_command_line(if complete { 0 } else { 1 }, cx);
             return;
         }
         self.speed_report = Some(SpeedReport {
@@ -538,22 +679,32 @@ impl LiteMarkApp {
         cx.notify();
     }
 
-    /// The test note's tab was closed (or saved elsewhere): delete the note.
+    /// Deletes each test note's run folder once no tab shows the note and no
+    /// test uses it (its tab was closed, or the note was saved elsewhere).
     pub(super) fn sweep_speed_note(&mut self) {
-        if !self.speed_note_open {
+        if self.speed_note_dirs.is_empty() {
             return;
         }
-        let open = self
-            .tabs
-            .iter()
-            .any(|tab| tab.file_path.as_deref().is_some_and(bench::is_test_note));
-        let running = self
-            .speed_probe
-            .as_ref()
-            .is_some_and(|p| p.borrow().tour.is_some());
-        if !open && !running {
-            self.speed_note_open = false;
-            remove_test_note_dir(self.speed_note_dir.clone());
+        let running: Option<PathBuf> = self.speed_probe.as_ref().and_then(|p| {
+            p.borrow()
+                .tour
+                .as_ref()
+                .and_then(|tour| tour.note_path.parent().map(Path::to_path_buf))
+        });
+        let tabs = &self.tabs;
+        let mut gone = Vec::new();
+        self.speed_note_dirs.retain(|dir| {
+            let in_use = running.as_deref() == Some(dir.as_path())
+                || tabs.iter().any(|tab| {
+                    tab.file_path.as_deref().and_then(Path::parent) == Some(dir.as_path())
+                });
+            if !in_use {
+                gone.push(dir.clone());
+            }
+            in_use
+        });
+        if !gone.is_empty() {
+            remove_test_note_dirs(gone);
         }
     }
 
@@ -648,11 +799,15 @@ impl LiteMarkApp {
     }
 }
 
-/// Deletes the test note, off the UI thread.
-fn remove_test_note_dir(dir: PathBuf) {
+/// Deletes test notes' run folders, off the UI thread.
+fn remove_test_note_dirs(dirs: Vec<PathBuf>) {
     let _ = std::thread::Builder::new()
         .name("speed-test-cleanup".into())
-        .spawn(move || bench::remove_note_dir(&dir));
+        .spawn(move || {
+            for dir in dirs {
+                bench::remove_note_dir(&dir);
+            }
+        });
 }
 
 /// The results card.

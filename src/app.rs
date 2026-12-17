@@ -243,12 +243,18 @@ pub struct LiteMarkApp {
     speed_probe: Option<Rc<RefCell<speed_test::SpeedProbe>>>,
     /// The results card after a speed test.
     speed_report: Option<speed_test::SpeedReport>,
-    /// The test note may be open: delete it once its tab is gone.
-    speed_note_open: bool,
+    /// Run folders of test notes not deleted yet: each goes once no tab
+    /// shows its note and no test uses it.
+    speed_note_dirs: Vec<PathBuf>,
     /// Size of the note the speed test generates (smaller in tests).
     speed_note_bytes: usize,
-    /// Folder the test note is written to (one per test in tests).
-    speed_note_dir: PathBuf,
+    /// Folder each run makes its own private folder in (one per test in
+    /// tests).
+    speed_note_base: PathBuf,
+    /// Counts runs, so a late note write from a cancelled run is ignored.
+    speed_runs: u64,
+    /// The exit code `litemark --speed-test` quits with, once it is done.
+    speed_exit_code: Option<i32>,
     /// Error toast queued when a deferred tab fails synchronous load on
     /// activation; flushed by `ensure_active_tab_loaded`.
     pending_deferred_toast: Option<String>,
@@ -372,21 +378,29 @@ pub struct LiteMarkApp {
 }
 
 impl LiteMarkApp {
-    pub fn new(initial_file: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let settings = EditorSettings::load();
+    /// The main window. With `ephemeral` (`litemark --speed-test`) it reads
+    /// the user's settings for the look but never writes them, and leaves
+    /// their drafts, saved tabs and notes folder alone.
+    pub fn new(initial_file: Option<PathBuf>, ephemeral: bool, cx: &mut Context<Self>) -> Self {
+        let mut settings = EditorSettings::load();
         // A file opened from the file manager is for a quick read: no sidebar,
         // whatever the saved preference (which stays untouched).
         let show_sidebar = settings.show_sidebar && initial_file.is_none();
+        let settings_warning = settings.save_blocked.clone().filter(|_| !ephemeral);
+        if ephemeral {
+            // Every settings write stops here, quietly (see `save_settings`).
+            settings.save_blocked = Some("speed test window".into());
+            settings.check_for_updates = false;
+        }
         // Told once here; save_settings stays quiet about it afterwards.
         let settings_save_failed = settings.save_blocked.is_some();
-        let settings_warning = settings.save_blocked.clone();
         // Reopen the folder the user last switched to; fall back to the
         // default notes folder when it is gone.
         let notes_dir = match settings.workspace_folder.clone().filter(|p| p.is_dir()) {
             Some(dir) => dir,
             None => {
                 let dir = get_or_create_notes_dir();
-                if initial_file.is_none() {
+                if initial_file.is_none() && !ephemeral {
                     seed_welcome_note(&dir);
                 }
                 dir
@@ -814,9 +828,11 @@ impl LiteMarkApp {
             closed_tab_ids: Vec::new(),
             speed_probe: None,
             speed_report: None,
-            speed_note_open: false,
+            speed_note_dirs: Vec::new(),
             speed_note_bytes: crate::speed_test::NOTE_BYTES,
-            speed_note_dir: crate::speed_test::note_dir(),
+            speed_note_base: crate::speed_test::note_base(),
+            speed_runs: 0,
+            speed_exit_code: None,
             pending_deferred_toast: None,
             deferred_loading_tab: None,
             selection_words: None,
@@ -862,7 +878,11 @@ impl LiteMarkApp {
             recent_menu_cache: None,
             tab_settings_dirty: false,
             tab_settings_save_pending: false,
-            drafts: drafts::DraftState::new(crate::services::drafts::default_drafts_dir()),
+            drafts: drafts::DraftState::new(if ephemeral {
+                None
+            } else {
+                crate::services::drafts::default_drafts_dir()
+            }),
             rename_target: None,
             rename_value: String::new(),
             rename_field,
@@ -890,6 +910,9 @@ impl LiteMarkApp {
             table_action_anchor: None,
             title_drag_armed: Rc::new(Cell::new(false)),
         };
+        if ephemeral {
+            return app;
+        }
         let reopened = app.restore_saved_tabs(opened_initial);
         let recovered = app.recover_drafts();
         if recovered > 0 {
@@ -1048,9 +1071,11 @@ impl LiteMarkApp {
             closed_tab_ids: Vec::new(),
             speed_probe: None,
             speed_report: None,
-            speed_note_open: false,
+            speed_note_dirs: Vec::new(),
             speed_note_bytes: crate::speed_test::NOTE_BYTES,
-            speed_note_dir: crate::speed_test::note_dir(),
+            speed_note_base: crate::speed_test::note_base(),
+            speed_runs: 0,
+            speed_exit_code: None,
             pending_deferred_toast: None,
             deferred_loading_tab: None,
             selection_words: None,

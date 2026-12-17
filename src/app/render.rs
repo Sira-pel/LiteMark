@@ -2310,6 +2310,7 @@ impl LiteMarkApp {
         if self.allow_window_close {
             if self.flush_settings_for_exit() {
                 self.remove_drafts_for_exit();
+                self.remove_speed_notes_for_exit();
                 window.remove_window();
             } else {
                 // The settings write failed: stay open to show why.

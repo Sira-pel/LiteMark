@@ -102,6 +102,10 @@ impl LiteMarkApp {
             cx.notify();
             return;
         }
+        // Esc stops a running speed test first, stuck or not.
+        if self.cancel_speed_test(cx) {
+            return;
+        }
         if self.quick_open.is_some() {
             self.close_quick_open(cx);
         } else if self.editor_context_menu.is_some() {
