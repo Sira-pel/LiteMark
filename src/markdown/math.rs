@@ -15,6 +15,17 @@ use ratex_types::{Color, DisplayList, MathStyle};
 /// pair around prose, and laying one out would cost more than it is worth.
 pub const MAX_FORMULA_BYTES: usize = 2000;
 
+/// Widest or tallest a formula's picture may be, in device pixels. GPU
+/// textures have a size limit (often 16384 px a side) and the editor's
+/// atlas makes a texture as big as the picture, so a longer one would
+/// crash the app. A formula that would be bigger is drawn smaller to fit.
+pub const MAX_RASTER_SIDE: u32 = 8192;
+
+/// How far a formula may be shrunk to fit [`MAX_RASTER_SIDE`], as a share
+/// of the size asked for. Smaller than this it would be unreadable, so it is
+/// an error instead and the editor shows its source.
+pub const MIN_RASTER_FIT: f32 = 0.5;
+
 /// Whether a `$x$` formula really ends at its closing `$`, given the byte
 /// right after it. As in Pandoc and on GitHub, a closing `$` directly before
 /// a digit doesn't close, so `$5 and $10` stays text.
@@ -127,6 +138,27 @@ pub fn lone_display_formula(line: &str) -> Option<&str> {
     Some(inner)
 }
 
+/// The pixels per em to draw a formula `width_em` by `height_em` at, so
+/// that neither side is wider than [`MAX_RASTER_SIDE`]: `px_per_em` itself
+/// when it fits, else smaller, or an error when it would have to shrink
+/// below [`MIN_RASTER_FIT`] of `px_per_em`.
+fn fit_font_size(px_per_em: f32, width_em: f32, height_em: f32) -> Result<f32, MathError> {
+    // RaTeX rounds each side up to a whole pixel; keep a pixel to spare.
+    let limit = (MAX_RASTER_SIDE - 2) as f32;
+    let longest = width_em.max(height_em) * px_per_em;
+    if !longest.is_finite() {
+        return Err(MathError("Formula is too big to draw".into()));
+    }
+    if longest <= limit {
+        return Ok(px_per_em);
+    }
+    let fitted = px_per_em * (limit / longest);
+    if fitted < px_per_em * MIN_RASTER_FIT || fitted < 4.0 {
+        return Err(MathError("Formula is too big to draw".into()));
+    }
+    Ok(fitted)
+}
+
 /// RaTeX: parse → lay out → draw.
 pub struct RatexRenderer;
 
@@ -166,8 +198,13 @@ impl MathRenderer for RatexRenderer {
     ) -> Result<MathRaster, MathError> {
         let [r, g, b, a] = color;
         let list = Self::display_list(latex, mode, Color { r, g, b, a })?;
+        let font_size = fit_font_size(
+            px_per_em.clamp(4.0, 400.0),
+            list.width as f32,
+            (list.height + list.depth) as f32,
+        )?;
         let options = ratex_render::RenderOptions {
-            font_size: px_per_em.clamp(4.0, 400.0),
+            font_size,
             padding: 0.0,
             background_color: Color {
                 r: 0.0,
@@ -183,6 +220,9 @@ impl MathRenderer for RatexRenderer {
             .map_err(|e| MathError(e.to_string()))?
             .to_rgba8();
         let (width, height) = decoded.dimensions();
+        if width > MAX_RASTER_SIDE || height > MAX_RASTER_SIDE {
+            return Err(MathError("Formula is too big to draw".into()));
+        }
         let baseline = ((list.height as f32) * options.font_size)
             .round()
             .clamp(0.0, height as f32) as u32;
@@ -380,6 +420,58 @@ mod tests {
         }
         let long = "x+".repeat(MAX_FORMULA_BYTES);
         assert!(r.svg(&long, MathMode::Inline).is_err());
+    }
+
+    /// A long thin formula must never make a picture wider or taller than
+    /// a GPU texture may be: it is drawn smaller, or it is an error.
+    #[test]
+    fn huge_formulas_stay_within_the_picture_limit() {
+        let r = renderer();
+        let long_sum = "a+".repeat(MAX_FORMULA_BYTES / 2 - 1) + "a";
+        assert!(long_sum.len() <= MAX_FORMULA_BYTES);
+        for latex in [
+            "\\rule{500em}{1pt}",
+            "\\rule{1pt}{500em}",
+            "\\rule{300em}{300em}",
+            "\\rule{12em}{1pt}",
+            long_sum.as_str(),
+        ] {
+            for px_per_em in [12.0, 17.6, 35.2, 70.4, 400.0] {
+                for mode in [MathMode::Inline, MathMode::Display] {
+                    if let Ok(raster) = r.raster(latex, mode, px_per_em, [0.0, 0.0, 0.0, 1.0]) {
+                        assert!(
+                            raster.width <= MAX_RASTER_SIDE && raster.height <= MAX_RASTER_SIDE,
+                            "{latex} at {px_per_em}: {}x{}",
+                            raster.width,
+                            raster.height
+                        );
+                        assert_eq!(
+                            raster.rgba.len(),
+                            (raster.width * raster.height * 4) as usize
+                        );
+                    }
+                }
+            }
+        }
+        // Just too long at a large size: drawn smaller, not refused.
+        let fitted = r
+            .raster("\\rule{500em}{1pt}", MathMode::Inline, 17.6, [0.0; 4])
+            .expect("shrunk to fit");
+        assert!(fitted.width <= MAX_RASTER_SIDE && fitted.width > MAX_RASTER_SIDE / 2);
+        // Far too long: refused, so the editor shows the source.
+        assert!(r
+            .raster("\\rule{500em}{1pt}", MathMode::Inline, 70.4, [0.0; 4])
+            .is_err());
+    }
+
+    #[test]
+    fn fit_font_size_keeps_small_formulas_and_caps_big_ones() {
+        assert_eq!(fit_font_size(20.0, 10.0, 2.0), Ok(20.0));
+        let fitted = fit_font_size(20.0, 600.0, 1.0).unwrap();
+        assert!(fitted < 20.0 && 600.0 * fitted < MAX_RASTER_SIDE as f32);
+        assert!(fit_font_size(20.0, 2000.0, 1.0).is_err());
+        assert!(fit_font_size(20.0, 1.0, 2000.0).is_err());
+        assert!(fit_font_size(20.0, f32::INFINITY, 1.0).is_err());
     }
 
     /// Random edits of the samples (a fixed seed, so a failure repeats):

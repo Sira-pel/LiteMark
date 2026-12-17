@@ -2659,6 +2659,85 @@ impl ParsedDocument {
         ResolvedLine { line, inline }
     }
 
+    /// Multi-line display formulas that reach lines `lines`: a paragraph line
+    /// that is just `$$`, the formula's lines, and a later line of the same
+    /// paragraph that is just `$$`, which the exports draw as one display
+    /// formula. Each comes as its line range (opening `$$` line through the
+    /// closing one) and the byte range of the formula between them. A block
+    /// whose formula has a `$` of its own, or a paragraph with other `$$`s
+    /// in it, is left as text (the exports read those differently), and so
+    /// is an unclosed `$$`.
+    pub fn display_math_blocks(
+        &self,
+        lines: std::ops::Range<usize>,
+        content: &str,
+    ) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        /// How far a paragraph is followed up or down from `lines`.
+        const MAX_REACH: usize = 256;
+        let in_run = |idx: usize| {
+            self.lines
+                .get(idx)
+                .is_some_and(|l| l.quote_depth == 0 && matches!(l.kind(), LineKind::Paragraph))
+        };
+        let text = |idx: usize| content.get(self.lines[idx].source()).unwrap_or("");
+        let end = lines.end.min(self.lines.len());
+        let mut out = Vec::new();
+        let mut idx = lines.start;
+        while idx < end {
+            if !in_run(idx) {
+                idx += 1;
+                continue;
+            }
+            // The whole paragraph, so `$$` lines pair as the exports pair them.
+            let mut first = idx;
+            while first > 0 && idx - first < MAX_REACH && in_run(first - 1) {
+                first -= 1;
+            }
+            let mut last = idx;
+            while last + 1 < self.lines.len() && last - idx < MAX_REACH && in_run(last + 1) {
+                last += 1;
+            }
+            let mut open: Option<usize> = None;
+            for i in first..=last {
+                if i >= end && open.is_none() {
+                    break;
+                }
+                let t = text(i);
+                let bytes = t.as_bytes();
+                if memchr::memchr(b'$', bytes).is_none() {
+                    continue;
+                }
+                if t.trim() == "$$" {
+                    match open.take() {
+                        None => open = Some(i),
+                        Some(o) => {
+                            // Adjacent `$$` lines hold no formula.
+                            let latex = if i > o + 1 {
+                                self.lines[o + 1].source_start()..self.lines[i - 1].source_end()
+                            } else {
+                                0..0
+                            };
+                            let has_formula = content
+                                .get(latex.clone())
+                                .is_some_and(|l| !l.trim().is_empty());
+                            if has_formula && o < end && i >= lines.start {
+                                out.push((o..i + 1, latex));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let unescaped_dollar =
+                    memchr::memchr_iter(b'$', bytes).any(|at| at == 0 || bytes[at - 1] != b'\\');
+                if (open.is_some() && unescaped_dollar) || t.contains("$$") {
+                    break;
+                }
+            }
+            idx = last + 1;
+        }
+        out
+    }
+
     /// Resolve the line containing byte `offset`.
     #[inline]
     pub fn resolve_line_at_offset(&self, offset: usize, content: &str) -> Option<ResolvedLine> {

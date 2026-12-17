@@ -858,6 +858,67 @@ pub struct LayoutCache {
     table_keys: Option<(u64, u64, Rc<TableKeys>)>,
     /// Bounded ping-pong cache of shaped lines across frames.
     shaped_lines: ShapedLineCache,
+    /// WYSIWYG: lines with `$`s as laid out around their formulas, by
+    /// parsed line (`<= LINE_ROWS_CACHE_MAX` entries).
+    math_lines: crate::fxhash::FxHashMap<usize, MathLine>,
+    /// Width of one figure space in the formula font, by font size: the gap
+    /// a drawn formula leaves in its line is made of these.
+    gap_units: Vec<(Pixels, Pixels)>,
+    /// How many times a line was laid out around its formulas.
+    #[cfg(test)]
+    pub(crate) math_line_layouts: usize,
+}
+
+/// What a line's layout around its formulas depends on, besides the line
+/// itself and the caret.
+#[derive(Clone, Copy, PartialEq)]
+struct MathLineEnv {
+    font_size: Pixels,
+    line_height: Pixels,
+    /// Widest an inline formula may be drawn.
+    max_w: Pixels,
+    wrap_cols: usize,
+    scale: f32,
+    color: Hsla,
+    /// [`MathImageCache::version`](super::math_images::MathImageCache::version):
+    /// a formula was drawn, failed or dropped since.
+    version: u64,
+}
+
+/// A line with `$`s laid out around its formulas, kept between frames so a
+/// caret blink, a scroll or an edit elsewhere doesn't lay it out again. It
+/// is reused while the line, its [`MathLineEnv`] and which formulas the
+/// caret touches are as they were.
+#[derive(Clone)]
+struct MathLine {
+    /// `ParseMeta::generation` it was last checked against.
+    generation: u64,
+    /// The line's source, and the line as resolved before the gaps went in.
+    text: Box<str>,
+    base: ResolvedLine,
+    env: MathLineEnv,
+    /// Laid out on screen (formulas were asked for), not only peeked at.
+    visible: bool,
+    /// Each formula's source range (from the line's start), whether the
+    /// caret touched it, and its key.
+    spans: Box<[(Range<usize>, bool, MathKey)]>,
+    /// The line with its gaps, the formulas to paint, and its rows.
+    resolved: ResolvedLine,
+    math: LineMath,
+    rows: CachedRows,
+}
+
+/// A line's formulas to paint: each one's source range (from the line's
+/// start) and picture.
+type LineMath = Rc<[(Range<usize>, MathState)]>;
+
+/// Whether `now` is `cached` resolved again, at the same place or moved by
+/// an edit above it (the line's own markup is kept relative to its start).
+fn same_line_moved(cached: &ResolvedLine, now: &ResolvedLine) -> bool {
+    let mut line = cached.line;
+    line.source_start = now.line.source_start;
+    line.source_end = now.line.source_end;
+    line == now.line && cached.inline == now.inline
 }
 
 /// Each table's width-cache key, by the table's source range.
@@ -920,6 +981,7 @@ impl LayoutCache {
             return;
         }
         self.lines = crate::fxhash::FxHashMap::default();
+        self.math_lines = crate::fxhash::FxHashMap::default();
         self.estimate = HeightEstimates::default();
         // No parse has this generation, so `keep_for` starts over.
         self.generation = u64::MAX;
@@ -940,6 +1002,8 @@ impl LayoutCache {
         self.mono_widths = Rc::new(mono);
         self.widths_key = Some(key);
         self.lines.clear();
+        self.math_lines.clear();
+        self.gap_units.clear();
         self.estimate.reset(self.estimate.len());
         self.raw_rows = None;
     }
@@ -2512,8 +2576,9 @@ fn gutter_pad(editor_width: Pixels) -> Pixels {
 }
 
 impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
-    /// The ```math blocks that `intervals` reach, with each interval widened
-    /// to start at its block's opening fence, and the formulas ready to draw
+    /// The ```math blocks and multi-line `$$` blocks that `intervals` reach,
+    /// with each interval widened to start at its block's opening line, and
+    /// the formulas ready to draw
     /// in place of their blocks. A block shows its source while the caret or
     /// selection touches it, until its formula is drawn, and when it can't be.
     fn math_fences_in(
@@ -2523,14 +2588,30 @@ impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
         cx: &mut App,
     ) -> (Vec<Range<usize>>, Vec<MathFence>) {
         let blocks = &self.parsed.code_blocks;
-        if blocks.is_empty() {
-            return (intervals, Vec::new());
-        }
         let lines = &self.parsed.lines;
         let line_of = |offset: usize| lines.partition_point(|l| l.source_start() < offset);
         let mut found: Vec<(Range<usize>, String)> = Vec::new();
         {
             let content = self.entity.read(cx).editor_content();
+            // `$$` on a line of its own, the formula, and `$$` again: drawn
+            // like a ```math block, as the exports draw it.
+            for iv in &intervals {
+                for (block_lines, latex) in self.parsed.display_math_blocks(iv.clone(), content) {
+                    let (Some(open), Some(close)) =
+                        (lines.get(block_lines.start), lines.get(block_lines.end - 1))
+                    else {
+                        continue;
+                    };
+                    let touched = self.selection.start <= close.source_end()
+                        && self.selection.end >= open.source_start();
+                    if touched || found.iter().any(|(l, _)| l.start == block_lines.start) {
+                        continue;
+                    }
+                    if let Some(latex) = content.get(latex) {
+                        found.push((block_lines, latex.to_owned()));
+                    }
+                }
+            }
             for iv in &intervals {
                 let (Some(first), Some(last)) =
                     (lines.get(iv.start), lines.get(iv.end.saturating_sub(1)))
@@ -3398,10 +3479,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         let mut images: Vec<AnyElement> = Vec::new();
         let mut math_paints: Vec<(Bounds<Pixels>, Arc<RenderImage>)> = Vec::new();
         self.math_cache
-            .update(cx, |cache, _| cache.begin_frame(window));
-        // Width of one figure space in the formula font, per font size: the
-        // gap a drawn formula leaves in its line is made of these.
-        let mut gap_unit_widths: Vec<(Pixels, Pixels)> = Vec::new();
+            .update(cx, |cache, _| cache.begin_frame(window, self.text_color));
+        let math_version = self.math_cache.read(cx).version();
         let mut pictures: Vec<(Range<usize>, Bounds<Pixels>)> = Vec::new();
         let mut picture_handle: Option<PictureHandleGeom> = None;
         // Squares drawn on the corner of the selected picture.
@@ -4968,22 +5047,85 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     // Formulas on this line. A drawn one with the caret off it stands
                     // in for its source as a gap of figure spaces, which the picture
                     // is painted over; the caret steps over the gap as one piece.
-                    // Such lines skip the row cache, since their text depends on the
-                    // caret and on which pictures are ready.
-                    let mut line_math: Vec<(Range<usize>, MathState)> = Vec::new();
+                    // Such a line's text depends on the caret and on which pictures
+                    // are ready, so it is laid out once for those (`MathLine`) and
+                    // reused, rows included, until one of them changes.
+                    let mut line_math: Option<LineMath> = None;
+                    let mut new_math_line: Option<MathLine> = None;
                     if !matches!(
                         line_kind,
                         LineKind::CodeLine
                             | LineKind::CodeFence { .. }
                             | LineKind::Frontmatter { .. }
                             | LineKind::HorizontalRule
-                    ) {
+                    ) && {
+                        let content = self.entity.read(cx).editor_content();
+                        content
+                            .get(parsed_line.source())
+                            .is_some_and(|t| memchr::memchr(b'$', t.as_bytes()).is_some())
+                    } {
+                        let near_anchor = anchor_lines
+                            .iter()
+                            .any(|&a| a + 2 >= line_idx && a <= line_idx + 2);
+                        let visible = band.contains(cur_y, row_line_height * 4.0) || near_anchor;
+                        let scale = window.scale_factor();
+                        let max_w = (content_width - indent_x).max(px(32.0)) * 0.95;
+                        let env = MathLineEnv {
+                            font_size: row_font_size,
+                            line_height: row_line_height,
+                            max_w,
+                            wrap_cols: row_wrap_cols,
+                            scale,
+                            color: self.text_color,
+                            version: math_version,
+                        };
+                        let generation = self.parsed.meta.generation;
+                        let caret_touches = |span: &Range<usize>| {
+                            self.selection.start <= span.end && self.selection.end >= span.start
+                        };
                         let content = self.entity.read(cx).editor_content();
                         let line_src = parsed_line.source();
-                        let has_dollar = content
-                            .get(line_src)
-                            .is_some_and(|t| memchr::memchr(b'$', t.as_bytes()).is_some());
-                        if has_dollar {
+                        let line_start = line_src.start;
+                        // Laid out before for the same line, fonts, caret and
+                        // pictures: reuse it. A new parse only costs a compare,
+                        // and the line may have moved (an edit above it).
+                        let reuse = layout_cache.math_lines.get_mut(&line_idx).and_then(|m| {
+                            if m.generation != generation {
+                                if content.get(line_src.clone()) != Some(&*m.text) {
+                                    return None;
+                                }
+                                let now = self.parsed.resolve_line(line_idx, content);
+                                if !same_line_moved(&m.base, &now) {
+                                    return None;
+                                }
+                                m.base.line = now.line;
+                                m.resolved.line = now.line;
+                                m.generation = generation;
+                            }
+                            // A line with no formula has none whatever the fonts.
+                            let fresh = m.spans.is_empty()
+                                || (m.env == env
+                                    && (m.visible || !visible)
+                                    && m.spans.iter().all(|(span, touched, _)| {
+                                        caret_touches(
+                                            &(line_start + span.start..line_start + span.end),
+                                        ) == *touched
+                                    }));
+                            fresh.then_some(m)
+                        });
+                        if let Some(m) = reuse {
+                            if !m.spans.is_empty() {
+                                if visible {
+                                    self.math_cache.update(cx, |cache, _| {
+                                        cache.touch(m.spans.iter().map(|(_, _, key)| key))
+                                    });
+                                }
+                                resolved_line = Some(m.resolved.clone());
+                                line_math = Some(m.math.clone());
+                                layout_cache.lines.insert(line_idx, m.rows.clone());
+                            }
+                        } else {
+                            let text: Box<str> = content.get(line_src).unwrap_or("").into();
                             let res = self.parsed.resolve_line(line_idx, content);
                             let spans: Vec<(Range<usize>, String, MathMode)> = res
                                 .math_spans()
@@ -4994,18 +5136,33 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 })
                                 .collect();
                             if spans.is_empty() {
+                                // `$`s but no formula: remember that, rows stay
+                                // in the row cache.
+                                layout_cache.math_lines.remove(&line_idx);
+                                if layout_cache.math_lines.len() >= LINE_ROWS_CACHE_MAX {
+                                    layout_cache.math_lines.clear();
+                                }
+                                layout_cache.math_lines.insert(
+                                    line_idx,
+                                    MathLine {
+                                        generation,
+                                        text,
+                                        base: res.clone(),
+                                        env,
+                                        visible: true,
+                                        spans: Box::default(),
+                                        resolved: res.clone(),
+                                        math: Rc::new([]),
+                                        rows: CachedRows::Single { wrap_cols: 0 },
+                                    },
+                                );
                                 resolved_line = Some(res);
                             } else {
                                 layout_cache.lines.remove(&line_idx);
-                                let near_anchor = anchor_lines
-                                    .iter()
-                                    .any(|&a| a + 2 >= line_idx && a <= line_idx + 2);
-                                let visible =
-                                    band.contains(cur_y, row_line_height * 4.0) || near_anchor;
-                                let scale = window.scale_factor();
                                 let px_per_em =
                                     f32::from(row_font_size) * MATH_EM_PER_FONT_SIZE * scale;
-                                let unit = match gap_unit_widths
+                                let unit = match layout_cache
+                                    .gap_units
                                     .iter()
                                     .find(|(fs, _)| *fs == row_font_size)
                                 {
@@ -5029,19 +5186,20 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                             )
                                             .width
                                             .max(px(1.0));
-                                        gap_unit_widths.push((row_font_size, w));
+                                        layout_cache.gap_units.push((row_font_size, w));
                                         w
                                     }
                                 };
-                                let max_w = (content_width - indent_x).max(px(32.0)) * 0.95;
                                 let max_h = row_line_height;
                                 let mut gaps: Vec<(Range<usize>, Box<str>)> = Vec::new();
+                                let mut drawn: Vec<(Range<usize>, MathState)> = Vec::new();
+                                let mut kept: Vec<(Range<usize>, bool, MathKey)> =
+                                    Vec::with_capacity(spans.len());
                                 for (span, latex, mode) in spans {
-                                    let caret_touches = self.selection.start <= span.end
-                                        && self.selection.end >= span.start;
+                                    let touched = caret_touches(&span);
                                     let key =
                                         MathKey::new(&latex, mode, px_per_em, self.text_color);
-                                    let state = if visible && !caret_touches {
+                                    let state = if visible && !touched {
                                         Some(self.math_cache.update(cx, |cache, cx| {
                                             cache.get(&key, scale, window, cx)
                                         }))
@@ -5049,7 +5207,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                         self.math_cache.read(cx).peek(&key)
                                     };
                                     match state {
-                                        Some(MathState::Ready(img)) if !caret_touches => {
+                                        Some(MathState::Ready(img)) if !touched => {
                                             let img = fit_inline_formula(img, max_w, max_h);
                                             let units = (f32::from(img.size.width)
                                                 / f32::from(unit))
@@ -5060,19 +5218,48 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                                 span.clone(),
                                                 FIGURE_SPACE.to_string().repeat(units).into(),
                                             ));
-                                            line_math.push((span, MathState::Ready(img)));
+                                            drawn.push((
+                                                span.start - line_start..span.end - line_start,
+                                                MathState::Ready(img),
+                                            ));
                                         }
                                         Some(MathState::Failed) => {
-                                            line_math.push((span, MathState::Failed));
+                                            drawn.push((
+                                                span.start - line_start..span.end - line_start,
+                                                MathState::Failed,
+                                            ));
                                         }
                                         _ => {}
                                     }
+                                    kept.push((
+                                        span.start - line_start..span.end - line_start,
+                                        touched,
+                                        key,
+                                    ));
                                 }
-                                resolved_line = Some(if gaps.is_empty() {
-                                    res
+                                let resolved = if gaps.is_empty() {
+                                    res.clone()
                                 } else {
                                     let content = self.entity.read(cx).editor_content();
                                     res.with_display_gaps(content, &gaps)
+                                };
+                                let math: LineMath = drawn.into();
+                                line_math = Some(math.clone());
+                                resolved_line = Some(resolved.clone());
+                                #[cfg(test)]
+                                {
+                                    layout_cache.math_line_layouts += 1;
+                                }
+                                new_math_line = Some(MathLine {
+                                    generation,
+                                    text,
+                                    base: res,
+                                    env,
+                                    visible,
+                                    spans: kept.into_boxed_slice(),
+                                    resolved,
+                                    math,
+                                    rows: CachedRows::Single { wrap_cols: 0 },
                                 });
                             }
                         }
@@ -5132,6 +5319,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                             }
                         }
                     };
+                    if let Some(mut m) = new_math_line.take() {
+                        if let Some(rows) = layout_cache.lines.get(&line_idx) {
+                            m.rows = rows.clone();
+                            if layout_cache.math_lines.len() >= LINE_ROWS_CACHE_MAX {
+                                layout_cache.math_lines.clear();
+                            }
+                            layout_cache.math_lines.insert(line_idx, m);
+                        }
+                    }
                     let row_slices: &[(usize, usize)] = match &wrapped_rows {
                         Some(built) => &built.rows,
                         None => &single_span,
@@ -5563,9 +5759,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         }
                         // Formulas: the picture over its gap, or a thin red line
                         // under the source of one that can't be drawn.
-                        for (span, state) in &line_math {
-                            let disp_start = res.source_to_display(span.start);
-                            let disp_end = res.source_to_display(span.end);
+                        for (span, state) in line_math.iter().flat_map(|m| m.iter()) {
+                            let line_start = parsed_line.source_start();
+                            let disp_start = res.source_to_display(line_start + span.start);
+                            let disp_end = res.source_to_display(line_start + span.end);
                             if disp_end <= d_start || disp_start >= d_end {
                                 continue;
                             }
@@ -5576,12 +5773,16 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 / 2.0;
                             let baseline_y = row_origin.y + pad + shaped.ascent;
                             match state {
+                                // The picture goes on the row where its gap starts,
+                                // once, even if a gap wider than a row runs on.
+                                MathState::Ready(_) if disp_start < d_start => {}
                                 MathState::Ready(img) => {
                                     let top = (baseline_y - img.baseline)
                                         .min(row_origin.y + row_line_height - img.size.height)
                                         .max(row_origin.y);
-                                    let left =
-                                        row_origin.x + x1 + ((x2 - x1) - img.size.width) * 0.5;
+                                    let left = row_origin.x
+                                        + x1
+                                        + ((x2 - x1) - img.size.width).max(px(0.0)) * 0.5;
                                     math_paints.push((
                                         Bounds::new(point(left, top), img.size),
                                         img.image.clone(),
@@ -6455,8 +6656,10 @@ fn wysiwyg_cell_runs(
 /// Logical pixels per em of a formula, per pixel of the row's font size.
 const MATH_EM_PER_FONT_SIZE: f32 = 1.1;
 
-/// The gap a drawn formula leaves in its line is made of these, which the
-/// editor never breaks a row at.
+/// The gap a drawn formula leaves in its line is made of these. Rows never
+/// break inside the gap (it is a no-break space to the wrapper): the whole
+/// gap moves to the next row, and only a gap wider than a row is split, with
+/// the picture drawn once, on the row where the gap starts.
 const FIGURE_SPACE: char = '\u{2007}';
 
 /// A display formula's drawn size, shrunk to fit the text column, and the
@@ -6478,9 +6681,10 @@ fn display_formula_box(
     (drawn, row_h)
 }
 
-/// A ```math block drawn as one formula this frame.
+/// A ```math block (or a multi-line `$$` one) drawn as one formula this
+/// frame.
 struct MathFence {
-    /// From the opening fence's line through the closing fence's.
+    /// From the opening fence's (or `$$`'s) line through the closing one's.
     lines: Range<usize>,
     image: MathImage,
 }

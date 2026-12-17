@@ -4386,3 +4386,98 @@ fn display_gaps_replace_a_formula_atomically() {
     // The original line is untouched.
     assert_eq!(line.display_text(input), input);
 }
+
+/// The multi-line `$$` formulas of `input` the editor draws as blocks, as
+/// `(first line, last line, formula)`.
+fn display_blocks(input: &str) -> Vec<(usize, usize, String)> {
+    let doc = parse_document(input);
+    doc.display_math_blocks(0..doc.lines.len(), input)
+        .into_iter()
+        .map(|(lines, latex)| (lines.start, lines.end - 1, input[latex].to_string()))
+        .collect()
+}
+
+#[test]
+fn multi_line_display_math_is_found_as_a_block() {
+    assert_eq!(display_blocks("$$\nx^2\n$$"), [(0, 2, "x^2".to_string())]);
+    assert_eq!(
+        display_blocks("$$\n\\sum_i a_i\n= b\n$$\n"),
+        [(0, 3, "\\sum_i a_i\n= b".to_string())]
+    );
+    // Prose with formulas of its own around the block, in the same paragraph.
+    assert_eq!(
+        display_blocks("where $x$ is:\n$$\nx^2\n$$\nmore"),
+        [(1, 3, "x^2".to_string())]
+    );
+    assert_eq!(
+        display_blocks("text\n$$\na\n$$\n$$\nb\n$$"),
+        [(1, 3, "a".to_string()), (4, 6, "b".to_string())]
+    );
+    assert_eq!(
+        display_blocks("  $$\n  a\n  $$  "),
+        [(0, 2, "  a".to_string())]
+    );
+    // An escaped dollar belongs to the formula.
+    assert_eq!(display_blocks("$$\n\\$5\n$$"), [(0, 2, "\\$5".to_string())]);
+    // CRLF line ends stay out of the formula.
+    let crlf = display_blocks("$$\r\nx\r\n$$\r\n");
+    assert_eq!(crlf.len(), 1);
+    assert_eq!((crlf[0].0, crlf[0].1, crlf[0].2.trim()), (0, 2, "x"));
+}
+
+#[test]
+fn unclosed_or_unclear_display_math_stays_text() {
+    // Unclosed.
+    assert!(display_blocks("$$\nx^2").is_empty());
+    assert!(display_blocks("$$\nx^2\n\nmore\n$$").is_empty());
+    // A blank line ends the paragraph, so the `$$`s don't pair.
+    assert!(display_blocks("$$\na\n\nb\n$$").is_empty());
+    // Nothing between the `$$` lines.
+    assert!(display_blocks("$$\n$$").is_empty());
+    assert!(display_blocks("$$\n \n$$").is_empty());
+    // A `$` inside, or other `$$`s in the paragraph: the exports read these
+    // differently, so the editor keeps the source.
+    assert!(display_blocks("$$\na $b$ c\n$$").is_empty());
+    assert!(display_blocks("$$x\n$$\ny\n$$").is_empty());
+    assert!(display_blocks("$$\nx\n$$ tail").is_empty());
+    // Not in quotes, lists or code.
+    assert!(display_blocks("> $$\n> x\n> $$").is_empty());
+    assert!(display_blocks("```\n$$\nx\n$$\n```").is_empty());
+    // One line is the single-line form, not a block.
+    assert!(display_blocks("$$x^2$$").is_empty());
+}
+
+#[test]
+fn display_math_blocks_are_found_from_any_of_their_lines() {
+    let input = "intro\n\n$$\na\nb\nc\n$$\n\nend";
+    let doc = parse_document(input);
+    for start in 2..7 {
+        let found = doc.display_math_blocks(start..start + 1, input);
+        assert_eq!(found.len(), 1, "from line {start}");
+        assert_eq!(found[0].0, 2..7);
+    }
+    assert!(doc.display_math_blocks(0..2, input).is_empty());
+    assert!(doc.display_math_blocks(7..9, input).is_empty());
+}
+
+/// The editor draws a multi-line block exactly where the HTML export draws
+/// a display formula.
+#[test]
+fn display_math_blocks_match_the_html_export() {
+    for input in [
+        "$$\nx^2\n$$",
+        "where $x$ is:\n$$\nx^2\n$$\nmore",
+        "text\n$$\na\n$$\n$$\nb\n$$",
+        "cost $5\n$$\nx\n$$",
+        "$$\na\n\nb\n$$",
+        "$$\na $b$ c\n$$",
+        "$$\nx^2",
+    ] {
+        let html = crate::markdown::exporter::markdown_to_html_body(input);
+        assert_eq!(
+            display_blocks(input).len(),
+            html.matches("math math-display").count(),
+            "{input:?}: {html}"
+        );
+    }
+}

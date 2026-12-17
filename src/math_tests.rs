@@ -243,3 +243,132 @@ fn other_code_blocks_and_broken_or_unclosed_math_blocks_stay_code() {
         .0
         .contains("x^2"));
 }
+
+#[std_test]
+fn a_multi_line_dollar_block_is_one_formula_off_the_caret() {
+    let doc = "intro\n\n$$\n\\int_0^1 x\\,dx\n= \\frac{1}{2}\n$$\n\nafter\n";
+    let open = doc.find("$$").unwrap();
+    let body = doc.find("\\int").unwrap();
+    let close = doc.rfind("$$").unwrap();
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, 0);
+    let text_h = text_row_height(&view, &cx);
+
+    // The opening `$$` row holds the formula; the rest takes no room.
+    let (_, block_h) = row_at(&view, &cx, open);
+    assert!(block_h > text_h, "{block_h} vs {text_h}");
+    assert!(!has_row_at(&view, &cx, body));
+    assert!(!has_row_at(&view, &cx, close));
+
+    // Caret inside: the source, line by line.
+    place_caret(&view, &mut cx, body + 2);
+    assert!(row_at(&view, &cx, body).0.contains("\\int_0^1"));
+    assert!(has_row_at(&view, &cx, close));
+    assert_eq!(row_at(&view, &cx, open).1, text_h);
+
+    // Off it again: the formula again.
+    place_caret(&view, &mut cx, doc.len());
+    assert_eq!(row_at(&view, &cx, open).1, block_h);
+    assert!(!has_row_at(&view, &cx, body));
+}
+
+#[std_test]
+fn an_unclosed_dollar_block_stays_text() {
+    let doc = "intro\n\n$$\nx^2 + y\n\nafter\n";
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, 0);
+    let text_h = text_row_height(&view, &cx);
+    let (text, h) = row_at(&view, &cx, doc.find("$$").unwrap());
+    assert!(text.contains("$$"), "{text:?}");
+    assert_eq!(h, text_h);
+    assert!(row_at(&view, &cx, doc.find("x^2").unwrap())
+        .0
+        .contains("x^2 + y"));
+}
+
+fn math_line_layouts(view: &Entity<LiteMarkApp>, cx: &VisualTestContext) -> usize {
+    view.read_with(cx, |app, _| {
+        app.editor_paint.borrow().layout_cache.math_line_layouts
+    })
+}
+
+#[std_test]
+fn a_formula_line_is_laid_out_again_only_when_something_changes() {
+    let doc = "Top\n\nArea $\\pi r^2$ of a circle\nplain line\nCosts $5 today\n";
+    let area = doc.find("Area").unwrap();
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, doc.find("plain").unwrap());
+    let before = math_line_layouts(&view, &cx);
+
+    // Redraws with nothing changed (a caret blink) reuse the layout.
+    redraw(&mut cx);
+    redraw(&mut cx);
+    assert_eq!(math_line_layouts(&view, &cx), before);
+    assert!(row_at(&view, &cx, area).0.contains(FIGURE_SPACE));
+
+    // So does moving the caret elsewhere off the formula.
+    place_caret(&view, &mut cx, doc.find("line").unwrap());
+    assert_eq!(math_line_layouts(&view, &cx), before);
+
+    // Typing on another line reparses, but this line is the same.
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.replace_text_in_range(None, "x", window, cx);
+        });
+    });
+    redraw(&mut cx);
+    assert_eq!(math_line_layouts(&view, &cx), before);
+    assert!(row_at(&view, &cx, area).0.contains(FIGURE_SPACE));
+
+    // Typing above it moves the line, but it is still the same line.
+    place_caret(&view, &mut cx, 1);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.replace_text_in_range(None, "y", window, cx);
+        });
+    });
+    redraw(&mut cx);
+    assert_eq!(math_line_layouts(&view, &cx), before);
+    assert!(row_at(&view, &cx, area + 1).0.contains(FIGURE_SPACE));
+
+    // The caret onto the formula: laid out again, with its source.
+    place_caret(&view, &mut cx, doc.find("r^2").unwrap() + 1);
+    assert!(math_line_layouts(&view, &cx) > before);
+    assert!(row_at(&view, &cx, area + 1).0.contains("$\\pi r^2$"));
+}
+
+#[std_test]
+fn off_screen_formulas_are_kept_within_a_byte_budget() {
+    use crate::markdown::math::MathMode;
+    use crate::ui::math_images::MathKey;
+    let (view, mut cx) = harness("");
+    let color = gpui::hsla(0.5, 0.5, 0.5, 1.0);
+    let other = gpui::hsla(0.0, 0.0, 0.1, 1.0);
+    cx.update(|window, cx| {
+        let cache = view.read(cx).math_cache.clone();
+        let scale = window.scale_factor();
+        cache.update(cx, |cache, _| {
+            cache.begin_frame(window, color);
+            // Six 16 MB pictures: more than the off-screen budget.
+            for i in 0..6 {
+                let key = MathKey::new(&format!("x_{i}"), MathMode::Display, 20.0, color);
+                cache.insert_drawn(key, 2048, 2048, scale);
+            }
+            assert_eq!(cache.len(), 6);
+            let version = cache.version();
+            // Two frames later none of them is on screen.
+            cache.begin_frame(window, color);
+            cache.begin_frame(window, color);
+            assert!(cache.bytes() <= 64 * 1024 * 1024, "{}", cache.bytes());
+            assert_eq!(cache.len(), 4);
+            assert!(cache.version() > version);
+
+            // A new text color (a theme switch): the old pictures go at once.
+            let version = cache.version();
+            cache.begin_frame(window, other);
+            assert_eq!(cache.len(), 0);
+            assert_eq!(cache.bytes(), 0);
+            assert!(cache.version() > version);
+        });
+    });
+}
