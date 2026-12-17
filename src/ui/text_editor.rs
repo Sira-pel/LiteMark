@@ -856,6 +856,11 @@ pub struct LayoutCache {
     table_keys: Option<(u64, u64, Rc<TableKeys>)>,
     /// Bounded ping-pong cache of shaped lines across frames.
     shaped_lines: ShapedLineCache,
+    /// WYSIWYG: code block lexer states, so a code line is coloured without
+    /// lexing its whole block.
+    code: super::code_colors::CodeColorCache,
+    /// Raw mode: the same, by byte offset.
+    raw_code: super::code_colors::RawCodeColors,
 }
 
 /// Each table's width-cache key, by the table's source range.
@@ -898,8 +903,10 @@ impl LayoutCache {
                     }
                 }
                 self.estimate.splice(start, removed, inserted);
+                self.code.keep_before(start);
             }
             _ => {
+                self.code.clear();
                 self.lines.clear();
                 if self.lines.capacity() > LINE_ROWS_CACHE_MAX {
                     self.lines.shrink_to_fit();
@@ -919,6 +926,7 @@ impl LayoutCache {
         }
         self.lines = crate::fxhash::FxHashMap::default();
         self.estimate = HeightEstimates::default();
+        self.code.clear();
         // No parse has this generation, so `keep_for` starts over.
         self.generation = u64::MAX;
     }
@@ -971,10 +979,18 @@ impl LayoutCache {
                 let patched =
                     Rc::make_mut(&mut index).patch(content, range.clone(), *new_len, &self.widths);
                 if patched.is_some() {
+                    self.raw_code.keep_before(range.start);
                     self.raw_rows = Some((content_key.clone(), cols, tab, index.clone()));
                     return index;
                 }
             }
+        }
+        if self
+            .raw_rows
+            .as_ref()
+            .is_none_or(|(key, ..)| key != content_key)
+        {
+            self.raw_code.clear();
         }
         let index = Rc::new(RawRowIndex::build(
             content,
@@ -1008,6 +1024,8 @@ pub struct EditorPaint {
     pub rows: Vec<PaintRow>,
     /// Visible task-list checkboxes `(hit_bounds, source_bracket_range)`.
     pub checkbox_hits: Vec<(Bounds<Pixels>, Range<usize>)>,
+    /// Visible code block Copy buttons `(hit_bounds, opening_fence_line)`.
+    pub code_copy_hits: Vec<(Bounds<Pixels>, usize)>,
     pub bounds: Option<Bounds<Pixels>>,
     pub table_width_cache: TableWidthCache,
     pub tables: Vec<TableGeom>,
@@ -1039,6 +1057,7 @@ impl EditorPaint {
         self.painted_generation = u64::MAX;
         self.layout_cache.redrawn_for = None;
         self.checkbox_hits.clear();
+        self.code_copy_hits.clear();
         self.pictures.clear();
         self.picture_handle = None;
     }
@@ -1053,6 +1072,7 @@ impl Default for EditorPaint {
             total_height: px(0.0),
             rows: Vec::new(),
             checkbox_hits: Vec::new(),
+            code_copy_hits: Vec::new(),
             bounds: None,
             table_width_cache: TableWidthCache::default(),
             tables: Vec::new(),
@@ -1420,6 +1440,36 @@ pub fn index_for_position_in(
         return None;
     }
     Some(index_in_rows(paint, parsed, content, position))
+}
+
+/// The opening fence line of the code block whose Copy button is at `position`.
+pub fn code_copy_for_position(paint: &EditorPaint, position: Point<Pixels>) -> Option<usize> {
+    let bounds = paint.bounds?;
+    if !bounds.contains(&position) {
+        return None;
+    }
+    paint
+        .code_copy_hits
+        .iter()
+        .find(|(hit, _)| hit.contains(&position))
+        .map(|&(_, line)| line)
+}
+
+/// The code of the block that opens at line `fence`, one code line per line
+/// and without any blockquote or list prefix: what its Copy button copies.
+pub fn code_block_text(doc: &ParsedDocument, content: &str, fence: usize) -> String {
+    let mut out = String::new();
+    for line in doc.lines.iter().skip(fence + 1) {
+        if line.kind() != LineKind::CodeLine {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let start = line.prefix_end().min(line.source_end());
+        out.push_str(content.get(start..line.source_end()).unwrap_or(""));
+    }
+    out
 }
 
 pub fn checkbox_for_position(paint: &EditorPaint, position: Point<Pixels>) -> Option<Range<usize>> {
@@ -2373,6 +2423,10 @@ pub struct EditorElement<V: 'static> {
     pub base_dir: Option<PathBuf>,
     /// Start of the picture line shown as raw Markdown for editing.
     pub raw_picture_line: Option<usize>,
+    /// Code colours, one per `markdown::highlight::TokenKind`.
+    pub syntax_colors: [Hsla; 9],
+    /// Raw mode: the note's fenced code blocks, for colouring their code.
+    pub raw_fences: Arc<Vec<crate::model::outline::RawFence>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2432,6 +2486,8 @@ pub struct Prepaint {
     decor_lines: Vec<(Point<Pixels>, Pixels, Rc<ShapedLine>)>,
     /// Checkmarks painted over checked task boxes: bounds and color.
     check_icons: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Code block Copy buttons: `(icon_bounds, colour, hit_bounds, fence_line)`.
+    copy_buttons: Vec<(Bounds<Pixels>, Hsla, Bounds<Pixels>, usize)>,
     bg_quads: Vec<PaintQuad>,
     quads: Vec<PaintQuad>,
     strike_quads: Vec<PaintQuad>,
@@ -2795,6 +2851,9 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (self.view_mode == ViewMode::Wysiwyg).hash(&mut h);
             hash_hsla(self.gutter_color, &mut h);
+            for c in self.syntax_colors {
+                hash_hsla(c, &mut h);
+            }
             table_wrapped_env_hash(
                 &self.font_family,
                 &self.mono_font_family,
@@ -2863,6 +2922,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 ..self.selection_color
             };
 
+            layout_cache.raw_code.begin_frame();
+            let mut code_spans: Vec<crate::markdown::highlight::Span> = Vec::new();
             for interval in intervals {
                 raw_rows.for_each_row_in_range(
                     interval,
@@ -2888,15 +2949,48 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         let display_len = if start == end { 0 } else { slice_str.len() };
                         let marked =
                             raw_line_marked_range(self.marked.as_ref(), &offset_map, start, end);
+                        let has_code_spans = start < end
+                            && !self.raw_fences.is_empty()
+                            && match layout_cache.raw_code.row_spans(
+                                &self.raw_fences,
+                                content,
+                                start,
+                                at_line_start,
+                            ) {
+                                Some((line_start, spans)) => {
+                                    super::code_colors::raw_row_spans(
+                                        spans,
+                                        line_start,
+                                        &offset_map,
+                                        &mut code_spans,
+                                    );
+                                    !code_spans.is_empty()
+                                }
+                                None => false,
+                            };
+                        let code_spans: &[crate::markdown::highlight::Span] =
+                            if has_code_spans { &code_spans } else { &[] };
+                        let color_code = |runs: Vec<TextRun>| {
+                            if code_spans.is_empty() {
+                                runs
+                            } else {
+                                super::code_colors::color_runs(
+                                    runs,
+                                    code_spans,
+                                    0..display_len,
+                                    &self.syntax_colors,
+                                )
+                            }
+                        };
                         let shaped = if marked.is_some() {
                             let slice: SharedString = slice_str.to_string().into();
-                            let runs = raw_line_runs(
+                            let runs = color_code(raw_line_runs(
                                 display_len.max(slice.len()),
                                 start,
                                 marked,
                                 base_font.clone(),
                                 self.text_color,
-                            );
+                            ));
                             Rc::new(window.text_system().shape_line(
                                 slice,
                                 self.font_size,
@@ -2904,16 +2998,20 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 None,
                             ))
                         } else {
-                            let key = raw_shaped_key(slice_str, start == end, self.font_size);
+                            let mut key = raw_shaped_key(slice_str, start == end, self.font_size);
+                            if !code_spans.is_empty() {
+                                key =
+                                    super::code_colors::spans_key(key, code_spans, 0..display_len);
+                            }
                             layout_cache.shaped_lines.get_or_shape(key, slice_str, || {
                                 let slice: SharedString = slice_str.to_string().into();
-                                let runs = raw_line_runs(
+                                let runs = color_code(raw_line_runs(
                                     display_len.max(slice.len()),
                                     start,
                                     None,
                                     base_font.clone(),
                                     self.text_color,
-                                );
+                                ));
                                 window
                                     .text_system()
                                     .shape_line(slice, self.font_size, &runs, None)
@@ -3056,6 +3154,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 numbers,
                 decor_lines: Vec::new(),
                 check_icons: Vec::new(),
+                copy_buttons: Vec::new(),
                 bg_quads,
                 quads,
                 strike_quads: Vec::new(),
@@ -3284,6 +3383,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         let mut checkbox_hits: Vec<(Bounds<Pixels>, Range<usize>)> = Vec::new();
         let mut decor_lines = Vec::new();
         let mut check_icons: Vec<(Bounds<Pixels>, Hsla)> = Vec::new();
+        let mut copy_buttons: Vec<(Bounds<Pixels>, Hsla, Bounds<Pixels>, usize)> = Vec::new();
         let mut bg_quads = Vec::new();
         let mut quads = Vec::new();
         let mut strike_quads = Vec::new();
@@ -3440,6 +3540,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         let mut table_cached_rows: std::collections::HashMap<Range<usize>, usize> =
             std::collections::HashMap::new();
 
+        layout_cache.code.begin_frame();
+        let mut code_spans: Vec<crate::markdown::highlight::Span> = Vec::new();
         for interval in intervals {
             cur_y = doc_top + px(layout_cache.estimate.y_before(interval.start));
             for line_idx in interval {
@@ -4808,6 +4910,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         None => &single_span,
                     };
                     let single_row = row_slices.len() == 1;
+                    let has_code_spans = parsed_line.kind() == LineKind::CodeLine && {
+                        let content = self.entity.read(cx).editor_content();
+                        layout_cache.code.line_spans(
+                            &self.parsed,
+                            content,
+                            line_idx,
+                            &mut code_spans,
+                        )
+                    };
 
                     let mut prev_byte_end = parsed_line.source_start();
                     for (sub_idx, &(d_start, d_end)) in row_slices.iter().enumerate() {
@@ -4893,6 +5004,24 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                     Bounds::new(point(code_bg_x, cur_y), size(code_bg_w, px(1.0))),
                                     self.border_color,
                                 ));
+                                // The Copy button sits at the fence row's right
+                                // end; the language badge sits left of it.
+                                let copy_sz = (row_line_height * 0.6).min(px(16.0));
+                                let copy_right = code_bg_x + code_bg_w - px(8.0);
+                                if sub_idx == 0 {
+                                    let icon = Bounds::new(
+                                        point(
+                                            copy_right - copy_sz,
+                                            cur_y + (row_line_height - copy_sz) * 0.5,
+                                        ),
+                                        size(copy_sz, copy_sz),
+                                    );
+                                    let hit = Bounds::new(
+                                        point(icon.left() - px(4.0), cur_y),
+                                        size(copy_sz + px(8.0), row_line_height),
+                                    );
+                                    copy_buttons.push((icon, self.muted_color, hit, line_idx));
+                                }
                                 if sub_idx == 0 {
                                     if let Some(lang) = parsed_line
                                         .fence_language(content)
@@ -4915,7 +5044,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                         );
                                         decor_lines.push((
                                             point(
-                                                code_bg_x + code_bg_w
+                                                copy_right
+                                                    - copy_sz
                                                     - shaped_badge.width
                                                     - px(10.0),
                                                 cur_y,
@@ -5108,18 +5238,25 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         let has_marked = self.marked.as_ref().is_some_and(|m| {
                             m.end > sub_map.line_start && m.start < sub_map.line_end
                         });
+                        let code_spans: &[crate::markdown::highlight::Span] =
+                            if has_code_spans { &code_spans } else { &[] };
                         let shaped = if has_marked {
                             let slice: SharedString = slice_str.to_string().into();
-                            let runs = wysiwyg_slice_runs(
-                                res,
-                                content,
+                            let runs = super::code_colors::color_runs(
+                                wysiwyg_slice_runs(
+                                    res,
+                                    content,
+                                    d_start..d_end,
+                                    slice.len(),
+                                    &sub_map,
+                                    self.marked.as_ref(),
+                                    &base_font,
+                                    &mono_font,
+                                    &colors,
+                                ),
+                                code_spans,
                                 d_start..d_end,
-                                slice.len(),
-                                &sub_map,
-                                self.marked.as_ref(),
-                                &base_font,
-                                &mono_font,
-                                &colors,
+                                &self.syntax_colors,
                             );
                             Rc::new(window.text_system().shape_line(
                                 slice,
@@ -5128,20 +5265,28 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 None,
                             ))
                         } else {
-                            let key =
-                                wysiwyg_shaped_key(res, slice_str, d_start..d_end, row_font_size);
+                            let key = super::code_colors::spans_key(
+                                wysiwyg_shaped_key(res, slice_str, d_start..d_end, row_font_size),
+                                code_spans,
+                                d_start..d_end,
+                            );
                             layout_cache.shaped_lines.get_or_shape(key, slice_str, || {
                                 let slice: SharedString = slice_str.to_string().into();
-                                let runs = wysiwyg_slice_runs(
-                                    res,
-                                    content,
+                                let runs = super::code_colors::color_runs(
+                                    wysiwyg_slice_runs(
+                                        res,
+                                        content,
+                                        d_start..d_end,
+                                        slice.len(),
+                                        &sub_map,
+                                        None,
+                                        &base_font,
+                                        &mono_font,
+                                        &colors,
+                                    ),
+                                    code_spans,
                                     d_start..d_end,
-                                    slice.len(),
-                                    &sub_map,
-                                    None,
-                                    &base_font,
-                                    &mono_font,
-                                    &colors,
+                                    &self.syntax_colors,
                                 );
                                 window
                                     .text_system()
@@ -5405,6 +5550,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             numbers: Vec::new(),
             decor_lines,
             check_icons,
+            copy_buttons,
             bg_quads,
             quads,
             strike_quads,
@@ -5513,6 +5659,15 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         for quad in prepaint.quads.drain(..) {
             window.paint_quad(quad);
         }
+        for (icon_bounds, color, _, _) in &prepaint.copy_buttons {
+            let _ = window.paint_svg(
+                *icon_bounds,
+                "icons/copy.svg".into(),
+                TransformationMatrix::default(),
+                *color,
+                cx,
+            );
+        }
         for (icon_bounds, color) in prepaint.check_icons.drain(..) {
             let _ = window.paint_svg(
                 icon_bounds,
@@ -5610,6 +5765,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             // deep-copying every shaped line each frame.
             paint.rows = std::mem::take(&mut prepaint.rows);
             paint.checkbox_hits = std::mem::take(&mut prepaint.checkbox_hits);
+            paint.code_copy_hits = prepaint
+                .copy_buttons
+                .iter()
+                .map(|&(_, _, hit, line)| (hit, line))
+                .collect();
             paint.pictures = std::mem::take(&mut prepaint.pictures);
             paint.picture_handle = prepaint.picture_handle.take();
             if self.word_wrap {
@@ -5619,6 +5779,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             }
             paint.table_width_cache = std::mem::take(&mut prepaint.table_width_cache);
             paint.layout_cache = std::mem::take(&mut prepaint.layout_cache);
+            if paint.layout_cache.code.behind || paint.layout_cache.raw_code.behind {
+                // A huge code block is still being caught up: colour more of
+                // it on the next frame.
+                let entity = self.entity.clone();
+                window.defer(cx, move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            }
             paint.images = std::mem::take(&mut prepaint.image_cache);
             paint.tables = std::mem::take(&mut prepaint.tables);
             for table in &mut paint.tables {
@@ -6349,6 +6515,26 @@ mod tests {
     }
 
     #[test]
+    fn copy_button_copies_only_the_code() {
+        let text =
+            "intro\n\n```rust\nfn main() {\n\tlet x = 1;\n}\n```\n\n> ```\n> quoted\n> ```\n";
+        let doc = crate::markdown::parser::parse_document(text);
+        let fences: Vec<usize> = doc
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| matches!(l.kind(), super::LineKind::CodeFence { opening: true, .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(fences.len(), 2);
+        assert_eq!(
+            super::code_block_text(&doc, text, fences[0]),
+            "fn main() {\n\tlet x = 1;\n}"
+        );
+        assert_eq!(super::code_block_text(&doc, text, fences[1]), "quoted");
+    }
+
+    #[test]
     fn number_label_matches_format() {
         let mut buf = [0u8; super::NUMBER_LABEL_MAX];
         for n in [0u64, 7, 10, 99, 1234, u64::from(u32::MAX), u64::MAX] {
@@ -6801,6 +6987,7 @@ mod tests {
             total_height: px(84.0),
             rows: vec![row_0, row_1],
             checkbox_hits: Vec::new(),
+            code_copy_hits: Vec::new(),
             bounds: Some(Bounds::new(
                 point(px(0.0), px(0.0)),
                 size(px(400.0), px(100.0)),
@@ -6904,6 +7091,7 @@ mod tests {
             total_height: px(56.0),
             rows: vec![row],
             checkbox_hits: Vec::new(),
+            code_copy_hits: Vec::new(),
             bounds: Some(Bounds::new(
                 point(px(0.0), px(0.0)),
                 size(px(200.0), px(100.0)),
@@ -6982,6 +7170,7 @@ mod tests {
             total_height: px(56.0),
             rows: vec![row],
             checkbox_hits: Vec::new(),
+            code_copy_hits: Vec::new(),
             bounds: Some(Bounds::new(
                 point(px(0.0), px(0.0)),
                 size(px(200.0), px(100.0)),
@@ -7083,6 +7272,7 @@ mod tests {
             total_height: px(112.0),
             rows: vec![row],
             checkbox_hits: Vec::new(),
+            code_copy_hits: Vec::new(),
             bounds: Some(Bounds::new(
                 point(px(0.0), px(0.0)),
                 size(px(200.0), px(112.0)),
@@ -7302,6 +7492,7 @@ mod tests {
             total_height: px(28.0),
             rows: vec![row],
             checkbox_hits: Vec::new(),
+            code_copy_hits: Vec::new(),
             bounds: Some(Bounds::new(
                 point(px(0.0), px(0.0)),
                 size(px(100.0), px(28.0)),

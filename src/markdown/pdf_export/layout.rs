@@ -11,6 +11,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::markdown::highlight::{highlight_line, Lang, LineState, Span};
+
 /// Maximum number of pages produced by one PDF export, keeping memory and CPU
 /// bounded even on pathological documents.
 pub(crate) const MAX_PDF_EXPORT_PAGES: usize = 2_000;
@@ -585,13 +587,22 @@ impl LayoutEngine {
         let descent = fonts.descent(FontRole::MonoRegular, font_size);
         let max_w = inner_w.max(24.0);
         let text_color = self.palette.code_block_text;
+        // Every theme draws code blocks dark, so the dark code colours fit.
+        let mut colors = lang.and_then(Lang::from_fence_info).map(|lang| CodeColors {
+            lang,
+            state: LineState::START,
+            spans: Vec::new(),
+            palette: crate::theme::SYNTAX_DARK
+                .map(|c| Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)),
+        });
 
         let mut src_lines = code.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
         let mut pending: Vec<WrappedLine> = Vec::new();
         let mut chunk_scratch = String::new();
         if let Some(first_raw) = src_lines.next() {
-            wrap_monospace_line_into(
+            wrap_code_line_into(
                 first_raw,
+                colors.as_mut(),
                 max_w,
                 font_size,
                 line_h,
@@ -639,8 +650,9 @@ impl LayoutEngine {
                 let Some(raw) = src_lines.next() else {
                     break;
                 };
-                wrap_monospace_line_into(
+                wrap_code_line_into(
                     raw,
+                    colors.as_mut(),
                     max_w,
                     font_size,
                     line_h,
@@ -2140,6 +2152,133 @@ impl LayoutEngine {
     }
 }
 
+/// A code block's language and the lexer state carried from line to line.
+struct CodeColors {
+    lang: Lang,
+    state: LineState,
+    spans: Vec<Span>,
+    palette: [Rgb; 9],
+}
+
+/// [`wrap_monospace_line_into`], coloured by `colors` when the block's
+/// language is known.
+#[allow(clippy::too_many_arguments)]
+fn wrap_code_line_into(
+    raw: &str,
+    colors: Option<&mut CodeColors>,
+    max_w: f32,
+    font_size: f32,
+    line_h: f32,
+    color: Rgb,
+    ascent: f32,
+    descent: f32,
+    fonts: &mut FontBook,
+    chunk_scratch: &mut String,
+    out: &mut Vec<WrappedLine>,
+) {
+    let Some(cc) = colors else {
+        return wrap_monospace_line_into(
+            raw,
+            max_w,
+            font_size,
+            line_h,
+            color,
+            ascent,
+            descent,
+            fonts,
+            chunk_scratch,
+            out,
+        );
+    };
+    let text: Cow<'_, str> = if memchr::memchr(b'\t', raw.as_bytes()).is_some() {
+        Cow::Owned(raw.replace('\t', "    "))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    cc.spans.clear();
+    cc.state = highlight_line(cc.lang, cc.state, &text, &mut cc.spans);
+    if cc.spans.is_empty() {
+        return wrap_monospace_line_into(
+            &text,
+            max_w,
+            font_size,
+            line_h,
+            color,
+            ascent,
+            descent,
+            fonts,
+            chunk_scratch,
+            out,
+        );
+    }
+    let mut pieces: Vec<(std::ops::Range<usize>, Rgb)> = Vec::with_capacity(cc.spans.len() * 2 + 1);
+    let mut at = 0;
+    for s in &cc.spans {
+        let (start, end) = (s.start as usize, s.end as usize);
+        if start > at {
+            pieces.push((at..start, color));
+        }
+        pieces.push((start..end, cc.palette[s.kind.index()]));
+        at = end;
+    }
+    if at < text.len() {
+        pieces.push((at..text.len(), color));
+    }
+    let new_line = || WrappedLine {
+        segments: Vec::new(),
+        width: 0.0,
+        ascent,
+        descent,
+        height: line_h,
+    };
+    let push_segment = |line: &mut WrappedLine, piece: &str, color: Rgb, fonts: &mut FontBook| {
+        let runs = fonts.shape_text(piece, FontRole::MonoRegular, font_size);
+        let width: f32 = runs.iter().map(|r| r.width).sum();
+        line.segments.push(StyledLineSegment {
+            style: InlineStyle::default(),
+            font_size,
+            color,
+            runs,
+            inline_image: None,
+            width,
+            pad_x: 0.0,
+            ascent,
+            descent,
+        });
+        line.width += width;
+    };
+    let mut line = new_line();
+    for (range, piece_color) in pieces {
+        let piece = &text[range];
+        if line.width + fonts.measure_width(piece, FontRole::MonoRegular, font_size) <= max_w {
+            push_segment(&mut line, piece, piece_color, fonts);
+            continue;
+        }
+        // Soft-wrap on grapheme boundaries, as the plain path does.
+        chunk_scratch.clear();
+        let mut chunk_w = 0.0f32;
+        for g in piece.graphemes(true) {
+            let gw = fonts.measure_width(g, FontRole::MonoRegular, font_size);
+            let has_text = line.width > 0.0 || !chunk_scratch.is_empty();
+            if has_text && line.width + chunk_w + gw > max_w {
+                if !chunk_scratch.is_empty() {
+                    push_segment(&mut line, chunk_scratch, piece_color, fonts);
+                    chunk_scratch.clear();
+                    chunk_w = 0.0;
+                }
+                out.push(std::mem::replace(&mut line, new_line()));
+            }
+            chunk_scratch.push_str(g);
+            chunk_w += gw;
+        }
+        if !chunk_scratch.is_empty() {
+            push_segment(&mut line, chunk_scratch, piece_color, fonts);
+            chunk_scratch.clear();
+        }
+    }
+    out.push(line);
+}
+
 /// Wrap a single monospace line into `out`, preserving leading indentation and
 /// whitespace while reusing `chunk_scratch` when grapheme-wrapping long lines.
 #[allow(clippy::too_many_arguments)]
@@ -2476,6 +2615,62 @@ mod tests {
                 "code line wrapped early: {w} of {max_w}"
             );
         }
+    }
+
+    #[test]
+    fn known_code_languages_are_coloured_and_others_stay_plain() {
+        let keyword = {
+            let c =
+                crate::theme::SYNTAX_DARK[crate::markdown::highlight::TokenKind::Keyword.index()];
+            Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+        };
+        let color_of = |md: &str, word: &str| {
+            let out = lay_out(md);
+            out.pages[0]
+                .cmds
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::Text(t) if t.run.text.trim() == word => Some(t.color),
+                    _ => None,
+                })
+                .expect("word drawn")
+        };
+        assert_eq!(
+            color_of(
+                "```rust
+let x = 1;
+```",
+                "let"
+            ),
+            keyword
+        );
+        let out = lay_out(
+            "```text
+let x = 1;
+```",
+        );
+        assert_eq!(
+            color_of(
+                "```text
+let x = 1;
+```",
+                "let x = 1;"
+            ),
+            out.palette.code_block_text
+        );
+        // A long coloured line still wraps inside the box.
+        let long = format!(
+            "```rust
+let {} = 1;
+```",
+            "a".repeat(400)
+        );
+        let out = lay_out(&long);
+        let lines: std::collections::BTreeSet<i64> = page_texts(&out.pages[0])
+            .iter()
+            .map(|(_, y)| (*y * 10.0) as i64)
+            .collect();
+        assert!(lines.len() > 2, "long line did not wrap");
     }
 
     #[test]

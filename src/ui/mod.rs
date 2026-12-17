@@ -1,3 +1,4 @@
+pub mod code_colors;
 pub mod editor;
 pub mod find_replace_bar;
 pub mod formatting_toolbar;

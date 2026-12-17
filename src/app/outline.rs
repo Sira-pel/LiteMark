@@ -41,7 +41,7 @@ impl LiteMarkApp {
                     let items_mut = Arc::make_mut(&mut cache.items);
                     let outcome = patch_outline_entries_raw(
                         items_mut,
-                        &mut cache.raw_fences,
+                        Arc::make_mut(&mut cache.raw_fences).as_mut_slice(),
                         &tab.content,
                         old_range,
                         new_len,
@@ -76,7 +76,7 @@ impl LiteMarkApp {
                 revision: tab.revision,
                 parse_gen: None,
                 items: items.clone(),
-                raw_fences,
+                raw_fences: Arc::new(raw_fences),
                 max_chars,
             });
             return items;
@@ -132,10 +132,29 @@ impl LiteMarkApp {
             revision: tab.revision,
             parse_gen: Some(parse_gen),
             items: items.clone(),
-            raw_fences: Vec::new(),
+            raw_fences: Arc::default(),
             max_chars,
         });
         items
+    }
+
+    /// Raw mode: the active tab's fenced code blocks, for colouring them.
+    pub(super) fn raw_code_fences(&mut self) -> Arc<Vec<crate::model::outline::RawFence>> {
+        if self.effective_view_mode() != ViewMode::Raw {
+            return Arc::default();
+        }
+        self.outline_headings();
+        let revision = self.active_tab().map(|tab| tab.revision);
+        match &self.outline_cache {
+            Some(cache)
+                if cache.tab_id == self.active_tab_id
+                    && Some(cache.revision) == revision
+                    && cache.parse_gen.is_none() =>
+            {
+                cache.raw_fences.clone()
+            }
+            _ => Arc::default(),
+        }
     }
 
     /// The outline is drawn: a Markdown tab with at least one heading, and

@@ -1,0 +1,2460 @@
+//! Syntax highlighting for fenced code blocks.
+//!
+//! A small hand-written lexer per language, one line at a time. Each call
+//! takes the state left by the line above (inside a block comment, a
+//! multi-line string, an HTML tag ...) and returns the state for the line
+//! below, so the editor only has to lex the lines it draws plus the lines
+//! between them and the nearest line whose state it already knows. There is
+//! no grammar to load and nothing to allocate besides the span list, which
+//! keeps typing, opening and scrolling as fast as without highlighting.
+//!
+//! Spans are byte ranges into the line, always on char boundaries (every
+//! delimiter is ASCII and runs of non-ASCII bytes are never split).
+
+/// What a span of code is, for its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TokenKind {
+    Keyword,
+    Type,
+    Function,
+    String,
+    Number,
+    Comment,
+    /// `true`, `null`, `ALL_CAPS` names, CSS value words.
+    Constant,
+    /// Object keys, attributes, variables, CSS properties.
+    Property,
+    /// HTML tags and CSS element selectors.
+    Tag,
+}
+
+impl TokenKind {
+    pub const ALL: [TokenKind; 9] = [
+        TokenKind::Keyword,
+        TokenKind::Type,
+        TokenKind::Function,
+        TokenKind::String,
+        TokenKind::Number,
+        TokenKind::Comment,
+        TokenKind::Constant,
+        TokenKind::Property,
+        TokenKind::Tag,
+    ];
+
+    /// Position in [`TokenKind::ALL`], for colour tables.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Short CSS class name for HTML export (`hl-kw`, ...).
+    pub const fn css_class(self) -> &'static str {
+        match self {
+            TokenKind::Keyword => "hl-kw",
+            TokenKind::Type => "hl-ty",
+            TokenKind::Function => "hl-fn",
+            TokenKind::String => "hl-str",
+            TokenKind::Number => "hl-num",
+            TokenKind::Comment => "hl-com",
+            TokenKind::Constant => "hl-con",
+            TokenKind::Property => "hl-prop",
+            TokenKind::Tag => "hl-tag",
+        }
+    }
+}
+
+/// One coloured run, as a byte range into the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+    pub kind: TokenKind,
+}
+
+/// Languages with a lexer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Rust,
+    Python,
+    JavaScript,
+    TypeScript,
+    Json,
+    Html,
+    Css,
+    Bash,
+    C,
+    Cpp,
+    Java,
+    Go,
+    Sql,
+    Yaml,
+    Markdown,
+}
+
+impl Lang {
+    /// The language named by a fence info string such as `rust`,
+    /// `py title="x"` or `rust,ignore`. Unknown names give `None`, and the
+    /// block stays plain.
+    pub fn from_fence_info(info: &str) -> Option<Lang> {
+        let word = info
+            .trim()
+            .trim_start_matches('{')
+            .trim_start_matches('.')
+            .split(|c: char| c.is_whitespace() || c == ',' || c == '{' || c == '}')
+            .next()?;
+        if word.is_empty() || word.len() > 16 {
+            return None;
+        }
+        let mut buf = [0u8; 16];
+        for (dst, src) in buf.iter_mut().zip(word.bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let lower = std::str::from_utf8(&buf[..word.len()]).ok()?;
+        Some(match lower {
+            "rust" | "rs" => Lang::Rust,
+            "python" | "py" | "python3" | "py3" | "gyp" => Lang::Python,
+            "javascript" | "js" | "jsx" | "mjs" | "cjs" | "node" => Lang::JavaScript,
+            "typescript" | "ts" | "tsx" | "mts" | "cts" => Lang::TypeScript,
+            "json" | "jsonc" | "json5" | "geojson" => Lang::Json,
+            "html" | "htm" | "xhtml" | "xml" | "svg" | "vue" => Lang::Html,
+            "css" | "scss" | "less" => Lang::Css,
+            "bash" | "sh" | "shell" | "zsh" | "ksh" | "shellscript" => Lang::Bash,
+            "c" | "h" => Lang::C,
+            "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hxx" | "h++" => Lang::Cpp,
+            "java" => Lang::Java,
+            "go" | "golang" => Lang::Go,
+            "sql" | "mysql" | "postgres" | "postgresql" | "psql" | "sqlite" | "plsql" => Lang::Sql,
+            "yaml" | "yml" => Lang::Yaml,
+            "markdown" | "md" | "mdx" => Lang::Markdown,
+            _ => return None,
+        })
+    }
+}
+
+const M_NORMAL: u8 = 0;
+const M_BLOCK_COMMENT: u8 = 1;
+const M_STR_DQ: u8 = 2;
+const M_STR_SQ: u8 = 3;
+const M_TRIPLE_DQ: u8 = 4;
+const M_TRIPLE_SQ: u8 = 5;
+const M_TEMPLATE: u8 = 6;
+const M_RAW: u8 = 7;
+const M_RAW_BACKTICK: u8 = 8;
+const M_HTML_TAG: u8 = 9;
+
+/// Lexer state carried from the end of one line to the start of the next.
+/// Two bytes, `Copy`: what is still open, and a depth (nested comments,
+/// raw-string hashes or CSS brace depth).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LineState {
+    mode: u8,
+    depth: u8,
+}
+
+impl LineState {
+    pub const START: LineState = LineState {
+        mode: M_NORMAL,
+        depth: 0,
+    };
+
+    const fn new(mode: u8, depth: u8) -> Self {
+        LineState { mode, depth }
+    }
+}
+
+/// Colour one line of `lang` code that starts in `state`. Appends spans to
+/// `out` (which is not cleared) and returns the state for the next line.
+pub fn highlight_line(lang: Lang, state: LineState, line: &str, out: &mut Vec<Span>) -> LineState {
+    let mut lx = Lexer {
+        b: line.as_bytes(),
+        i: 0,
+        out: Some(out),
+    };
+    lx.run(lang, state)
+}
+
+/// The state after one line, without collecting spans (for catching up on
+/// lines that are not drawn).
+pub fn line_end_state(lang: Lang, state: LineState, line: &str) -> LineState {
+    // Only a line that can open or close something multi-line can change the
+    // state, and most lines in most languages hold none of these bytes.
+    if state == LineState::START && !may_change_state(lang, line.as_bytes()) {
+        return state;
+    }
+    let mut lx = Lexer {
+        b: line.as_bytes(),
+        i: 0,
+        out: None,
+    };
+    lx.run(lang, state)
+}
+
+fn may_change_state(lang: Lang, b: &[u8]) -> bool {
+    match lang {
+        Lang::Yaml | Lang::Markdown => false,
+        Lang::Json => memchr::memchr(b'/', b).is_some(),
+        Lang::Html => memchr::memchr(b'<', b).is_some(),
+        Lang::Css => memchr::memchr3(b'/', b'{', b'}', b).is_some(),
+        Lang::Bash => memchr::memchr2(b'"', b'\'', b).is_some(),
+        Lang::Python => memchr::memchr2(b'"', b'\'', b).is_some(),
+        Lang::JavaScript | Lang::TypeScript => memchr::memchr2(b'/', b'`', b).is_some(),
+        Lang::Go => memchr::memchr2(b'/', b'`', b).is_some(),
+        Lang::Rust => memchr::memchr2(b'/', b'"', b).is_some(),
+        Lang::Java => memchr::memchr2(b'/', b'"', b).is_some(),
+        Lang::C | Lang::Cpp | Lang::Sql => memchr::memchr(b'/', b).is_some(),
+    }
+}
+const RUST_KW: &[&str] = &[
+    "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "type", "union", "unsafe",
+    "use", "where", "while", "yield",
+];
+const RUST_TY: &[&str] = &[
+    "bool", "char", "f32", "f64", "i128", "i16", "i32", "i64", "i8", "isize", "str", "u128", "u16",
+    "u32", "u64", "u8", "usize",
+];
+const RUST_CONST: &[&str] = &["Err", "None", "Ok", "Some", "false", "true"];
+const PY_KW: &[&str] = &[
+    "and", "as", "assert", "async", "await", "break", "case", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is",
+    "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with",
+    "yield",
+];
+const PY_TY: &[&str] = &[
+    "bool",
+    "bytes",
+    "dict",
+    "float",
+    "frozenset",
+    "int",
+    "list",
+    "object",
+    "set",
+    "str",
+    "tuple",
+    "type",
+];
+const PY_CONST: &[&str] = &["False", "None", "True", "cls", "self"];
+const JS_KW: &[&str] = &[
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "export",
+    "extends",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "get",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "of",
+    "return",
+    "set",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
+const JS_CONST: &[&str] = &["Infinity", "NaN", "false", "null", "true", "undefined"];
+const TS_KW: &[&str] = &[
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "declare",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "get",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "infer",
+    "instanceof",
+    "interface",
+    "is",
+    "keyof",
+    "let",
+    "namespace",
+    "new",
+    "of",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "return",
+    "satisfies",
+    "set",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "try",
+    "type",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
+const TS_TY: &[&str] = &[
+    "any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "unknown", "void",
+];
+const C_KW: &[&str] = &[
+    "auto", "break", "case", "const", "continue", "default", "do", "else", "enum", "extern", "for",
+    "goto", "if", "inline", "register", "restrict", "return", "sizeof", "static", "struct",
+    "switch", "typedef", "union", "volatile", "while",
+];
+const C_TY: &[&str] = &[
+    "FILE", "bool", "char", "double", "float", "int", "int16_t", "int32_t", "int64_t", "int8_t",
+    "long", "short", "signed", "size_t", "uint16_t", "uint32_t", "uint64_t", "uint8_t", "unsigned",
+    "void",
+];
+const C_CONST: &[&str] = &["NULL", "false", "true"];
+const CPP_KW: &[&str] = &[
+    "alignas",
+    "alignof",
+    "and",
+    "auto",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "const",
+    "const_cast",
+    "consteval",
+    "constexpr",
+    "continue",
+    "decltype",
+    "default",
+    "delete",
+    "do",
+    "dynamic_cast",
+    "else",
+    "enum",
+    "explicit",
+    "export",
+    "extern",
+    "for",
+    "friend",
+    "goto",
+    "if",
+    "inline",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "operator",
+    "or",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "return",
+    "sizeof",
+    "static",
+    "static_assert",
+    "static_cast",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "throw",
+    "try",
+    "typedef",
+    "typeid",
+    "typename",
+    "union",
+    "using",
+    "virtual",
+    "volatile",
+    "while",
+];
+const CPP_TY: &[&str] = &[
+    "array",
+    "bool",
+    "char",
+    "char16_t",
+    "char32_t",
+    "double",
+    "float",
+    "int",
+    "int16_t",
+    "int32_t",
+    "int64_t",
+    "int8_t",
+    "long",
+    "map",
+    "optional",
+    "pair",
+    "set",
+    "shared_ptr",
+    "short",
+    "signed",
+    "size_t",
+    "string",
+    "uint16_t",
+    "uint32_t",
+    "uint64_t",
+    "uint8_t",
+    "unique_ptr",
+    "unordered_map",
+    "unsigned",
+    "vector",
+    "void",
+    "wchar_t",
+];
+const CPP_CONST: &[&str] = &["NULL", "false", "nullptr", "std", "true"];
+const JAVA_KW: &[&str] = &[
+    "abstract",
+    "assert",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "else",
+    "enum",
+    "extends",
+    "final",
+    "finally",
+    "for",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "instanceof",
+    "interface",
+    "native",
+    "new",
+    "package",
+    "permits",
+    "private",
+    "protected",
+    "public",
+    "record",
+    "return",
+    "sealed",
+    "static",
+    "strictfp",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "try",
+    "var",
+    "volatile",
+    "while",
+    "yield",
+];
+const JAVA_TY: &[&str] = &[
+    "boolean", "byte", "char", "double", "float", "int", "long", "short", "void",
+];
+const JAVA_CONST: &[&str] = &["false", "null", "true"];
+const GO_KW: &[&str] = &[
+    "break",
+    "case",
+    "chan",
+    "const",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "for",
+    "func",
+    "go",
+    "goto",
+    "if",
+    "import",
+    "interface",
+    "map",
+    "package",
+    "range",
+    "return",
+    "select",
+    "struct",
+    "switch",
+    "type",
+    "var",
+];
+const GO_TY: &[&str] = &[
+    "any",
+    "bool",
+    "byte",
+    "complex128",
+    "complex64",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int16",
+    "int32",
+    "int64",
+    "int8",
+    "rune",
+    "string",
+    "uint",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uint8",
+    "uintptr",
+];
+const GO_CONST: &[&str] = &["false", "iota", "nil", "true"];
+const SQL_KW: &[&str] = &[
+    "add",
+    "all",
+    "alter",
+    "and",
+    "as",
+    "asc",
+    "begin",
+    "between",
+    "by",
+    "case",
+    "check",
+    "column",
+    "commit",
+    "constraint",
+    "create",
+    "cross",
+    "database",
+    "default",
+    "delete",
+    "desc",
+    "distinct",
+    "drop",
+    "else",
+    "end",
+    "exists",
+    "foreign",
+    "from",
+    "full",
+    "group",
+    "having",
+    "if",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "into",
+    "is",
+    "join",
+    "key",
+    "left",
+    "like",
+    "limit",
+    "not",
+    "null",
+    "offset",
+    "on",
+    "or",
+    "order",
+    "outer",
+    "primary",
+    "references",
+    "returning",
+    "right",
+    "rollback",
+    "select",
+    "set",
+    "table",
+    "then",
+    "transaction",
+    "union",
+    "unique",
+    "update",
+    "using",
+    "values",
+    "view",
+    "when",
+    "where",
+    "with",
+];
+const SQL_TY: &[&str] = &[
+    "bigint",
+    "bit",
+    "blob",
+    "boolean",
+    "char",
+    "date",
+    "datetime",
+    "decimal",
+    "double",
+    "float",
+    "int",
+    "integer",
+    "json",
+    "numeric",
+    "real",
+    "serial",
+    "smallint",
+    "text",
+    "time",
+    "timestamp",
+    "uuid",
+    "varchar",
+];
+const SQL_CONST: &[&str] = &["false", "true"];
+const SH_KW: &[&str] = &[
+    "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in", "select",
+    "then", "until", "while",
+];
+const SH_BUILTIN: &[&str] = &[
+    "alias", "break", "cd", "continue", "declare", "echo", "eval", "exec", "exit", "export",
+    "local", "printf", "read", "readonly", "return", "set", "shift", "source", "test", "trap",
+    "unset",
+];
+const JSON_CONST: &[&str] = &["false", "null", "true"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SingleQuote {
+    /// `'` is not special (Go runes, C chars are handled like `Char`).
+    Plain,
+    /// `'x'` is a char literal; in Rust a lone `'a` is a lifetime.
+    Char,
+    /// `'...'` is a string on one line.
+    String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backtick {
+    None,
+    /// JavaScript template literal, may span lines.
+    Template,
+    /// Go raw string, may span lines.
+    Raw,
+}
+
+struct Spec {
+    line_comments: &'static [&'static str],
+    block_comment: Option<(&'static str, &'static str)>,
+    nested_comments: bool,
+    keywords: &'static [&'static str],
+    types: &'static [&'static str],
+    constants: &'static [&'static str],
+    /// Keywords after which the next name is a function name.
+    fn_intro: &'static [&'static str],
+    /// Keywords after which the next name is a type name.
+    type_intro: &'static [&'static str],
+    caps_are_types: bool,
+    dq_multiline: bool,
+    single_quote: SingleQuote,
+    backtick: Backtick,
+    /// Python `"""` / `'''`, Java text blocks.
+    triple_quotes: bool,
+    /// Rust: `r#"..."#`, `b"..."`, lifetimes, `#[attr]`, `name!(...)`.
+    rust: bool,
+    /// Python string prefixes `f"`, `rb"` ...
+    py_prefixes: bool,
+    /// `@decorator` / `@Annotation`.
+    at_names: bool,
+    /// C preprocessor lines.
+    preprocessor: bool,
+    /// `$` inside names (JavaScript).
+    dollar_names: bool,
+    /// Keywords match in any case (SQL); lists are lowercase.
+    case_insensitive: bool,
+    /// A string followed by `:` is a key (JSON).
+    string_keys: bool,
+}
+
+const fn spec() -> Spec {
+    Spec {
+        line_comments: &[],
+        block_comment: None,
+        nested_comments: false,
+        keywords: &[],
+        types: &[],
+        constants: &[],
+        fn_intro: &[],
+        type_intro: &[],
+        caps_are_types: false,
+        dq_multiline: false,
+        single_quote: SingleQuote::Plain,
+        backtick: Backtick::None,
+        triple_quotes: false,
+        rust: false,
+        py_prefixes: false,
+        at_names: false,
+        preprocessor: false,
+        dollar_names: false,
+        case_insensitive: false,
+        string_keys: false,
+    }
+}
+
+const C_LIKE_COMMENTS: Option<(&str, &str)> = Some(("/*", "*/"));
+
+static RUST: Spec = Spec {
+    line_comments: &["//"],
+    block_comment: C_LIKE_COMMENTS,
+    nested_comments: true,
+    keywords: RUST_KW,
+    types: RUST_TY,
+    constants: RUST_CONST,
+    fn_intro: &["fn"],
+    type_intro: &["enum", "impl", "struct", "trait", "type", "union"],
+    caps_are_types: true,
+    dq_multiline: true,
+    single_quote: SingleQuote::Char,
+    rust: true,
+    ..spec()
+};
+
+static PYTHON: Spec = Spec {
+    line_comments: &["#"],
+    keywords: PY_KW,
+    types: PY_TY,
+    constants: PY_CONST,
+    fn_intro: &["def"],
+    type_intro: &["class"],
+    caps_are_types: true,
+    single_quote: SingleQuote::String,
+    triple_quotes: true,
+    py_prefixes: true,
+    at_names: true,
+    ..spec()
+};
+
+static JAVASCRIPT: Spec = Spec {
+    line_comments: &["//"],
+    block_comment: C_LIKE_COMMENTS,
+    keywords: JS_KW,
+    constants: JS_CONST,
+    fn_intro: &["function"],
+    type_intro: &["class", "extends", "new"],
+    caps_are_types: true,
+    single_quote: SingleQuote::String,
+    backtick: Backtick::Template,
+    at_names: true,
+    dollar_names: true,
+    ..spec()
+};
+
+static TYPESCRIPT: Spec = Spec {
+    keywords: TS_KW,
+    types: TS_TY,
+    type_intro: &[
+        "class",
+        "enum",
+        "extends",
+        "implements",
+        "interface",
+        "new",
+        "type",
+    ],
+    ..JAVASCRIPT
+};
+
+static JSON: Spec = Spec {
+    line_comments: &["//"],
+    block_comment: C_LIKE_COMMENTS,
+    constants: JSON_CONST,
+    string_keys: true,
+    ..spec()
+};
+
+static C: Spec = Spec {
+    line_comments: &["//"],
+    block_comment: C_LIKE_COMMENTS,
+    keywords: C_KW,
+    types: C_TY,
+    constants: C_CONST,
+    type_intro: &["enum", "struct", "union"],
+    single_quote: SingleQuote::Char,
+    preprocessor: true,
+    ..spec()
+};
+
+static CPP: Spec = Spec {
+    keywords: CPP_KW,
+    types: CPP_TY,
+    constants: CPP_CONST,
+    type_intro: &["class", "enum", "struct", "typename", "union"],
+    caps_are_types: true,
+    ..C
+};
+
+static JAVA: Spec = Spec {
+    line_comments: &["//"],
+    block_comment: C_LIKE_COMMENTS,
+    keywords: JAVA_KW,
+    types: JAVA_TY,
+    constants: JAVA_CONST,
+    type_intro: &[
+        "class",
+        "enum",
+        "extends",
+        "implements",
+        "interface",
+        "new",
+        "record",
+    ],
+    caps_are_types: true,
+    single_quote: SingleQuote::Char,
+    triple_quotes: true,
+    at_names: true,
+    ..spec()
+};
+
+static GO: Spec = Spec {
+    line_comments: &["//"],
+    block_comment: C_LIKE_COMMENTS,
+    keywords: GO_KW,
+    types: GO_TY,
+    constants: GO_CONST,
+    fn_intro: &["func"],
+    type_intro: &["type"],
+    caps_are_types: true,
+    single_quote: SingleQuote::Char,
+    backtick: Backtick::Raw,
+    ..spec()
+};
+
+static SQL: Spec = Spec {
+    line_comments: &["--"],
+    block_comment: C_LIKE_COMMENTS,
+    keywords: SQL_KW,
+    types: SQL_TY,
+    constants: SQL_CONST,
+    single_quote: SingleQuote::String,
+    case_insensitive: true,
+    ..spec()
+};
+
+struct Lexer<'a, 'o> {
+    b: &'a [u8],
+    i: usize,
+    /// `None` when only the end state is wanted.
+    out: Option<&'o mut Vec<Span>>,
+}
+
+#[inline]
+fn is_name_start(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_' || c >= 0x80
+}
+
+#[inline]
+fn is_name_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
+}
+
+#[inline]
+fn is_space(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\r'
+}
+
+fn in_list(list: &[&str], word: &str) -> bool {
+    list.binary_search(&word).is_ok()
+}
+
+/// `word` lowercased into `buf`, or `None` if it is too long or not ASCII.
+fn ascii_lower<'b>(word: &str, buf: &'b mut [u8; 24]) -> Option<&'b str> {
+    if word.len() > buf.len() || !word.is_ascii() {
+        return None;
+    }
+    for (dst, src) in buf.iter_mut().zip(word.bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..word.len()]).ok()
+}
+
+fn is_all_caps(word: &str) -> bool {
+    word.len() >= 2
+        && word.bytes().any(|c| c.is_ascii_uppercase())
+        && word
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+}
+
+impl Lexer<'_, '_> {
+    #[inline]
+    fn peek(&self, ahead: usize) -> Option<u8> {
+        self.b.get(self.i + ahead).copied()
+    }
+
+    #[inline]
+    fn at(&self, pat: &str) -> bool {
+        self.b[self.i..].starts_with(pat.as_bytes())
+    }
+
+    #[inline]
+    fn emit(&mut self, start: usize, end: usize, kind: TokenKind) {
+        if end <= start {
+            return;
+        }
+        if let Some(out) = self.out.as_deref_mut() {
+            if let Some(last) = out.last_mut() {
+                if last.kind == kind && last.end as usize == start {
+                    last.end = end as u32;
+                    return;
+                }
+            }
+            out.push(Span {
+                start: start as u32,
+                end: end as u32,
+                kind,
+            });
+        }
+    }
+
+    fn skip_space(&mut self) {
+        while self.i < self.b.len() && is_space(self.b[self.i]) {
+            self.i += 1;
+        }
+    }
+
+    fn take_name(&mut self, dollar: bool) -> usize {
+        let start = self.i;
+        while self.i < self.b.len() {
+            let c = self.b[self.i];
+            if is_name_char(c) || (dollar && c == b'$') {
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+        start
+    }
+
+    /// Skip past a char that is not part of a token. Non-ASCII runs are
+    /// skipped whole so spans stay on char boundaries.
+    fn skip_other(&mut self) {
+        self.i += 1;
+        while self.i < self.b.len() && (self.b[self.i] & 0xC0) == 0x80 {
+            self.i += 1;
+        }
+    }
+
+    fn number(&mut self) {
+        let start = self.i;
+        let hex = self.b[self.i] == b'0' && matches!(self.peek(1), Some(b'x' | b'X'));
+        self.i += 1;
+        while self.i < self.b.len() {
+            let c = self.b[self.i];
+            let digit_dot = c == b'.' && self.peek(1).is_some_and(|d| d.is_ascii_digit());
+            let exponent_sign = (c == b'+' || c == b'-')
+                && !hex
+                && matches!(self.b[self.i - 1], b'e' | b'E')
+                && self.peek(1).is_some_and(|d| d.is_ascii_digit());
+            if c.is_ascii_alphanumeric() || c == b'_' || digit_dot || exponent_sign {
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+        self.emit(start, self.i, TokenKind::Number);
+    }
+
+    /// Scan a quoted string body from `self.i` up to and including `quote`.
+    /// Returns whether it closed on this line.
+    fn quoted(&mut self, quote: u8, escapes: bool) -> bool {
+        while self.i < self.b.len() {
+            let c = self.b[self.i];
+            if escapes && c == b'\\' {
+                self.i = (self.i + 2).min(self.b.len());
+                continue;
+            }
+            self.i += 1;
+            if c == quote {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Scan to the end of `close` (a multi-byte closer), honouring
+    /// backslash escapes when asked. Returns whether it closed.
+    fn until(&mut self, close: &str, escapes: bool) -> bool {
+        let close = close.as_bytes();
+        while self.i < self.b.len() {
+            if escapes && self.b[self.i] == b'\\' {
+                self.i = (self.i + 2).min(self.b.len());
+                continue;
+            }
+            if self.b[self.i..].starts_with(close) {
+                self.i += close.len();
+                return true;
+            }
+            self.i += 1;
+        }
+        false
+    }
+
+    /// Block comment body; `depth` counts open comments when they nest.
+    /// Returns the depth still open at the end of the line (0 = closed).
+    fn block_comment(
+        &mut self,
+        from: usize,
+        open: &str,
+        close: &str,
+        nested: bool,
+        mut depth: u8,
+    ) -> u8 {
+        while self.i < self.b.len() {
+            if self.at(close) {
+                self.i += close.len();
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            } else if nested && self.at(open) {
+                self.i += open.len();
+                depth = depth.saturating_add(1);
+            } else {
+                self.i += 1;
+            }
+        }
+        self.emit(from, self.i, TokenKind::Comment);
+        depth
+    }
+
+    /// Rust raw string body after the opening quote; `hashes` is the number
+    /// of `#`. Returns whether it closed.
+    fn raw_string(&mut self, hashes: u8) -> bool {
+        while self.i < self.b.len() {
+            if self.b[self.i] == b'"' {
+                let tail = &self.b[self.i + 1..];
+                let n = hashes as usize;
+                if tail.len() >= n && tail[..n].iter().all(|&c| c == b'#') {
+                    self.i += 1 + n;
+                    return true;
+                }
+            }
+            self.i += 1;
+        }
+        false
+    }
+
+    fn run(&mut self, lang: Lang, state: LineState) -> LineState {
+        match lang {
+            Lang::Rust => self.generic(&RUST, state),
+            Lang::Python => self.generic(&PYTHON, state),
+            Lang::JavaScript => self.generic(&JAVASCRIPT, state),
+            Lang::TypeScript => self.generic(&TYPESCRIPT, state),
+            Lang::Json => self.generic(&JSON, state),
+            Lang::C => self.generic(&C, state),
+            Lang::Cpp => self.generic(&CPP, state),
+            Lang::Java => self.generic(&JAVA, state),
+            Lang::Go => self.generic(&GO, state),
+            Lang::Sql => self.generic(&SQL, state),
+            Lang::Bash => self.bash(state),
+            Lang::Html => self.html(state),
+            Lang::Css => self.css(state),
+            Lang::Yaml => self.yaml(),
+            Lang::Markdown => self.markdown(),
+        }
+    }
+
+    /// Finish whatever multi-line token `state` says is open. Returns the
+    /// state to return if it is still open at the end of the line.
+    fn resume(&mut self, spec: &Spec, state: LineState) -> Option<LineState> {
+        let start = self.i;
+        let (closed, kind) = match state.mode {
+            M_NORMAL => return None,
+            M_BLOCK_COMMENT => {
+                let (open, close) = spec.block_comment.unwrap_or(("/*", "*/"));
+                let depth = self.block_comment(
+                    start,
+                    open,
+                    close,
+                    spec.nested_comments,
+                    state.depth.max(1),
+                );
+                return (depth > 0).then_some(LineState::new(M_BLOCK_COMMENT, depth));
+            }
+            M_STR_DQ => (self.quoted(b'"', true), TokenKind::String),
+            M_STR_SQ => (self.quoted(b'\'', true), TokenKind::String),
+            M_TRIPLE_DQ => (self.until("\"\"\"", true), TokenKind::String),
+            M_TRIPLE_SQ => (self.until("'''", true), TokenKind::String),
+            M_TEMPLATE => (self.quoted(b'`', true), TokenKind::String),
+            M_RAW => (self.raw_string(state.depth), TokenKind::String),
+            M_RAW_BACKTICK => (self.quoted(b'`', false), TokenKind::String),
+            _ => return None,
+        };
+        self.emit(start, self.i, kind);
+        (!closed).then_some(state)
+    }
+
+    fn generic(&mut self, spec: &Spec, state: LineState) -> LineState {
+        if let Some(open) = self.resume(spec, state) {
+            return open;
+        }
+        let n = self.b.len();
+        let mut line_start = true;
+        // What the next name is, after `fn`, `class` ...
+        let mut next_name: Option<TokenKind> = None;
+        while self.i < n {
+            let c = self.b[self.i];
+            if is_space(c) {
+                self.i += 1;
+                continue;
+            }
+            let first = line_start;
+            line_start = false;
+            let start = self.i;
+
+            if spec.line_comments.iter().any(|lc| self.at(lc)) {
+                self.emit(start, n, TokenKind::Comment);
+                self.i = n;
+                break;
+            }
+            if let Some((open, close)) = spec.block_comment {
+                if self.at(open) {
+                    self.i = start + open.len();
+                    let depth = self.block_comment(start, open, close, spec.nested_comments, 1);
+                    if depth > 0 {
+                        return LineState::new(M_BLOCK_COMMENT, depth);
+                    }
+                    continue;
+                }
+            }
+            if spec.preprocessor && first && c == b'#' {
+                self.preprocessor_line();
+                break;
+            }
+            if spec.rust
+                && c == b'#'
+                && matches!(
+                    (self.peek(1), self.peek(2)),
+                    (Some(b'['), _) | (Some(b'!'), Some(b'['))
+                )
+            {
+                let close = memchr::memchr(b']', &self.b[start..]).map_or(n, |p| start + p + 1);
+                self.i = close;
+                self.emit(start, close, TokenKind::Property);
+                continue;
+            }
+            if spec.triple_quotes
+                && (self.at("\"\"\"")
+                    || (spec.single_quote == SingleQuote::String && self.at("'''")))
+            {
+                let dq = c == b'"';
+                self.i += 3;
+                let closed = self.until(if dq { "\"\"\"" } else { "'''" }, true);
+                self.emit(start, self.i, TokenKind::String);
+                if !closed {
+                    return LineState::new(if dq { M_TRIPLE_DQ } else { M_TRIPLE_SQ }, 0);
+                }
+                continue;
+            }
+            if c == b'"' {
+                self.i += 1;
+                let closed = self.quoted(b'"', true);
+                let kind = if spec.string_keys && self.followed_by_colon() {
+                    TokenKind::Property
+                } else {
+                    TokenKind::String
+                };
+                self.emit(start, self.i, kind);
+                if !closed && spec.dq_multiline {
+                    return LineState::new(M_STR_DQ, 0);
+                }
+                continue;
+            }
+            if c == b'\'' {
+                match spec.single_quote {
+                    SingleQuote::String => {
+                        self.i += 1;
+                        self.quoted(b'\'', true);
+                        self.emit(start, self.i, TokenKind::String);
+                        continue;
+                    }
+                    SingleQuote::Char => {
+                        if let Some(kind) = self.char_literal(spec.rust) {
+                            self.emit(start, self.i, kind);
+                            continue;
+                        }
+                    }
+                    SingleQuote::Plain => {}
+                }
+            }
+            if c == b'`' {
+                match spec.backtick {
+                    Backtick::Template | Backtick::Raw => {
+                        let raw = spec.backtick == Backtick::Raw;
+                        self.i += 1;
+                        let closed = self.quoted(b'`', !raw);
+                        self.emit(start, self.i, TokenKind::String);
+                        if !closed {
+                            return LineState::new(
+                                if raw { M_RAW_BACKTICK } else { M_TEMPLATE },
+                                0,
+                            );
+                        }
+                        continue;
+                    }
+                    Backtick::None => {}
+                }
+            }
+            if c.is_ascii_digit() || (c == b'.' && self.peek(1).is_some_and(|d| d.is_ascii_digit()))
+            {
+                self.number();
+                next_name = None;
+                continue;
+            }
+            if spec.at_names && c == b'@' && self.peek(1).is_some_and(is_name_start) {
+                self.i += 1;
+                loop {
+                    self.take_name(false);
+                    if self.peek(0) == Some(b'.') && self.peek(1).is_some_and(is_name_start) {
+                        self.i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                self.emit(start, self.i, TokenKind::Function);
+                continue;
+            }
+            if is_name_start(c) || (spec.dollar_names && c == b'$') {
+                if let Some(state) = self.name(spec, &mut next_name) {
+                    return state;
+                }
+                continue;
+            }
+            next_name = None;
+            self.skip_other();
+        }
+        LineState::START
+    }
+
+    fn followed_by_colon(&self) -> bool {
+        let mut j = self.i;
+        while j < self.b.len() && is_space(self.b[j]) {
+            j += 1;
+        }
+        self.b.get(j) == Some(&b':')
+    }
+
+    /// `'x'`, `'\n'`, `'\u{1F600}'`; in Rust a lone `'a` is a lifetime.
+    /// Advances past it and returns its colour, or `None` when it is
+    /// neither (the quote is then plain text).
+    fn char_literal(&mut self, rust: bool) -> Option<TokenKind> {
+        let start = self.i;
+        let rest = &self.b[start + 1..];
+        if rest.first() == Some(&b'\\') {
+            if let Some(p) = memchr::memchr(b'\'', &rest[1..]) {
+                self.i = start + 1 + 1 + p + 1;
+                return Some(TokenKind::String);
+            }
+            return None;
+        }
+        // One char (possibly multi-byte) then a closing quote.
+        let char_len = std::str::from_utf8(&rest[..rest.len().min(4)])
+            .ok()
+            .or_else(|| {
+                (1..=rest.len().min(4))
+                    .rev()
+                    .find_map(|l| std::str::from_utf8(&rest[..l]).ok())
+            })
+            .and_then(|s| s.chars().next())
+            .map_or(0, char::len_utf8);
+        if char_len > 0 && rest.get(char_len) == Some(&b'\'') {
+            self.i = start + 1 + char_len + 1;
+            return Some(TokenKind::String);
+        }
+        if rust && rest.first().is_some_and(|&c| is_name_start(c)) {
+            self.i += 1;
+            self.take_name(false);
+            return Some(TokenKind::Type);
+        }
+        None
+    }
+
+    fn preprocessor_line(&mut self) {
+        let n = self.b.len();
+        let start = self.i;
+        self.i += 1;
+        self.skip_space();
+        let word_start = self.take_name(false);
+        let word = &self.b[word_start..self.i];
+        self.emit(start, self.i, TokenKind::Keyword);
+        self.skip_space();
+        if word == b"include" || word == b"import" {
+            if let Some(&q) = self.b.get(self.i) {
+                if q == b'<' || q == b'"' {
+                    let s = self.i;
+                    self.i += 1;
+                    self.quoted(if q == b'<' { b'>' } else { b'"' }, false);
+                    self.emit(s, self.i, TokenKind::String);
+                }
+            }
+        }
+        // Colour the rest (a `#define` body) as ordinary C, on this line only.
+        while self.i < n {
+            let c = self.b[self.i];
+            if self.at("//") {
+                self.emit(self.i, n, TokenKind::Comment);
+                self.i = n;
+            } else if c == b'"' {
+                let s = self.i;
+                self.i += 1;
+                self.quoted(b'"', true);
+                self.emit(s, self.i, TokenKind::String);
+            } else if c.is_ascii_digit() {
+                self.number();
+            } else if is_name_start(c) {
+                let s = self.take_name(false);
+                if is_all_caps(std::str::from_utf8(&self.b[s..self.i]).unwrap_or("")) {
+                    self.emit(s, self.i, TokenKind::Constant);
+                }
+            } else {
+                self.skip_other();
+            }
+        }
+    }
+
+    /// A name at `self.i`. Returns a state when it opened a multi-line
+    /// string (Rust raw strings).
+    fn name(&mut self, spec: &Spec, next_name: &mut Option<TokenKind>) -> Option<LineState> {
+        let start = self.take_name(spec.dollar_names);
+        let end = self.i;
+        let word = std::str::from_utf8(&self.b[start..end]).unwrap_or("");
+        let next = self.peek(0);
+
+        // String prefixes: Rust b"", r"", r#""#, br""; Python f"", rb"" ...
+        if spec.rust
+            && matches!(word, "r" | "br" | "b" | "c" | "cr")
+            && matches!(next, Some(b'"' | b'#'))
+        {
+            if word.contains('r') {
+                let mut hashes = 0u8;
+                while self.peek(0) == Some(b'#') {
+                    hashes = hashes.saturating_add(1);
+                    self.i += 1;
+                }
+                if self.peek(0) == Some(b'"') {
+                    self.i += 1;
+                    let closed = self.raw_string(hashes);
+                    self.emit(start, self.i, TokenKind::String);
+                    return (!closed).then_some(LineState::new(M_RAW, hashes));
+                }
+                self.i = end;
+            } else if next == Some(b'"') {
+                self.i += 1;
+                let closed = self.quoted(b'"', true);
+                self.emit(start, self.i, TokenKind::String);
+                return (!closed).then_some(LineState::new(M_STR_DQ, 0));
+            }
+        }
+        if spec.rust && word == "b" && next == Some(b'\'') && self.char_literal(false).is_some() {
+            self.emit(start, self.i, TokenKind::String);
+            return None;
+        }
+        if spec.py_prefixes
+            && word.len() <= 2
+            && word
+                .bytes()
+                .all(|c| matches!(c.to_ascii_lowercase(), b'r' | b'b' | b'f' | b'u'))
+            && matches!(next, Some(b'"' | b'\''))
+        {
+            let q = next.unwrap_or(b'"');
+            let triple = self.b[end..].starts_with(if q == b'"' { b"\"\"\"" } else { b"'''" });
+            if triple {
+                self.i = end + 3;
+                let closed = self.until(if q == b'"' { "\"\"\"" } else { "'''" }, true);
+                self.emit(start, self.i, TokenKind::String);
+                return (!closed).then_some(LineState::new(
+                    if q == b'"' { M_TRIPLE_DQ } else { M_TRIPLE_SQ },
+                    0,
+                ));
+            }
+            self.i = end + 1;
+            self.quoted(q, true);
+            self.emit(start, self.i, TokenKind::String);
+            return None;
+        }
+
+        let mut lower = [0u8; 24];
+        let key = if spec.case_insensitive {
+            ascii_lower(word, &mut lower).unwrap_or(word)
+        } else {
+            word
+        };
+        let intro = next_name.take();
+        let kind = if in_list(spec.keywords, key) {
+            if in_list(spec.fn_intro, key) {
+                *next_name = Some(TokenKind::Function);
+            } else if in_list(spec.type_intro, key) {
+                *next_name = Some(TokenKind::Type);
+            }
+            Some(TokenKind::Keyword)
+        } else if in_list(spec.constants, key) {
+            Some(TokenKind::Constant)
+        } else if in_list(spec.types, key) {
+            Some(TokenKind::Type)
+        } else if let Some(kind) = intro {
+            Some(kind)
+        } else if next == Some(b'(') {
+            Some(TokenKind::Function)
+        } else if spec.rust
+            && next == Some(b'!')
+            && matches!(self.peek(1), Some(b'(' | b'[' | b'{'))
+        {
+            self.i += 1;
+            Some(TokenKind::Function)
+        } else if is_all_caps(word) {
+            Some(TokenKind::Constant)
+        } else if spec.caps_are_types && word.as_bytes()[0].is_ascii_uppercase() {
+            Some(TokenKind::Type)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            self.emit(start, self.i, kind);
+        }
+        None
+    }
+}
+
+impl Lexer<'_, '_> {
+    fn bash(&mut self, state: LineState) -> LineState {
+        let n = self.b.len();
+        match state.mode {
+            M_STR_DQ | M_STR_SQ => {
+                let start = self.i;
+                let closed = if state.mode == M_STR_DQ {
+                    self.quoted(b'"', true)
+                } else {
+                    self.quoted(b'\'', false)
+                };
+                self.emit(start, self.i, TokenKind::String);
+                if !closed {
+                    return state;
+                }
+            }
+            _ => {}
+        }
+        // A command name is expected at the start and after `|`, `;`, `&&` ...
+        let mut command = self.i == 0;
+        while self.i < n {
+            let c = self.b[self.i];
+            if is_space(c) {
+                self.i += 1;
+                continue;
+            }
+            let start = self.i;
+            let after_space = start == 0 || is_space(self.b[start - 1]);
+            match c {
+                b'#' if after_space => {
+                    self.emit(start, n, TokenKind::Comment);
+                    self.i = n;
+                }
+                b'"' | b'\'' => {
+                    self.i += 1;
+                    let closed = self.quoted(c, c == b'"');
+                    self.emit(start, self.i, TokenKind::String);
+                    if !closed {
+                        return LineState::new(if c == b'"' { M_STR_DQ } else { M_STR_SQ }, 0);
+                    }
+                    command = false;
+                }
+                b'$' => {
+                    self.i += 1;
+                    match self.peek(0) {
+                        Some(b'{') => {
+                            self.quoted(b'}', false);
+                        }
+                        Some(b'(') => {}
+                        Some(d) if is_name_start(d) => {
+                            self.take_name(false);
+                        }
+                        Some(d)
+                            if d.is_ascii_digit()
+                                || matches!(d, b'@' | b'*' | b'#' | b'?' | b'$' | b'!' | b'-') =>
+                        {
+                            self.i += 1;
+                        }
+                        _ => {}
+                    }
+                    self.emit(start, self.i, TokenKind::Property);
+                    command = false;
+                }
+                b'-' => {
+                    // An option such as `-n` or `--force`.
+                    while self.i < n
+                        && !is_space(self.b[self.i])
+                        && !matches!(self.b[self.i], b';' | b'|' | b'"' | b'\'')
+                    {
+                        self.i += 1;
+                    }
+                    command = false;
+                }
+                b'|' | b';' | b'&' | b'(' | b'`' | b'{' => {
+                    self.i += 1;
+                    command = true;
+                }
+                _ if c.is_ascii_digit() && after_space => {
+                    while self.i < n && self.b[self.i].is_ascii_digit() {
+                        self.i += 1;
+                    }
+                    if self.i == n
+                        || is_space(self.b[self.i])
+                        || matches!(self.b[self.i], b';' | b')')
+                    {
+                        self.emit(start, self.i, TokenKind::Number);
+                    }
+                    command = false;
+                }
+                _ if is_name_start(c) => {
+                    while self.i < n
+                        && (is_name_char(self.b[self.i])
+                            || matches!(self.b[self.i], b'-' | b'.' | b'/'))
+                    {
+                        self.i += 1;
+                    }
+                    let word = std::str::from_utf8(&self.b[start..self.i]).unwrap_or("");
+                    if self.peek(0) == Some(b'=') {
+                        self.emit(start, self.i, TokenKind::Property);
+                        command = false;
+                    } else if in_list(SH_KW, word) {
+                        self.emit(start, self.i, TokenKind::Keyword);
+                        command = true;
+                    } else if command {
+                        let kind = if in_list(SH_BUILTIN, word) {
+                            TokenKind::Keyword
+                        } else {
+                            TokenKind::Function
+                        };
+                        self.emit(start, self.i, kind);
+                        command = false;
+                    } else if self.peek(0) == Some(b'(') && self.peek(1) == Some(b')') {
+                        self.emit(start, self.i, TokenKind::Function);
+                    }
+                }
+                _ => {
+                    self.skip_other();
+                }
+            }
+        }
+        LineState::START
+    }
+
+    fn html(&mut self, state: LineState) -> LineState {
+        let n = self.b.len();
+        let mut in_tag = false;
+        match state.mode {
+            M_BLOCK_COMMENT => {
+                let start = self.i;
+                if self.until("-->", false) {
+                    self.emit(start, self.i, TokenKind::Comment);
+                } else {
+                    self.emit(start, n, TokenKind::Comment);
+                    return state;
+                }
+            }
+            M_HTML_TAG => in_tag = true,
+            _ => {}
+        }
+        while self.i < n {
+            let c = self.b[self.i];
+            let start = self.i;
+            if in_tag {
+                if is_space(c) {
+                    self.i += 1;
+                } else if c == b'>'
+                    || (c == b'/' && self.peek(1) == Some(b'>'))
+                    || (c == b'?' && self.peek(1) == Some(b'>'))
+                {
+                    self.i += if c == b'>' { 1 } else { 2 };
+                    self.emit(start, self.i, TokenKind::Tag);
+                    in_tag = false;
+                } else if c == b'"' || c == b'\'' {
+                    self.i += 1;
+                    self.quoted(c, false);
+                    self.emit(start, self.i, TokenKind::String);
+                } else if c == b'=' {
+                    self.i += 1;
+                    // Unquoted attribute value.
+                    let v = self.i;
+                    while self.i < n
+                        && !is_space(self.b[self.i])
+                        && !matches!(self.b[self.i], b'>' | b'"' | b'\'')
+                    {
+                        self.i += 1;
+                    }
+                    self.emit(v, self.i, TokenKind::String);
+                } else {
+                    while self.i < n
+                        && !is_space(self.b[self.i])
+                        && !matches!(self.b[self.i], b'=' | b'>' | b'/' | b'"' | b'\'')
+                    {
+                        self.i += 1;
+                    }
+                    if self.i == start {
+                        self.skip_other();
+                    } else {
+                        self.emit(start, self.i, TokenKind::Property);
+                    }
+                }
+                continue;
+            }
+            match c {
+                b'<' if self.at("<!--") => {
+                    self.i += 4;
+                    if !self.until("-->", false) {
+                        self.emit(start, n, TokenKind::Comment);
+                        return LineState::new(M_BLOCK_COMMENT, 1);
+                    }
+                    self.emit(start, self.i, TokenKind::Comment);
+                }
+                b'<' if matches!(self.peek(1), Some(b'!' | b'?')) => {
+                    self.i += 2;
+                    self.take_name(false);
+                    self.emit(start, self.i, TokenKind::Keyword);
+                    in_tag = true;
+                }
+                b'<' if self
+                    .peek(1)
+                    .is_some_and(|d| d.is_ascii_alphabetic() || d == b'/') =>
+                {
+                    self.i += 1;
+                    if self.peek(0) == Some(b'/') {
+                        self.i += 1;
+                    }
+                    while self.i < n
+                        && (is_name_char(self.b[self.i])
+                            || matches!(self.b[self.i], b'-' | b':' | b'.'))
+                    {
+                        self.i += 1;
+                    }
+                    self.emit(start, self.i, TokenKind::Tag);
+                    in_tag = true;
+                }
+                b'&' => {
+                    self.i += 1;
+                    while self.i < n
+                        && (self.b[self.i].is_ascii_alphanumeric() || self.b[self.i] == b'#')
+                    {
+                        self.i += 1;
+                    }
+                    if self.peek(0) == Some(b';') && self.i > start + 1 {
+                        self.i += 1;
+                        self.emit(start, self.i, TokenKind::Constant);
+                    }
+                }
+                _ => self.skip_other(),
+            }
+        }
+        if in_tag {
+            LineState::new(M_HTML_TAG, 0)
+        } else {
+            LineState::START
+        }
+    }
+
+    fn css(&mut self, state: LineState) -> LineState {
+        let n = self.b.len();
+        let mut depth = state.depth;
+        if state.mode == M_BLOCK_COMMENT {
+            let start = self.i;
+            if self.block_comment(start, "/*", "*/", false, 1) > 0 {
+                return state;
+            }
+        }
+        // Inside a block, a name followed by `:` is a property and what
+        // follows it, up to `;`, is its value.
+        let mut in_value = false;
+        while self.i < n {
+            let c = self.b[self.i];
+            let start = self.i;
+            if is_space(c) {
+                self.i += 1;
+                continue;
+            }
+            if self.at("/*") {
+                self.i += 2;
+                if self.block_comment(start, "/*", "*/", false, 1) > 0 {
+                    return LineState::new(M_BLOCK_COMMENT, depth);
+                }
+                continue;
+            }
+            if self.at("//") && depth > 0 && !in_value {
+                self.emit(start, n, TokenKind::Comment);
+                break;
+            }
+            match c {
+                b'{' => {
+                    depth = depth.saturating_add(1);
+                    in_value = false;
+                    self.i += 1;
+                }
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    in_value = false;
+                    self.i += 1;
+                }
+                b';' => {
+                    in_value = false;
+                    self.i += 1;
+                }
+                b'"' | b'\'' => {
+                    self.i += 1;
+                    self.quoted(c, true);
+                    self.emit(start, self.i, TokenKind::String);
+                }
+                b'@' => {
+                    self.i += 1;
+                    while self.i < n && (is_name_char(self.b[self.i]) || self.b[self.i] == b'-') {
+                        self.i += 1;
+                    }
+                    self.emit(start, self.i, TokenKind::Keyword);
+                }
+                b'!' if self.b[self.i + 1..].starts_with(b"important") => {
+                    self.i += 10;
+                    self.emit(start, self.i, TokenKind::Keyword);
+                }
+                b'#' if in_value => {
+                    self.i += 1;
+                    while self.i < n && self.b[self.i].is_ascii_alphanumeric() {
+                        self.i += 1;
+                    }
+                    self.emit(start, self.i, TokenKind::Number);
+                }
+                b'.' | b'#'
+                    if !in_value && self.peek(1).is_some_and(|d| is_name_start(d) || d == b'-') =>
+                {
+                    self.i += 1;
+                    self.css_name();
+                    self.emit(start, self.i, TokenKind::Type);
+                }
+                b':' if !in_value && depth > 0 => {
+                    in_value = true;
+                    self.i += 1;
+                }
+                b':' if !in_value => {
+                    self.i += 1;
+                    if self.peek(0) == Some(b':') {
+                        self.i += 1;
+                    }
+                    self.css_name();
+                    self.emit(start, self.i, TokenKind::Keyword);
+                }
+                b'-' | b'+' | b'.'
+                    if self.peek(1).is_some_and(|d| d.is_ascii_digit()) && in_value =>
+                {
+                    self.i += 1;
+                    self.css_number(start);
+                }
+                _ if c.is_ascii_digit() => {
+                    self.css_number(start);
+                }
+                _ if is_name_start(c)
+                    || (c == b'-'
+                        && self.peek(1).is_some_and(|d| is_name_start(d) || d == b'-')) =>
+                {
+                    self.css_name();
+                    if in_value {
+                        let kind = if self.peek(0) == Some(b'(') {
+                            TokenKind::Function
+                        } else {
+                            TokenKind::Constant
+                        };
+                        self.emit(start, self.i, kind);
+                    } else if depth > 0 && self.followed_by_colon() && self.css_colon_is_property()
+                    {
+                        self.emit(start, self.i, TokenKind::Property);
+                    } else {
+                        self.emit(start, self.i, TokenKind::Tag);
+                    }
+                }
+                _ => self.skip_other(),
+            }
+        }
+        LineState::new(M_NORMAL, depth)
+    }
+
+    fn css_name(&mut self) {
+        while self.i < self.b.len() && (is_name_char(self.b[self.i]) || self.b[self.i] == b'-') {
+            self.i += 1;
+        }
+    }
+
+    fn css_number(&mut self, start: usize) {
+        while self.i < self.b.len()
+            && (self.b[self.i].is_ascii_alphanumeric() || matches!(self.b[self.i], b'.' | b'%'))
+        {
+            self.i += 1;
+        }
+        self.emit(start, self.i, TokenKind::Number);
+    }
+
+    /// `color: red` or `color:red;` is a declaration; `a:hover {` in a
+    /// nested rule is a selector.
+    fn css_colon_is_property(&self) -> bool {
+        let rest = &self.b[self.i..];
+        let brace = memchr::memchr(b'{', rest);
+        let semi = memchr::memchr2(b';', b'}', rest);
+        match (brace, semi) {
+            (Some(b), Some(s)) => s < b,
+            (Some(_), None) => false,
+            _ => true,
+        }
+    }
+
+    fn yaml(&mut self) -> LineState {
+        let n = self.b.len();
+        self.skip_space();
+        let start = self.i;
+        if self.at("---") || self.at("...") {
+            self.emit(start, n, TokenKind::Keyword);
+            return LineState::START;
+        }
+        // List markers.
+        while self.peek(0) == Some(b'-') && matches!(self.peek(1), None | Some(b' ' | b'\t')) {
+            self.i += 1;
+            self.skip_space();
+        }
+        // `key:` (plain or quoted).
+        let key_start = self.i;
+        match self.peek(0) {
+            Some(q @ (b'"' | b'\'')) => {
+                self.i += 1;
+                self.quoted(q, q == b'"');
+            }
+            Some(b'#') | None => {}
+            _ => {
+                while self.i < n {
+                    let c = self.b[self.i];
+                    if c == b':' && matches!(self.b.get(self.i + 1), None | Some(b' ' | b'\t')) {
+                        break;
+                    }
+                    if c == b'#' && self.i > key_start && is_space(self.b[self.i - 1]) {
+                        break;
+                    }
+                    self.i += 1;
+                }
+            }
+        }
+        if self.peek(0) == Some(b':') && matches!(self.b.get(self.i + 1), None | Some(b' ' | b'\t'))
+        {
+            self.emit(key_start, self.i, TokenKind::Property);
+            self.i += 1;
+        } else {
+            self.i = key_start;
+        }
+        self.yaml_value();
+        LineState::START
+    }
+
+    fn yaml_value(&mut self) {
+        let n = self.b.len();
+        self.skip_space();
+        while self.i < n {
+            let c = self.b[self.i];
+            let start = self.i;
+            match c {
+                b'#' if start == 0 || is_space(self.b[start - 1]) => {
+                    self.emit(start, n, TokenKind::Comment);
+                    return;
+                }
+                b'"' | b'\'' => {
+                    self.i += 1;
+                    self.quoted(c, c == b'"');
+                    self.emit(start, self.i, TokenKind::String);
+                }
+                b'&' | b'*' if self.peek(1).is_some_and(is_name_start) => {
+                    self.i += 1;
+                    self.take_name(false);
+                    self.emit(start, self.i, TokenKind::Type);
+                }
+                b'!' => {
+                    while self.i < n && !is_space(self.b[self.i]) {
+                        self.i += 1;
+                    }
+                    self.emit(start, self.i, TokenKind::Keyword);
+                }
+                b'|' | b'>'
+                    if self.b[start + 1..]
+                        .iter()
+                        .all(|&d| matches!(d, b'-' | b'+' | b' ' | b'\t' | b'0'..=b'9')) =>
+                {
+                    self.i = n;
+                    self.emit(start, n, TokenKind::Keyword);
+                }
+                b'[' | b']' | b'{' | b'}' | b',' | b' ' | b'\t' => {
+                    self.i += 1;
+                }
+                _ => {
+                    // A plain scalar runs to ` #`, or to `,` `]` `}` in flow style.
+                    while self.i < n {
+                        let d = self.b[self.i];
+                        if matches!(d, b',' | b']' | b'}')
+                            || (d == b'#' && is_space(self.b[self.i - 1]))
+                        {
+                            break;
+                        }
+                        self.i += 1;
+                    }
+                    let mut end = self.i;
+                    while end > start && is_space(self.b[end - 1]) {
+                        end -= 1;
+                    }
+                    let word = std::str::from_utf8(&self.b[start..end]).unwrap_or("");
+                    let kind = yaml_scalar_kind(word);
+                    self.emit(start, end, kind);
+                }
+            }
+        }
+    }
+
+    fn markdown(&mut self) -> LineState {
+        let n = self.b.len();
+        self.skip_space();
+        let start = self.i;
+        let hashes = self.b[start..].iter().take_while(|&&c| c == b'#').count();
+        if (1..=6).contains(&hashes)
+            && matches!(self.b.get(start + hashes), None | Some(b' ' | b'\t'))
+        {
+            self.emit(start, n, TokenKind::Keyword);
+            return LineState::START;
+        }
+        if self.at("```") || self.at("~~~") {
+            self.emit(start, n, TokenKind::Keyword);
+            return LineState::START;
+        }
+        while self.peek(0) == Some(b'>') {
+            self.i += 1;
+            self.skip_space();
+        }
+        if self.i > start {
+            self.emit(start, self.i, TokenKind::Comment);
+        }
+        // List marker.
+        let m = self.i;
+        let digits = self.b[m..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        let marker_len = if matches!(self.peek(0), Some(b'-' | b'*' | b'+')) {
+            1
+        } else if digits > 0 && matches!(self.b.get(m + digits), Some(b'.' | b')')) {
+            digits + 1
+        } else {
+            0
+        };
+        if marker_len > 0 && matches!(self.b.get(m + marker_len), None | Some(b' ' | b'\t')) {
+            self.i += marker_len;
+            self.emit(m, self.i, TokenKind::Keyword);
+        }
+        while self.i < n {
+            let c = self.b[self.i];
+            let start = self.i;
+            match c {
+                b'`' => {
+                    let ticks = self.b[start..].iter().take_while(|&&d| d == b'`').count();
+                    self.i += ticks;
+                    let close = "`".repeat(ticks);
+                    if self.until(&close, false) {
+                        self.emit(start, self.i, TokenKind::String);
+                    }
+                }
+                b'_' if start > 0 && self.b[start - 1].is_ascii_alphanumeric() => {
+                    self.i += 1;
+                }
+                b'*' | b'_' => {
+                    let run = self.b[start..].iter().take_while(|&&d| d == c).count();
+                    self.i += run;
+                    self.emit(start, self.i, TokenKind::Constant);
+                }
+                b'[' => {
+                    if let Some(close) = memchr::memchr(b']', &self.b[start..]) {
+                        let end = start + close + 1;
+                        if self.b.get(end) == Some(&b'(') {
+                            self.emit(start, end, TokenKind::Property);
+                            self.i = end;
+                            let url_end =
+                                memchr::memchr(b')', &self.b[end..]).map_or(n, |p| end + p + 1);
+                            self.emit(end, url_end, TokenKind::String);
+                            self.i = url_end;
+                            continue;
+                        }
+                    }
+                    self.i += 1;
+                }
+                b'<' if self.b[start..].starts_with(b"<http") => {
+                    let end = memchr::memchr(b'>', &self.b[start..]).map_or(n, |p| start + p + 1);
+                    self.emit(start, end, TokenKind::String);
+                    self.i = end;
+                }
+                _ => self.skip_other(),
+            }
+        }
+        LineState::START
+    }
+}
+
+fn yaml_scalar_kind(word: &str) -> TokenKind {
+    match word {
+        "true" | "false" | "True" | "False" | "TRUE" | "FALSE" | "yes" | "no" | "on" | "off"
+        | "null" | "Null" | "NULL" | "~" => TokenKind::Constant,
+        _ if is_number_word(word) => TokenKind::Number,
+        _ => TokenKind::String,
+    }
+}
+
+fn is_number_word(word: &str) -> bool {
+    let w = word.strip_prefix(['-', '+']).unwrap_or(word);
+    !w.is_empty()
+        && w.as_bytes()[0].is_ascii_digit()
+        && w.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+        && (w
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'e' | b'E'))
+            || w.starts_with("0x")
+            || w.starts_with("0o"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Render spans as `kind:text` pieces for compact snapshots.
+    fn show(lang: Lang, lines: &[&str]) -> Vec<String> {
+        let mut state = LineState::START;
+        let mut out = Vec::new();
+        for line in lines {
+            let mut spans = Vec::new();
+            let next = highlight_line(lang, state, line, &mut spans);
+            assert_eq!(
+                next,
+                line_end_state(lang, state, line),
+                "end state differs for {line:?}"
+            );
+            state = next;
+            let mut prev = 0;
+            for s in &spans {
+                assert!(
+                    s.start as usize >= prev && s.end > s.start,
+                    "spans overlap in {line:?}"
+                );
+                assert!(
+                    line.is_char_boundary(s.start as usize)
+                        && line.is_char_boundary(s.end as usize)
+                );
+                prev = s.end as usize;
+                out.push(format!(
+                    "{}:{}",
+                    s.kind.css_class().trim_start_matches("hl-"),
+                    &line[s.start as usize..s.end as usize]
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn word_lists_are_sorted() {
+        for list in [
+            RUST_KW, RUST_TY, RUST_CONST, PY_KW, PY_TY, PY_CONST, JS_KW, JS_CONST, TS_KW, TS_TY,
+            C_KW, C_TY, C_CONST, CPP_KW, CPP_TY, CPP_CONST, JAVA_KW, JAVA_TY, JAVA_CONST, GO_KW,
+            GO_TY, GO_CONST, SQL_KW, SQL_TY, SQL_CONST, SH_KW, SH_BUILTIN, JSON_CONST,
+        ] {
+            assert!(list.windows(2).all(|w| w[0] < w[1]), "unsorted: {list:?}");
+        }
+    }
+
+    #[test]
+    fn fence_names() {
+        assert_eq!(Lang::from_fence_info("rust"), Some(Lang::Rust));
+        assert_eq!(Lang::from_fence_info("Py title=x"), Some(Lang::Python));
+        assert_eq!(Lang::from_fence_info("ts"), Some(Lang::TypeScript));
+        assert_eq!(Lang::from_fence_info("c++"), Some(Lang::Cpp));
+        assert_eq!(Lang::from_fence_info("yml"), Some(Lang::Yaml));
+        assert_eq!(Lang::from_fence_info("brainfuck"), None);
+        assert_eq!(Lang::from_fence_info(""), None);
+    }
+
+    #[test]
+    fn rust() {
+        assert_eq!(
+            show(
+                Lang::Rust,
+                &[
+                    "fn main() -> u32 { let s = \"hi\"; // done",
+                    "/* a",
+                    " b */ MAX_LEN + 0x1F }"
+                ]
+            ),
+            [
+                "kw:fn",
+                "fn:main",
+                "ty:u32",
+                "kw:let",
+                "str:\"hi\"",
+                "com:// done",
+                "com:/* a",
+                "com: b */",
+                "con:MAX_LEN",
+                "num:0x1F"
+            ]
+        );
+        assert_eq!(
+            show(Lang::Rust, &["#[derive(Debug)] struct A<'a>(&'a str);"])[0],
+            "prop:#[derive(Debug)]"
+        );
+        assert_eq!(
+            show(
+                Lang::Rust,
+                &["let r = r#\"x", "y\"#; println!(\"{}\", 'c');"]
+            ),
+            [
+                "kw:let",
+                "str:r#\"x",
+                "str:y\"#",
+                "fn:println!",
+                "str:\"{}\"",
+                "str:'c'"
+            ]
+        );
+        assert_eq!(
+            show(Lang::Rust, &["/* a /* b */ c", "*/ x"]),
+            ["com:/* a /* b */ c", "com:*/"]
+        );
+    }
+
+    #[test]
+    fn python() {
+        assert_eq!(
+            show(
+                Lang::Python,
+                &[
+                    "def f(x=None):",
+                    "    \"\"\"doc",
+                    "    \"\"\" ; return f'{x}' # c",
+                    "@dataclass"
+                ]
+            ),
+            [
+                "kw:def",
+                "fn:f",
+                "con:None",
+                "str:\"\"\"doc",
+                "str:    \"\"\"",
+                "kw:return",
+                "str:f'{x}'",
+                "com:# c",
+                "fn:@dataclass"
+            ]
+        );
+    }
+
+    #[test]
+    fn javascript_and_typescript() {
+        assert_eq!(
+            show(
+                Lang::JavaScript,
+                &["const a = `x ${b}", "y`; if (a === true) foo(1.5e3);"]
+            ),
+            [
+                "kw:const",
+                "str:`x ${b}",
+                "str:y`",
+                "kw:if",
+                "con:true",
+                "fn:foo",
+                "num:1.5e3"
+            ]
+        );
+        let ts = show(Lang::TypeScript, &["interface P { n: number }"]);
+        assert!(
+            ts.contains(&"kw:interface".to_string()) && ts.contains(&"ty:number".to_string()),
+            "{ts:?}"
+        );
+    }
+
+    #[test]
+    fn json() {
+        assert_eq!(
+            show(
+                Lang::Json,
+                &["{\"a\": \"b\", \"n\": -1, \"t\": true, \"z\": null}"]
+            ),
+            [
+                "prop:\"a\"",
+                "str:\"b\"",
+                "prop:\"n\"",
+                "num:1",
+                "prop:\"t\"",
+                "con:true",
+                "prop:\"z\"",
+                "con:null"
+            ]
+        );
+    }
+
+    #[test]
+    fn c_family() {
+        assert_eq!(
+            show(
+                Lang::C,
+                &["#include <stdio.h>", "int main(void) { return 0; }"]
+            ),
+            [
+                "kw:#include",
+                "str:<stdio.h>",
+                "ty:int",
+                "fn:main",
+                "ty:void",
+                "kw:return",
+                "num:0"
+            ]
+        );
+        let cpp = show(Lang::Cpp, &["std::vector<int> v; auto x = nullptr;"]);
+        assert!(
+            cpp.contains(&"kw:auto".to_string()) && cpp.contains(&"con:nullptr".to_string()),
+            "{cpp:?}"
+        );
+        let java = show(
+            Lang::Java,
+            &["public class A { @Override String s = \"x\"; }"],
+        );
+        assert!(
+            java.contains(&"fn:@Override".to_string()) && java.contains(&"ty:String".to_string()),
+            "{java:?}"
+        );
+        let go = show(
+            Lang::Go,
+            &["func main() { s := `raw", "x`; fmt.Println(nil) }"],
+        );
+        assert!(
+            go.contains(&"str:`raw".to_string()) && go.contains(&"str:x`".to_string()),
+            "{go:?}"
+        );
+        assert!(go.contains(&"con:nil".to_string()), "{go:?}");
+    }
+
+    #[test]
+    fn sql() {
+        assert_eq!(
+            show(Lang::Sql, &["SELECT name FROM users WHERE id = 1 -- c"]),
+            ["kw:SELECT", "kw:FROM", "kw:WHERE", "num:1", "com:-- c"]
+        );
+    }
+
+    #[test]
+    fn bash() {
+        assert_eq!(
+            show(
+                Lang::Bash,
+                &[
+                    "export X=1 # set",
+                    "if [ -n \"$X",
+                    "\" ]; then echo ${X} | grep a; fi"
+                ]
+            ),
+            [
+                "kw:export",
+                "prop:X",
+                "com:# set",
+                "kw:if",
+                "str:\"$X",
+                "str:\"",
+                "kw:then",
+                "kw:echo",
+                "prop:${X}",
+                "fn:grep",
+                "kw:fi"
+            ]
+        );
+    }
+
+    #[test]
+    fn html() {
+        assert_eq!(
+            show(
+                Lang::Html,
+                &["<!-- c", "--><a href=\"/x\"", " class=b>hi &amp; bye</a>"]
+            ),
+            [
+                "com:<!-- c",
+                "com:-->",
+                "tag:<a",
+                "prop:href",
+                "str:\"/x\"",
+                "prop:class",
+                "str:b",
+                "tag:>",
+                "con:&amp;",
+                "tag:</a>"
+            ]
+        );
+    }
+
+    #[test]
+    fn css() {
+        assert_eq!(
+            show(
+                Lang::Css,
+                &[
+                    "a:hover, .btn #id {",
+                    "  color: #fff !important; /* c */",
+                    "  width: calc(100% - 2px);",
+                    "}"
+                ]
+            ),
+            [
+                "tag:a",
+                "kw::hover",
+                "ty:.btn",
+                "ty:#id",
+                "prop:color",
+                "num:#fff",
+                "kw:!important",
+                "com:/* c */",
+                "prop:width",
+                "fn:calc",
+                "num:100%",
+                "num:2px"
+            ]
+        );
+    }
+
+    #[test]
+    fn yaml() {
+        assert_eq!(
+            show(
+                Lang::Yaml,
+                &["---", "name: \"x\" # c", "- on: [push, 3]", "  ref: &a ~"]
+            ),
+            [
+                "kw:---",
+                "prop:name",
+                "str:\"x\"",
+                "com:# c",
+                "prop:on",
+                "str:push",
+                "num:3",
+                "prop:ref",
+                "ty:&a",
+                "con:~"
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown() {
+        assert_eq!(
+            show(
+                Lang::Markdown,
+                &["# Title", "- a `code` [l](u) **b**", "> quote"]
+            ),
+            [
+                "kw:# Title",
+                "kw:-",
+                "str:`code`",
+                "prop:[l]",
+                "str:(u)",
+                "con:**",
+                "con:**",
+                "com:> "
+            ]
+        );
+    }
+
+    #[test]
+    fn non_ascii_stays_on_char_boundaries() {
+        for lang in [
+            Lang::Rust,
+            Lang::Python,
+            Lang::Bash,
+            Lang::Html,
+            Lang::Css,
+            Lang::Yaml,
+            Lang::Markdown,
+            Lang::Sql,
+        ] {
+            show(
+                lang,
+                &["é = \"ü\" // ñ é𝒳", "# 日本 <é> é: ü", "/* 𝒳 */ $é"],
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_text_never_panics() {
+        let junk = [
+            "\"", "'", "`", "/*", "*/", "r#\"", "<!--", "<a", "${", "#", "\\", "\"\"\"", "&", "-",
+            ">", "[", "!",
+        ];
+        for lang in [
+            Lang::Rust,
+            Lang::Python,
+            Lang::JavaScript,
+            Lang::TypeScript,
+            Lang::Json,
+            Lang::Html,
+            Lang::Css,
+            Lang::Bash,
+            Lang::C,
+            Lang::Cpp,
+            Lang::Java,
+            Lang::Go,
+            Lang::Sql,
+            Lang::Yaml,
+            Lang::Markdown,
+        ] {
+            for a in junk {
+                for b in junk {
+                    show(lang, &[&format!("{a}{b}"), &format!("x{b}{a}"), "y"]);
+                }
+            }
+        }
+    }
+}

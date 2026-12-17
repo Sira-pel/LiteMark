@@ -490,6 +490,21 @@ impl LiteMarkApp {
             return;
         }
         if self.effective_view_mode() == ViewMode::Wysiwyg {
+            let copy_fence = {
+                let paint = self.editor_paint.borrow();
+                crate::ui::text_editor::code_copy_for_position(&paint, event.position)
+            };
+            if let Some(fence) = copy_fence {
+                let parsed = self.wysiwyg_parsed();
+                let text = parsed.as_deref().zip(self.active_tab()).map(|(doc, tab)| {
+                    crate::ui::text_editor::code_block_text(doc, &tab.content, fence)
+                });
+                if let Some(text) = text {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
+                cx.notify();
+                return;
+            }
             let checkbox_range = {
                 let paint = self.editor_paint.borrow();
                 checkbox_for_position(&paint, event.position)
@@ -819,6 +834,7 @@ impl LiteMarkApp {
             ViewMode::Wysiwyg => Theme::FONT_PROSE.into(),
             ViewMode::Raw => Theme::FONT_MONO.into(),
         };
+        let raw_fences = self.raw_code_fences();
         EditorElement {
             entity: cx.entity(),
             focus: self.focus_handle.clone(),
@@ -877,6 +893,8 @@ impl LiteMarkApp {
                 .and_then(|path| path.parent())
                 .map(|dir| dir.to_path_buf()),
             raw_picture_line: self.active_tab().and_then(|tab| tab.picture_raw_line),
+            syntax_colors: theme.syntax.map(Hsla::from),
+            raw_fences,
         }
         .into_any_element()
     }

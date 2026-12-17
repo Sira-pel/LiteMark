@@ -149,7 +149,7 @@ pub(crate) struct OutlineCache {
     pub revision: u64,
     pub parse_gen: Option<u64>,
     pub items: Arc<Vec<crate::model::outline::OutlineEntry>>,
-    pub raw_fences: Vec<crate::model::outline::RawFence>,
+    pub raw_fences: Arc<Vec<crate::model::outline::RawFence>>,
     pub max_chars: usize,
 }
 

@@ -131,9 +131,77 @@ pub fn markdown_to_html_body_in(
     let mut html_output = String::new();
     html::push_html(
         &mut html_output,
-        with_image_widths(body, events).into_iter(),
+        with_code_colors(with_image_widths(body, events)).into_iter(),
     );
     html_output
+}
+
+/// Turns each fenced code block in a language LiteMark colours into the
+/// same `<pre><code>` the parser writes, with a `<span class="hl-…">` around
+/// each token. Other code blocks pass through as is.
+fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+    use crate::markdown::highlight::{highlight_line, Lang, LineState};
+    use pulldown_cmark::CodeBlockKind;
+    let mut out = Vec::with_capacity(events.len());
+    let mut events = events.into_iter();
+    while let Some(event) = events.next() {
+        let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event else {
+            out.push(event);
+            continue;
+        };
+        let word = info.split(' ').next().unwrap_or("");
+        let Some(lang) = Lang::from_fence_info(info) else {
+            out.push(event);
+            continue;
+        };
+        let mut code = String::new();
+        for inner in events.by_ref() {
+            match inner {
+                Event::Text(t) => code.push_str(&t),
+                Event::End(TagEnd::CodeBlock) => break,
+                _ => {}
+            }
+        }
+        let mut html = format!("<pre><code class=\"language-{}\">", escape_html_text(word));
+        let mut state = LineState::START;
+        let mut spans = Vec::new();
+        for line in code.split_inclusive('\n') {
+            let body = line.strip_suffix('\n').unwrap_or(line);
+            spans.clear();
+            state = highlight_line(lang, state, body, &mut spans);
+            let mut at = 0;
+            for s in &spans {
+                let (start, end) = (s.start as usize, s.end as usize);
+                html.push_str(&escape_html_text(&body[at..start]));
+                html.push_str(&format!(
+                    "<span class=\"{}\">{}</span>",
+                    s.kind.css_class(),
+                    escape_html_text(&body[start..end])
+                ));
+                at = end;
+            }
+            html.push_str(&escape_html_text(&line[at..]));
+        }
+        html.push_str("</code></pre>\n");
+        out.push(Event::Html(CowStr::from(html)));
+    }
+    out
+}
+
+/// CSS for the token classes of [`with_code_colors`], in the dark code
+/// colours that suit the page's dark code blocks.
+fn code_color_css() -> String {
+    use crate::markdown::highlight::TokenKind;
+    TokenKind::ALL
+        .iter()
+        .map(|kind| {
+            format!(
+                "    pre .{} {{ color: #{:06x}; }}\n",
+                kind.css_class(),
+                crate::theme::SYNTAX_DARK[kind.index()]
+            )
+        })
+        .collect()
 }
 
 /// The width and height of the image written at `range` of `markdown`: the
@@ -313,6 +381,7 @@ pub fn export_to_html_in(
 ) -> String {
     let body_html = markdown_to_html_body_in(markdown, base_dir, scope);
     let title = escape_html_text(title);
+    let code_css = code_color_css();
     format!(
         r#"<!DOCTYPE html>
 <html>
@@ -334,7 +403,7 @@ pub fn export_to_html_in(
     mark {{ background: #fef08a; color: inherit; padding: 0 2px; border-radius: 2px; }}
     pre {{ background: #282c34; color: #abb2bf; padding: 16px; border-radius: 6px; overflow-x: auto; }}
     pre code {{ background: none; padding: 0; color: inherit; }}
-    blockquote {{ border-left: 4px solid #888; padding-left: 14px; color: #555; margin: 16px 0; }}
+{code_css}    blockquote {{ border-left: 4px solid #888; padding-left: 14px; color: #555; margin: 16px 0; }}
     table {{ border-collapse: collapse; width: 100%; margin: 16px 0; }}
     th, td {{ border: 1px solid #ddd; padding: 8px 12px; text-align: left; }}
     th {{ background: #f8f8f8; font-weight: 600; }}
@@ -525,6 +594,24 @@ mod tests {
             export_to_plaintext(markdown).trim_end(),
             "before\n\nVisible & nested\nnext line\n\nafter"
         );
+    }
+
+    #[test]
+    fn export_html_colours_known_code_languages() {
+        let html = export_to_html(
+            "t",
+            "```rust\nfn a() -> Vec<u8> { \"<b>\" }\n```\n\n```text\nfn b\n```",
+        );
+        assert!(html.contains("<pre><code class=\"language-rust\"><span class=\"hl-kw\">fn</span> <span class=\"hl-fn\">a</span>"), "{html}");
+        assert!(
+            html.contains("<span class=\"hl-str\">&quot;&lt;b&gt;&quot;</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<pre><code class=\"language-text\">fn b\n</code></pre>"),
+            "{html}"
+        );
+        assert!(html.contains("pre .hl-kw { color: #c586c0; }"), "{html}");
     }
 
     #[test]
