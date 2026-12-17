@@ -1,6 +1,6 @@
 use crate::markdown::engine::{parse_export_events, parse_text_export_events};
 use crate::markdown::image::{parse_image_line, size_suffix};
-use pulldown_cmark::{html, CowStr, Event, Tag, TagEnd};
+use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, Tag, TagEnd};
 use std::ops::Range;
 use std::path::Path;
 
@@ -84,46 +84,35 @@ pub fn markdown_to_html_body_in(
 ) -> String {
     let (body, events) = parse_export_events(markdown, true, true, true);
     let mut budget = MAX_EMBED_TOTAL;
-    let events = events
-        .into_iter()
-        .map(|(event, range)| match (event, base_dir) {
-            (Event::InlineMath(tex), _) => (
-                Event::InlineHtml(CowStr::from(formula_html(&tex, false))),
-                range,
-            ),
-            (Event::DisplayMath(tex), _) => (
-                Event::InlineHtml(CowStr::from(formula_html(&tex, true))),
-                range,
-            ),
-            (
-                Event::Start(Tag::Link {
-                    link_type,
-                    dest_url,
-                    title,
-                    id,
-                }),
-                _,
-            ) if is_script_url(&dest_url) => (
-                Event::Start(Tag::Link {
-                    link_type,
-                    dest_url: CowStr::Borrowed("#"),
-                    title,
-                    id,
-                }),
-                range,
-            ),
-            (
-                Event::Start(Tag::Image {
-                    link_type,
-                    dest_url,
-                    title,
-                    id,
-                }),
-                Some(base),
-            ) => {
-                let scope = scope.unwrap_or(base);
-                let dest_url = embedded_image(&dest_url, base, scope, &mut budget)
-                    .map_or(dest_url, CowStr::from);
+    let events =
+        fold_math_fences(events)
+            .into_iter()
+            .map(|(event, range)| match (event, base_dir) {
+                (Event::InlineMath(tex), _) => (
+                    Event::InlineHtml(CowStr::from(formula_html(&tex, false))),
+                    range,
+                ),
+                (Event::DisplayMath(tex), _) => (
+                    Event::InlineHtml(CowStr::from(formula_html(&tex, true))),
+                    range,
+                ),
+                (
+                    Event::Start(Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }),
+                    _,
+                ) if is_script_url(&dest_url) => (
+                    Event::Start(Tag::Link {
+                        link_type,
+                        dest_url: CowStr::Borrowed("#"),
+                        title,
+                        id,
+                    }),
+                    range,
+                ),
                 (
                     Event::Start(Tag::Image {
                         link_type,
@@ -131,17 +120,54 @@ pub fn markdown_to_html_body_in(
                         title,
                         id,
                     }),
-                    range,
-                )
-            }
-            (event, _) => (event, range),
-        });
+                    Some(base),
+                ) => {
+                    let scope = scope.unwrap_or(base);
+                    let dest_url = embedded_image(&dest_url, base, scope, &mut budget)
+                        .map_or(dest_url, CowStr::from);
+                    (
+                        Event::Start(Tag::Image {
+                            link_type,
+                            dest_url,
+                            title,
+                            id,
+                        }),
+                        range,
+                    )
+                }
+                (event, _) => (event, range),
+            });
     let mut html_output = String::new();
     html::push_html(
         &mut html_output,
         with_image_widths(body, events).into_iter(),
     );
     html_output
+}
+
+/// Each ` ```math ` block becomes one drawn display formula, as on GitHub.
+fn fold_math_fences(events: Vec<(Event<'_>, Range<usize>)>) -> Vec<(Event<'_>, Range<usize>)> {
+    use crate::markdown::math::is_math_fence;
+    let mut out = Vec::with_capacity(events.len());
+    let mut fence: Option<(String, Range<usize>)> = None;
+    for (event, range) in events {
+        match (event, fence.as_mut()) {
+            (Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))), None)
+                if is_math_fence(&info) =>
+            {
+                fence = Some((String::new(), range));
+            }
+            (Event::Text(text), Some((tex, _))) => tex.push_str(&text),
+            (Event::End(TagEnd::CodeBlock), Some(_)) => {
+                if let Some((tex, start)) = fence.take() {
+                    let html = format!("{}\n", formula_html(&tex, true));
+                    out.push((Event::Html(CowStr::from(html)), start));
+                }
+            }
+            (event, _) => out.push((event, range)),
+        }
+    }
+    out
 }
 
 /// A formula as an SVG picture sized in `em`, so it scales with the page's
@@ -880,6 +906,30 @@ mod tests {
         );
         assert!(html.contains("aria-label=\"x&lt;y\""), "{html}");
         assert!(!html.contains("x<y"), "source is escaped: {html}");
+    }
+
+    #[test]
+    fn html_export_follows_the_dollar_rules() {
+        let html = markdown_to_html_body("It costs $5 and $10, or $x$5 each.\n");
+        assert!(!html.contains("<svg"), "{html}");
+        assert!(html.contains("$5 and $10, or $x$5 each."), "{html}");
+    }
+
+    #[test]
+    fn html_export_draws_math_code_blocks() {
+        let html = markdown_to_html_body("Before\n\n```math\n\\int_0^1 x\\,dx\n```\n\nAfter\n");
+        assert!(
+            html.contains("<span class=\"math math-display\"><svg"),
+            "{html}"
+        );
+        assert!(!html.contains("<pre"), "{html}");
+        assert!(html.contains("<p>After</p>"), "{html}");
+        // Other code blocks stay code.
+        let code = markdown_to_html_body("```rust\nlet x = 1;\n```\n");
+        assert!(code.contains("<pre"), "{code}");
+        // A broken one keeps its source.
+        let bad = markdown_to_html_body("```math\n\\frac{a}\n```\n");
+        assert!(bad.contains("math-error"), "{bad}");
     }
 
     #[test]

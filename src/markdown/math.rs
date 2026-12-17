@@ -15,6 +15,21 @@ use ratex_types::{Color, DisplayList, MathStyle};
 /// pair around prose, and laying one out would cost more than it is worth.
 pub const MAX_FORMULA_BYTES: usize = 2000;
 
+/// Whether a `$x$` formula really ends at its closing `$`, given the byte
+/// right after it. As in Pandoc and on GitHub, a closing `$` directly before
+/// a digit doesn't close, so `$5 and $10` stays text.
+pub fn closes_inline_math(next: Option<&u8>) -> bool {
+    !next.is_some_and(u8::is_ascii_digit)
+}
+
+/// Whether a code fence's info string marks a ` ```math ` block, whose
+/// content is one display formula (as on GitHub).
+pub fn is_math_fence(info: &str) -> bool {
+    info.split_whitespace()
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("math"))
+}
+
 /// Inline (`$x$`, text style) or display (`$$x$$`, display style).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MathMode {
@@ -206,6 +221,18 @@ impl MathRenderer for RatexRenderer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn math_fences_and_closing_dollars() {
+        assert!(is_math_fence("math"));
+        assert!(is_math_fence(" Math extra"));
+        assert!(!is_math_fence("mathematica"));
+        assert!(!is_math_fence(""));
+        assert!(closes_inline_math(None));
+        assert!(closes_inline_math(Some(&b' ')));
+        assert!(closes_inline_math(Some(&b'.')));
+        assert!(!closes_inline_math(Some(&b'7')));
+    }
+
     use super::*;
 
     /// Formulas people write in notes, from school algebra to proofs.

@@ -4339,6 +4339,13 @@ fn math_spans_follow_dollar_rules() {
     assert!(math_texts("It costs $5 and $10 today").is_empty());
     assert!(math_texts("Pay \\$5 or \\$6").is_empty());
     assert!(math_texts("a $ b $ c").is_empty());
+    // An opening `$` before a space and a closing `$` after one don't count.
+    assert!(math_texts("$x $").is_empty());
+    assert!(math_texts("$ x$").is_empty());
+    // A closing `$` right before a digit doesn't close.
+    assert!(math_texts("from $x$5 up").is_empty());
+    assert!(math_texts("between $5 and$10").is_empty());
+    assert_eq!(math_texts("$x$ 5 and $y$."), ["$x$", "$y$"]);
     // Code keeps its dollars.
     assert!(math_texts("run `echo $HOME$` now").is_empty());
     assert!(math_texts("```\n$x$\n```").is_empty());

@@ -3945,9 +3945,17 @@ pub(super) fn parse_inline_with_pulldown(
                     });
                 }
             }
-            pulldown_cmark::Event::InlineMath(_) | pulldown_cmark::Event::DisplayMath(_) => {
+            math @ (pulldown_cmark::Event::InlineMath(_)
+            | pulldown_cmark::Event::DisplayMath(_)) => {
                 if let Some(last_link) = link_stack.last_mut() {
                     last_link.inner_end = last_link.inner_end.max(abs_end);
+                }
+                // `$5 and $10` style text: a closing `$` right before a digit
+                // doesn't close a formula, so the pair stays plain text.
+                if matches!(math, pulldown_cmark::Event::InlineMath(_))
+                    && !crate::markdown::math::closes_inline_math(input.as_bytes().get(range.end))
+                {
+                    continue;
                 }
                 // A formula keeps its source visible (the editor draws it over
                 // a gap once rendered), so nothing inside it is markup: no

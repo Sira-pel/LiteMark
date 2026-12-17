@@ -418,7 +418,18 @@ pub(crate) fn parse_export_events<'a>(
     let options = export_pulldown_options(footnotes, math);
     let raw = Parser::new_ext(body, options).into_offset_iter();
     let normalized = normalize_strikethrough(body, raw);
-    let events = apply_highlights(body, normalized, emit_highlight_html);
+    let mut events = apply_highlights(body, normalized, emit_highlight_html);
+    if math {
+        // `$5 and $10`: a closing `$` right before a digit doesn't close a
+        // formula, as in the editor.
+        for (event, range) in &mut events {
+            if matches!(event, Event::InlineMath(_))
+                && !crate::markdown::math::closes_inline_math(body.as_bytes().get(range.end))
+            {
+                *event = Event::Text(CowStr::Borrowed(&body[range.clone()]));
+            }
+        }
+    }
     (body, events)
 }
 

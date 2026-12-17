@@ -123,10 +123,14 @@ fn a_formula_that_cannot_be_drawn_keeps_its_source() {
 
 #[std_test]
 fn dollars_in_code_and_prices_stay_text() {
-    let doc = "It costs $5 and $10.\n`$x$` stays code\n";
+    let doc = "It costs $5 and $10.\n`$x$` stays code\nfrom $x$5 up\n";
     let (view, mut cx) = harness(doc);
     place_caret(&view, &mut cx, doc.len());
     assert_eq!(row_at(&view, &cx, 0).0, "It costs $5 and $10.");
+    assert_eq!(
+        row_at(&view, &cx, doc.find("from").unwrap()).0,
+        "from $x$5 up"
+    );
     let code_row = row_at(&view, &cx, doc.find('`').unwrap()).0;
     assert!(code_row.contains("$x$"), "{code_row:?}");
 }
@@ -166,4 +170,76 @@ fn typing_inside_a_formula_draws_nothing_until_the_caret_leaves() {
     place_caret(&view, &mut cx, 0);
     view.read_with(&cx, |app, cx| assert_eq!(app.math_cache.read(cx).len(), 1));
     assert!(row_at(&view, &cx, 0).0.contains(FIGURE_SPACE));
+}
+
+fn has_row_at(view: &Entity<LiteMarkApp>, cx: &VisualTestContext, offset: usize) -> bool {
+    view.read_with(cx, |app, _| {
+        app.editor_paint
+            .borrow()
+            .rows
+            .iter()
+            .any(|r| r.byte_start() == offset)
+    })
+}
+
+#[std_test]
+fn a_math_code_block_is_one_formula_off_the_caret() {
+    let doc = "intro\n```math\n\\int_0^1 x\\,dx\n= \\frac{1}{2}\n```\nafter\n";
+    let open = doc.find("```math").unwrap();
+    let body = doc.find("\\int").unwrap();
+    let close = doc.rfind("```").unwrap();
+    let after = doc.find("after").unwrap();
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, 0);
+    let text_h = text_row_height(&view, &cx);
+
+    // The opening fence's row holds the formula; the rest of the block
+    // takes no room.
+    let (_, block_h) = row_at(&view, &cx, open);
+    assert!(block_h > text_h, "{block_h} vs {text_h}");
+    assert!(!has_row_at(&view, &cx, body));
+    assert!(!has_row_at(&view, &cx, close));
+    let row_top = |cx: &VisualTestContext, offset: usize| {
+        view.read_with(cx, |app, _| {
+            let paint = app.editor_paint.borrow();
+            let row = paint
+                .rows
+                .iter()
+                .find(|r| r.byte_start() == offset)
+                .expect("row");
+            f32::from(row.origin.y)
+        })
+    };
+    let gap = row_top(&cx, after) - row_top(&cx, open);
+    assert!(
+        (gap - block_h).abs() < 0.5,
+        "next line follows the formula: {gap} vs {block_h}"
+    );
+
+    // Caret inside the block: its source, line by line.
+    place_caret(&view, &mut cx, body + 2);
+    assert!(row_at(&view, &cx, body).0.contains("\\int_0^1"));
+    assert!(has_row_at(&view, &cx, close));
+
+    // Off the block again: the formula again.
+    place_caret(&view, &mut cx, doc.len());
+    assert_eq!(row_at(&view, &cx, open).1, block_h);
+    assert!(!has_row_at(&view, &cx, body));
+}
+
+#[std_test]
+fn other_code_blocks_and_broken_or_unclosed_math_blocks_stay_code() {
+    let doc = "```rust\nlet x = 1;\n```\n```math\n\\frac{a}\n```\ntext\n```math\nx^2\n";
+    let (view, mut cx) = harness(doc);
+    place_caret(&view, &mut cx, doc.find("text").unwrap());
+    assert!(row_at(&view, &cx, doc.find("let x").unwrap())
+        .0
+        .contains("let x = 1;"));
+    assert!(row_at(&view, &cx, doc.find("\\frac").unwrap())
+        .0
+        .contains("\\frac{a}"));
+    // No closing fence: the rest of the note is code, not a formula.
+    assert!(row_at(&view, &cx, doc.rfind("x^2").unwrap())
+        .0
+        .contains("x^2"));
 }

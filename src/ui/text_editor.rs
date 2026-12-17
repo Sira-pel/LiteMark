@@ -14,7 +14,7 @@ use gpui::*;
 use crate::markdown::image::{
     is_image_block, parse_image_line, parse_image_row, resolve_image_target, ImageLine, ImageTarget,
 };
-use crate::markdown::math::{lone_display_formula, split_formula, MathMode};
+use crate::markdown::math::{is_math_fence, lone_display_formula, split_formula, MathMode};
 use crate::markdown::{
     LineKind, LineRange, ParsedDocument, ResolvedLine, RowOffsetMap, StyledSegment,
     TableColumnAlign,
@@ -2511,6 +2511,103 @@ fn gutter_pad(editor_width: Pixels) -> Pixels {
     }
 }
 
+impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
+    /// The ```math blocks that `intervals` reach, with each interval widened
+    /// to start at its block's opening fence, and the formulas ready to draw
+    /// in place of their blocks. A block shows its source while the caret or
+    /// selection touches it, until its formula is drawn, and when it can't be.
+    fn math_fences_in(
+        &self,
+        intervals: Vec<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Vec<Range<usize>>, Vec<MathFence>) {
+        let blocks = &self.parsed.code_blocks;
+        if blocks.is_empty() {
+            return (intervals, Vec::new());
+        }
+        let lines = &self.parsed.lines;
+        let line_of = |offset: usize| lines.partition_point(|l| l.source_start() < offset);
+        let mut found: Vec<(Range<usize>, String)> = Vec::new();
+        {
+            let content = self.entity.read(cx).editor_content();
+            for iv in &intervals {
+                let (Some(first), Some(last)) =
+                    (lines.get(iv.start), lines.get(iv.end.saturating_sub(1)))
+                else {
+                    continue;
+                };
+                let (lo, hi) = (first.source_start(), last.source_end());
+                let from = blocks.partition_point(|(_, close)| (close.end as usize) < lo);
+                for (open, close) in &blocks[from..] {
+                    let (open, close) = (open.to_abs(0), close.to_abs(0));
+                    if open.start > hi {
+                        break;
+                    }
+                    let open_idx = line_of(open.start);
+                    let close_idx = line_of(close.start);
+                    if found.iter().any(|(l, _)| l.start == open_idx) {
+                        continue;
+                    }
+                    let (Some(open_line), Some(close_line)) =
+                        (lines.get(open_idx), lines.get(close_idx))
+                    else {
+                        continue;
+                    };
+                    let is_math = open_line.quote_depth == 0
+                        && matches!(open_line.kind(), LineKind::CodeFence { opening: true, .. })
+                        && open_line.fence_language(content).is_some_and(is_math_fence);
+                    // An unclosed fence runs to the end of the note: not a formula.
+                    let closed = close_idx > open_idx
+                        && matches!(
+                            close_line.kind(),
+                            LineKind::CodeFence { opening: false, .. }
+                        );
+                    let touched =
+                        self.selection.start <= close.end && self.selection.end >= open.start;
+                    if !is_math || !closed || touched {
+                        continue;
+                    }
+                    let Some(latex) = content.get(open.end..close.start) else {
+                        continue;
+                    };
+                    if latex.trim().is_empty() {
+                        continue;
+                    }
+                    found.push((open_idx..close_idx + 1, latex.to_owned()));
+                }
+            }
+        }
+        if found.is_empty() {
+            return (intervals, Vec::new());
+        }
+        let scale = window.scale_factor();
+        let mut fences = Vec::with_capacity(found.len());
+        let mut widened = intervals;
+        for (block_lines, latex) in found {
+            let key = MathKey::new(
+                &latex,
+                MathMode::Display,
+                f32::from(self.font_size) * MATH_EM_PER_FONT_SIZE * scale,
+                self.text_color,
+            );
+            let state = self
+                .math_cache
+                .update(cx, |cache, cx| cache.get(&key, scale, window, cx));
+            // Only a drawn block is widened: one that shows its source is laid
+            // out line by line like any code block.
+            if let MathState::Ready(image) = state {
+                widened.push(block_lines.clone());
+                fences.push(MathFence {
+                    lines: block_lines,
+                    image,
+                });
+            }
+        }
+        (merge_line_intervals(widened), fences)
+    }
+}
+
 impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
     type RequestLayoutState = ();
     type PrepaintState = Prepaint;
@@ -3267,6 +3364,10 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             }
         }
         let initial_intervals = merge_line_intervals(intervals);
+        // ```math blocks in reach, drawn as one formula while the caret is
+        // outside them. Their lines from the opening fence on are laid out
+        // together, so the formula shows even when only its end is in view.
+        let (initial_intervals, math_fences) = self.math_fences_in(initial_intervals, window, cx);
         let intervals = if self.parsed.meta.table_ranges.is_empty() {
             initial_intervals
         } else {
@@ -3463,6 +3564,41 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         line_kind,
                         LineKind::TableDelimiter | LineKind::SetextUnderline
                     ) {
+                        break 'line;
+                    }
+                    // A drawn ```math block: its opening fence's row shows the
+                    // formula and the block's other lines take no room.
+                    if let Some(fence) = math_fences.iter().find(|f| f.lines.contains(&line_idx)) {
+                        if line_idx == fence.lines.start {
+                            let (fit, row_h) = display_formula_box(
+                                &fence.image,
+                                content_width,
+                                self.font_size,
+                                self.font_size * 1.65,
+                            );
+                            math_paints.push((
+                                Bounds::new(
+                                    point(
+                                        base_x + (content_width - fit.width) * 0.5,
+                                        cur_y + (row_h - fit.height) * 0.5,
+                                    ),
+                                    fit,
+                                ),
+                                fence.image.image.clone(),
+                            ));
+                            rows.push(PaintRow {
+                                line_index: row_u32(line_idx),
+                                byte_start: row_u32(parsed_line.source_start()),
+                                byte_end: row_u32(parsed_line.source_end()),
+                                origin: point(base_x, cur_y),
+                                line_height: row_h,
+                                shaped: unshaped.clone(),
+                                offset_map: None,
+                                link_hits: None,
+                                cells: Box::default(),
+                            });
+                            cur_y += row_h;
+                        }
                         break 'line;
                     }
                     let (row_font_size, row_line_height, top_gap, indent_x) =
@@ -4229,16 +4365,13 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 self.math_cache.read(cx).peek(&key)
                             };
                             if let Some(MathState::Ready(img)) = state {
-                                let max_w = (content_width - px(8.0)).max(px(16.0));
-                                let fit = if img.size.width > max_w {
-                                    max_w / img.size.width
-                                } else {
-                                    1.0
-                                };
-                                let w = img.size.width * fit;
-                                let h = img.size.height * fit;
-                                let margin = row_font_size * 0.5;
-                                let row_h = (h + margin * 2.0).max(row_line_height);
+                                let (fit, row_h) = display_formula_box(
+                                    &img,
+                                    content_width,
+                                    row_font_size,
+                                    row_line_height,
+                                );
+                                let (w, h) = (fit.width, fit.height);
                                 if band.contains(cur_y, row_h) || near_anchor {
                                     let bounds = Bounds::new(
                                         point(
@@ -6325,6 +6458,32 @@ const MATH_EM_PER_FONT_SIZE: f32 = 1.1;
 /// The gap a drawn formula leaves in its line is made of these, which the
 /// editor never breaks a row at.
 const FIGURE_SPACE: char = '\u{2007}';
+
+/// A display formula's drawn size, shrunk to fit the text column, and the
+/// height of the row that holds it with half a line of room above and below.
+fn display_formula_box(
+    img: &MathImage,
+    content_width: Pixels,
+    font_size: Pixels,
+    line_height: Pixels,
+) -> (Size<Pixels>, Pixels) {
+    let max_w = (content_width - px(8.0)).max(px(16.0));
+    let fit = if img.size.width > max_w {
+        max_w / img.size.width
+    } else {
+        1.0
+    };
+    let drawn = size(img.size.width * fit, img.size.height * fit);
+    let row_h = (drawn.height + font_size).max(line_height);
+    (drawn, row_h)
+}
+
+/// A ```math block drawn as one formula this frame.
+struct MathFence {
+    /// From the opening fence's line through the closing fence's.
+    lines: Range<usize>,
+    image: MathImage,
+}
 
 /// An inline formula shrunk, if need be, to fit in its row.
 fn fit_inline_formula(img: MathImage, max_w: Pixels, max_h: Pixels) -> MathImage {
