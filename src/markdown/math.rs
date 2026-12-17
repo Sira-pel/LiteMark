@@ -264,6 +264,23 @@ mod tests {
         "\\xrightarrow{f}",
     ];
 
+    /// How long one formula takes to draw. Run with
+    /// `cargo test --release -- --ignored --nocapture time_to_draw_a_formula`.
+    #[test]
+    #[ignore]
+    fn time_to_draw_a_formula() {
+        let r = renderer();
+        let start = std::time::Instant::now();
+        let rounds = 20;
+        for _ in 0..rounds {
+            for latex in SAMPLES {
+                let _ = r.raster(latex, MathMode::Inline, 17.6, [0.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        let each = start.elapsed() / (rounds * SAMPLES.len()) as u32;
+        println!("one formula drawn in {each:?} on average");
+    }
+
     #[test]
     fn lone_display_formula_needs_the_whole_line() {
         assert_eq!(lone_display_formula("$$x^2$$"), Some("x^2"));
