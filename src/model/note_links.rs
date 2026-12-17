@@ -1011,6 +1011,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Wall-clock limit: flaky on slow CI runners. CI runs it on its own
+    // (allowed to fail). The plan's target is under 1 s for 5,000 notes.
+    #[test]
+    #[ignore = "timing"]
+    fn link_index_builds_fast_on_5000_notes() {
+        use std::fmt::Write;
+        use std::time::Instant;
+        let dir = std::env::temp_dir().join(format!("litemark-links-5k-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut notes = Vec::with_capacity(5000);
+        for i in 0..5000usize {
+            let folder = dir.join(format!("area {}", i / 100));
+            if i % 100 == 0 {
+                std::fs::create_dir_all(&folder).unwrap();
+            }
+            let mut text = format!("# Note {i}\n\n");
+            for line in 0..40usize {
+                let other = (i * 7 + line * 13) % 5000;
+                match line % 8 {
+                    0 => {
+                        let _ = writeln!(text, "See [[note {other}]] for the details.");
+                    }
+                    4 => {
+                        let _ = writeln!(
+                            text,
+                            "Also [this one](../area%20{}/note%20{other}.md), line {line}.",
+                            other / 100
+                        );
+                    }
+                    _ => {
+                        let _ = writeln!(
+                            text,
+                            "Plain text on line {line} of note {i}, nothing to link."
+                        );
+                    }
+                }
+            }
+            let path = folder.join(format!("note {i}.md"));
+            std::fs::write(&path, text).unwrap();
+            notes.push(path);
+        }
+        let read = |p: &Path| std::fs::read_to_string(p).ok();
+
+        let start = Instant::now();
+        let first = build_link_index(&notes, &HashMap::new(), &HashSet::new(), read);
+        let cold = start.elapsed();
+
+        let start = Instant::now();
+        let again = build_link_index(&notes, &first.sources, &HashSet::new(), read);
+        let warm = start.elapsed();
+
+        let target = normalize_path(&notes[7]);
+        let start = Instant::now();
+        let back = again.backlinks(&target).len();
+        let lookup = start.elapsed();
+        eprintln!(
+            "5,000 notes: first build {cold:?}, rebuild {warm:?}, backlinks {lookup:?} ({back})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(back > 0);
+        let max_ms = if cfg!(debug_assertions) {
+            10_000
+        } else {
+            1_000
+        };
+        assert!(cold.as_millis() < max_ms, "first build took {cold:?}");
+        assert!(warm < cold, "a rebuild with nothing changed reads no notes");
+        assert!(lookup.as_millis() < 50, "backlinks took {lookup:?}");
+    }
+
     #[test]
     fn finds_the_wiki_link_under_a_click() {
         let text = "a\nsee [[Plan#Next steps|the plan]] and [[Other]]\nz";
