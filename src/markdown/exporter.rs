@@ -936,5 +936,9 @@ mod tests {
     fn text_exports_keep_formula_source() {
         let plain = export_to_plaintext("Area $\\pi r^2$ here.");
         assert!(plain.contains("$\\pi r^2$"), "{plain}");
+        for text in ["See $a*b*c$", "$$x==y==z$$", r"$a\*b$", "$x_{i} + y_{i}$"] {
+            assert_eq!(export_to_plaintext(text).trim(), text);
+        }
+        assert_eq!(export_to_plaintext("*See* $a*b*c$").trim(), "See $a*b*c$");
     }
 }

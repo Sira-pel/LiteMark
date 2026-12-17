@@ -385,12 +385,10 @@ pub(crate) fn apply_highlights<'a>(
 }
 
 /// Standard `pulldown-cmark` options for LiteMark's export pipelines.
-pub(crate) fn export_pulldown_options(footnotes: bool, math: bool) -> Options {
+pub(crate) fn export_pulldown_options(footnotes: bool) -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
-    if math {
-        options.insert(Options::ENABLE_MATH);
-    }
+    options.insert(Options::ENABLE_MATH);
     if footnotes {
         options.insert(Options::ENABLE_FOOTNOTES);
     }
@@ -406,28 +404,31 @@ pub(crate) fn export_pulldown_options(footnotes: bool, math: bool) -> Options {
 /// Returns `(body_without_frontmatter, events)` where every event's byte range
 /// indexes into `body_without_frontmatter`.
 ///
-/// With `math`, `$...$` and `$$...$$` come out as math events; without it
-/// they stay text, as plain-text and PDF export show formulas.
+/// Parse formulas in every format to protect their contents from Markdown.
+/// Only HTML renders the math events. Other formats keep the source text.
 pub(crate) fn parse_export_events<'a>(
     markdown: &'a str,
     footnotes: bool,
     emit_highlight_html: bool,
-    math: bool,
+    render_math: bool,
 ) -> (&'a str, Vec<(Event<'a>, Range<usize>)>) {
     let body = strip_frontmatter(markdown);
-    let options = export_pulldown_options(footnotes, math);
+    let options = export_pulldown_options(footnotes);
     let raw = Parser::new_ext(body, options).into_offset_iter();
     let normalized = normalize_strikethrough(body, raw);
     let mut events = apply_highlights(body, normalized, emit_highlight_html);
-    if math {
-        // `$5 and $10`: a closing `$` right before a digit doesn't close a
-        // formula, as in the editor.
-        for (event, range) in &mut events {
-            if matches!(event, Event::InlineMath(_))
-                && !crate::markdown::math::closes_inline_math(body.as_bytes().get(range.end))
-            {
-                *event = Event::Text(CowStr::Borrowed(&body[range.clone()]));
+    // Convert after processing markup so even `*` and `==` stay literal.
+    for (event, range) in &mut events {
+        let literal = match event {
+            Event::InlineMath(_) => {
+                !render_math
+                    || !crate::markdown::math::closes_inline_math(body.as_bytes().get(range.end))
             }
+            Event::DisplayMath(_) => !render_math,
+            _ => false,
+        };
+        if literal {
+            *event = Event::Text(CowStr::Borrowed(&body[range.clone()]));
         }
     }
     (body, events)
