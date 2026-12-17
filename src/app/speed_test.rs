@@ -58,8 +58,59 @@ enum Step {
     Searching { term: String, shown: bool },
     SearchCleanup { term: String, shown: bool },
     ToEnd,
-    Typing { typed: usize, original_len: usize },
+    Typing(SpeedTyping),
     Finished,
+}
+
+/// The tour appends one ASCII character per frame. Never undo across an
+/// intervening edit or merge the first character into the user's undo group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SpeedTyping {
+    tab_id: String,
+    revision: u64,
+    original_len: usize,
+    was_modified: bool,
+    typed: usize,
+}
+
+impl SpeedTyping {
+    fn start(tab: &mut DocumentTab) -> Self {
+        tab.place(tab.content.len(), false);
+        tab.seal_history();
+        Self {
+            tab_id: tab.id.clone(),
+            revision: tab.revision,
+            original_len: tab.content.len(),
+            was_modified: tab.is_modified,
+            typed: 0,
+        }
+    }
+
+    fn uninterrupted(&self, tab: &DocumentTab) -> bool {
+        let end = self.original_len + self.typed;
+        tab.id == self.tab_id
+            && tab.revision == self.revision.wrapping_add(self.typed as u64)
+            && tab.content.len() == end
+            && tab.selection_range() == (end..end)
+            && tab.marked_range.is_none()
+            && tab.is_modified == (self.was_modified || self.typed > 0)
+    }
+
+    fn undo(&self, tab: &mut DocumentTab) -> bool {
+        if !self.uninterrupted(tab) {
+            return false;
+        }
+        while tab.content.len() > self.original_len {
+            if !tab.undo() {
+                return false;
+            }
+        }
+        if tab.content.len() != self.original_len {
+            return false;
+        }
+        tab.is_modified = self.was_modified;
+        true
+    }
 }
 
 impl Step {
@@ -71,7 +122,7 @@ impl Step {
             Step::Switching { .. } => STEPS[3],
             Step::Outline { .. } => STEPS[4],
             Step::Searching { .. } | Step::SearchCleanup { .. } => STEPS[5],
-            Step::ToEnd | Step::Typing { .. } => STEPS[6],
+            Step::ToEnd | Step::Typing(_) => STEPS[6],
             Step::Finished => "Done",
         }
     }
@@ -207,7 +258,8 @@ impl LiteMarkApp {
             match bench::write_new_note(&path, note.as_bytes()) {
                 Ok(()) => Ok((dir, path, shape, generated)),
                 Err(err) => {
-                    bench::remove_note_dir(&dir);
+                    // Creation may have failed because the file already existed.
+                    let _ = std::fs::remove_dir(&dir);
                     Err(err)
                 }
             }
@@ -547,32 +599,45 @@ impl LiteMarkApp {
                 next = Step::ToEnd;
             }
             Step::ToEnd => {
-                let original_len = self.active_tab().map_or(0, |tab| tab.content.len());
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.place(original_len, false);
-                }
+                let Some(tab) = self.active_tab_mut() else {
+                    return;
+                };
+                next = Step::Typing(SpeedTyping::start(tab));
                 self.scroll_caret_to_top();
                 pending = Some((Measure::Untimed, now));
-                next = Step::Typing {
-                    typed: 0,
-                    original_len,
-                };
             }
-            Step::Typing {
-                typed,
-                original_len,
-            } => {
-                if typed < TYPED_CHARS {
-                    let at = typed % TYPED_TEXT.len();
+            Step::Typing(mut typing) => {
+                let interrupted = "The speed test stopped because typing was interrupted.";
+                if typing.typed < TYPED_CHARS {
+                    if !self
+                        .active_tab()
+                        .is_some_and(|tab| typing.uninterrupted(tab))
+                        || self.input_blocked()
+                        || self.text_field_focused(window, cx)
+                        || self.line_field_for_focus().is_some()
+                    {
+                        self.fail_speed_test(interrupted, cx);
+                        return;
+                    }
+                    let at = typing.typed % TYPED_TEXT.len();
                     self.replace_text_in_range(None, &TYPED_TEXT[at..at + 1], window, cx);
+                    typing.typed += 1;
+                    // A blocked input must not leave a slot for a user's next
+                    // keystroke to be counted (and later undone) by the tour.
+                    if !self
+                        .active_tab()
+                        .is_some_and(|tab| typing.uninterrupted(tab))
+                    {
+                        self.fail_speed_test(interrupted, cx);
+                        return;
+                    }
                     pending = Some((Measure::Typing, now));
-                    next = Step::Typing {
-                        typed: typed + 1,
-                        original_len,
-                    };
-                } else {
-                    self.undo_speed_typing(original_len);
+                    next = Step::Typing(typing);
+                } else if self.active_tab_mut().is_some_and(|tab| typing.undo(tab)) {
                     next = Step::Finished;
+                } else {
+                    self.fail_speed_test(interrupted, cx);
+                    return;
                 }
             }
             Step::Finished => {
@@ -636,22 +701,6 @@ impl LiteMarkApp {
         self.active_tab()
             .and_then(|tab| tab.file_path.as_deref())
             .is_some_and(|path| path == tour.note_path)
-    }
-
-    /// Takes the typed characters back out, so the note is as generated.
-    fn undo_speed_typing(&mut self, original_len: usize) {
-        if let Some(tab) = self.active_tab_mut() {
-            let mut guard = 0;
-            while tab.content.len() > original_len && guard < TYPED_CHARS * 2 {
-                if !tab.undo() {
-                    break;
-                }
-                guard += 1;
-            }
-            if tab.content.len() == original_len {
-                tab.is_modified = false;
-            }
-        }
     }
 
     fn finish_speed_test(&mut self, cx: &mut Context<Self>) {
@@ -992,4 +1041,49 @@ pub(crate) fn render_speed_results_modal(
                         ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::core::prelude::v1::test as std_test;
+
+    fn sample_tab() -> DocumentTab {
+        DocumentTab::new(
+            "test".into(),
+            "test.md".into(),
+            "Original".into(),
+            None,
+            None,
+        )
+    }
+
+    #[std_test]
+    fn speed_typing_does_not_mark_user_edits_saved_or_undo_them() {
+        let mut tab = sample_tab();
+        tab.edit(8..8, "x");
+        let mut typing = SpeedTyping::start(&mut tab);
+        tab.edit(9..9, "T");
+        typing.typed += 1;
+        assert!(typing.undo(&mut tab));
+        assert_eq!(tab.content, "Originalx");
+        assert!(tab.is_modified);
+        assert!(tab.undo());
+        assert_eq!(tab.content, "Original");
+    }
+
+    #[std_test]
+    fn intervening_edit_or_caret_move_stops_speed_typing() {
+        let mut tab = sample_tab();
+        let mut typing = SpeedTyping::start(&mut tab);
+        tab.edit(8..8, "T");
+        typing.typed += 1;
+        tab.place(0, false);
+        assert!(!typing.uninterrupted(&tab));
+        tab.edit(0..1, "X");
+        tab.place(9, false);
+        assert!(!typing.undo(&mut tab));
+        assert_eq!(tab.content, "XriginalT");
+        assert!(tab.is_modified);
+    }
 }

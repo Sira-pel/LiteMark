@@ -71,7 +71,12 @@ pub fn write_new_note(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(path)?;
-    file.write_all(bytes)
+    if let Err(err) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// True for the generated note, so it stays out of the reopened tabs and the
@@ -85,9 +90,11 @@ pub fn is_test_note(path: &Path) -> bool {
             .is_some_and(|dir| dir.starts_with(DIR_PREFIX))
 }
 
-/// Removes a run's folder and the note in it, if they are there.
+/// A user may have saved a copy alongside the generated note. Only delete
+/// our note and remove the directory if it is empty.
 pub fn remove_note_dir(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_file(note_path_in(dir));
+    let _ = std::fs::remove_dir(dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -831,6 +838,23 @@ mod tests {
         remove_note_dir(&a);
         assert!(!a.exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[std_test]
+    fn cleanup_preserves_other_files() {
+        let dir = create_run_dir(&std::env::temp_dir()).unwrap();
+        let note = note_path_in(&dir);
+        write_new_note(&note, b"generated").unwrap();
+        let copy = dir.join("My saved copy.md");
+        std::fs::write(&copy, "keep me").unwrap();
+        remove_note_dir(&dir);
+        assert!(!note.exists());
+        assert_eq!(
+            std::fs::read_to_string(&copy).ok().as_deref(),
+            Some("keep me")
+        );
+        std::fs::remove_file(copy).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[std_test]
