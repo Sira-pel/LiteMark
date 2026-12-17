@@ -84,6 +84,29 @@ fn an_inline_formula_is_drawn_off_the_caret_and_shown_as_source_on_it() {
 }
 
 #[std_test]
+fn formula_link_keeps_its_target_when_drawn_and_when_editing() {
+    let doc = "See [$x^2$](other.md) here.";
+    let start = doc.find('$').unwrap();
+    let end = doc.rfind('$').unwrap() + 1;
+    let (view, mut cx) = harness(doc);
+    for caret in [0, start + 1] {
+        place_caret(&view, &mut cx, caret);
+        assert_eq!(row_at(&view, &cx, 0).0.contains(FIGURE_SPACE), caret == 0);
+        view.read_with(&cx, |app, _| {
+            let paint = app.editor_paint.borrow();
+            // A click on a drawn formula snaps to either edge of its gap.
+            for offset in [start, start + 1, end] {
+                assert_eq!(
+                    crate::ui::text_editor::link_for_offset(&paint, offset).as_deref(),
+                    Some("other.md")
+                );
+            }
+            assert_eq!(crate::ui::text_editor::link_for_offset(&paint, 0), None);
+        });
+    }
+}
+
+#[std_test]
 fn a_lone_display_formula_becomes_a_block_off_the_caret() {
     let doc = "intro\n$$\\sum_{i=1}^{n} \\frac{1}{i^2}$$\nafter\n";
     let start = doc.find("$$").unwrap();

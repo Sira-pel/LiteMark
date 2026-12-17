@@ -4055,7 +4055,7 @@ pub(super) fn parse_inline_with_pulldown(
                         highlight: false,
                         code: false,
                         math: true,
-                        link_url: None,
+                        link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                     });
                 }
             }

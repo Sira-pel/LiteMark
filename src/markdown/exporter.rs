@@ -84,35 +84,46 @@ pub fn markdown_to_html_body_in(
 ) -> String {
     let (body, events) = parse_export_events(markdown, true, true, true);
     let mut budget = MAX_EMBED_TOTAL;
-    let events =
-        fold_math_fences(events)
-            .into_iter()
-            .map(|(event, range)| match (event, base_dir) {
-                (Event::InlineMath(tex), _) => (
-                    Event::InlineHtml(CowStr::from(formula_html(&tex, false))),
-                    range,
-                ),
-                (Event::DisplayMath(tex), _) => (
-                    Event::InlineHtml(CowStr::from(formula_html(&tex, true))),
-                    range,
-                ),
-                (
-                    Event::Start(Tag::Link {
-                        link_type,
-                        dest_url,
-                        title,
-                        id,
-                    }),
-                    _,
-                ) if is_script_url(&dest_url) => (
-                    Event::Start(Tag::Link {
-                        link_type,
-                        dest_url: CowStr::Borrowed("#"),
-                        title,
-                        id,
-                    }),
-                    range,
-                ),
+    let events = fold_math_fences(body, events)
+        .into_iter()
+        .map(|(event, range)| match (event, base_dir) {
+            (Event::InlineMath(tex), _) => (
+                Event::InlineHtml(CowStr::from(formula_html(&tex, false))),
+                range,
+            ),
+            (Event::DisplayMath(tex), _) => (
+                Event::InlineHtml(CowStr::from(formula_html(&tex, true))),
+                range,
+            ),
+            (
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }),
+                _,
+            ) if is_script_url(&dest_url) => (
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url: CowStr::Borrowed("#"),
+                    title,
+                    id,
+                }),
+                range,
+            ),
+            (
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }),
+                Some(base),
+            ) => {
+                let scope = scope.unwrap_or(base);
+                let dest_url = embedded_image(&dest_url, base, scope, &mut budget)
+                    .map_or(dest_url, CowStr::from);
                 (
                     Event::Start(Tag::Image {
                         link_type,
@@ -120,23 +131,11 @@ pub fn markdown_to_html_body_in(
                         title,
                         id,
                     }),
-                    Some(base),
-                ) => {
-                    let scope = scope.unwrap_or(base);
-                    let dest_url = embedded_image(&dest_url, base, scope, &mut budget)
-                        .map_or(dest_url, CowStr::from);
-                    (
-                        Event::Start(Tag::Image {
-                            link_type,
-                            dest_url,
-                            title,
-                            id,
-                        }),
-                        range,
-                    )
-                }
-                (event, _) => (event, range),
-            });
+                    range,
+                )
+            }
+            (event, _) => (event, range),
+        });
     let mut html_output = String::new();
     html::push_html(
         &mut html_output,
@@ -145,27 +144,47 @@ pub fn markdown_to_html_body_in(
     html_output
 }
 
-/// Each ` ```math ` block becomes one drawn display formula, as on GitHub.
-fn fold_math_fences(events: Vec<(Event<'_>, Range<usize>)>) -> Vec<(Event<'_>, Range<usize>)> {
+/// Only explicitly closed math fences become display formulas. The parser
+/// emits a CodeBlock end at EOF or the end of a container too.
+fn fold_math_fences<'a>(
+    body: &str,
+    events: Vec<(Event<'a>, Range<usize>)>,
+) -> Vec<(Event<'a>, Range<usize>)> {
     use crate::markdown::math::is_math_fence;
-    let mut out = Vec::with_capacity(events.len());
-    let mut fence: Option<(String, Range<usize>)> = None;
+    let mut out: Vec<(Event<'a>, Range<usize>)> = Vec::with_capacity(events.len());
+    let mut math_start = None;
     for (event, range) in events {
-        match (event, fence.as_mut()) {
-            (Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))), None)
-                if is_math_fence(&info) =>
-            {
-                fence = Some((String::new(), range));
+        match &event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if is_math_fence(info) => {
+                math_start = Some(out.len());
             }
-            (Event::Text(text), Some((tex, _))) => tex.push_str(&text),
-            (Event::End(TagEnd::CodeBlock), Some(_)) => {
-                if let Some((tex, start)) = fence.take() {
-                    let html = format!("{}\n", formula_html(&tex, true));
-                    out.push((Event::Html(CowStr::from(html)), start));
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(start) = math_start.take() {
+                    // A real closer is outside the code text. This also excludes
+                    // short, mismatched or over-indented fences parsed as text.
+                    let tail = match out.last() {
+                        Some((Event::Text(_), last)) => &body[last.end..range.end],
+                        _ => body[range.clone()]
+                            .split_once('\n')
+                            .map_or("", |(_, rest)| rest),
+                    }
+                    .trim_end();
+                    if tail.ends_with("```") || tail.ends_with("~~~") {
+                        let mut tex = String::new();
+                        for (part, _) in out.drain(start..) {
+                            if let Event::Text(text) = part {
+                                tex.push_str(&text);
+                            }
+                        }
+                        let html = format!("{}\n", formula_html(&tex, true));
+                        out.push((Event::Html(CowStr::from(html)), range));
+                        continue;
+                    }
                 }
             }
-            (event, _) => out.push((event, range)),
+            _ => {}
         }
+        out.push((event, range));
     }
     out
 }
@@ -930,6 +949,34 @@ mod tests {
         // A broken one keeps its source.
         let bad = markdown_to_html_body("```math\n\\frac{a}\n```\n");
         assert!(bad.contains("math-error"), "{bad}");
+    }
+
+    #[test]
+    fn html_requires_a_closing_math_fence() {
+        for text in [
+            "```math",
+            "```math\nx^2",
+            "```math\nx^2\n",
+            "````math\nx^2\n```",
+            "```math\nx^2\n    ```",
+            "~~~math\nx^2\n```",
+            "> ```math\n> x^2\n\nafter",
+        ] {
+            let html = markdown_to_html_body(text);
+            assert!(
+                html.contains("<pre><code class=\"language-math\">"),
+                "{text:?}: {html}"
+            );
+            assert!(!html.contains("<svg"), "{html}");
+        }
+        for text in [
+            "```math\nx^2\n```",
+            "~~~math\r\nx^2\r\n~~~~  \r\n",
+            "> ```math\n> x^2\n> ```",
+        ] {
+            let html = markdown_to_html_body(text);
+            assert!(html.contains("<svg"), "{text:?}: {html}");
+        }
     }
 
     #[test]
