@@ -628,6 +628,19 @@ pub fn normalize_path(path: &Path) -> PathBuf {
                 Some(Component::RootDir | Component::Prefix(_)) => {}
                 None | Some(Component::ParentDir | Component::CurDir) => out.push(".."),
             },
+            // `PathBuf::push` would read a name like `a:b.md` as a Windows
+            // drive and drop everything before it, so a name is appended
+            // after a separator by hand.
+            Component::Normal(name) => {
+                let ends_with_separator = out
+                    .as_os_str()
+                    .to_string_lossy()
+                    .ends_with(std::path::is_separator);
+                if !out.as_os_str().is_empty() && !ends_with_separator {
+                    out.as_mut_os_string().push(std::path::MAIN_SEPARATOR_STR);
+                }
+                out.as_mut_os_string().push(name);
+            }
             other => out.push(other.as_os_str()),
         }
     }
