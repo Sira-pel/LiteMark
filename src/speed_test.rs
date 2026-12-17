@@ -343,6 +343,10 @@ const METER_FRAMES: usize = 120;
 pub struct FrameMeter {
     /// `(began, work)` for the last [`METER_FRAMES`] frames, oldest first.
     frames: std::collections::VecDeque<(Instant, Duration)>,
+    /// Starts of the frames of about the last second, oldest first, for the
+    /// frame rate: kept apart from `frames`, whose cap would hold the rate
+    /// at 120 on a faster screen.
+    recent: std::collections::VecDeque<Instant>,
     /// Start of the frame being built, if it hasn't painted yet.
     open: Option<Instant>,
 }
@@ -360,6 +364,14 @@ impl FrameMeter {
             self.frames.pop_front();
         }
         self.frames.push_back((began, work));
+        while self
+            .recent
+            .front()
+            .is_some_and(|&at| began.saturating_duration_since(at) > Duration::from_secs(1))
+        {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(began);
         Some(work)
     }
 
@@ -375,12 +387,10 @@ impl FrameMeter {
     /// Frames drawn in the second before `now`. It counts real redraws, so
     /// an idle window reads low.
     pub fn frames_per_second(&self, now: Instant) -> usize {
-        self.frames
+        self.recent
             .iter()
             .rev()
-            .take_while(|&&(began, _)| {
-                now.saturating_duration_since(began) <= Duration::from_secs(1)
-            })
+            .take_while(|&&began| now.saturating_duration_since(began) <= Duration::from_secs(1))
             .count()
     }
 }
@@ -882,6 +892,21 @@ mod tests {
         // Frames began every 10 ms: about 100 in the last second.
         let fps = meter.frames_per_second(t0 + Duration::from_millis(1990));
         assert!((99..=101).contains(&fps), "{fps}");
+    }
+
+    #[std_test]
+    fn meter_reads_rates_over_120_fps() {
+        let mut meter = FrameMeter::default();
+        let t0 = Instant::now();
+        // A 240 Hz screen: a frame every 4,166 µs for two seconds.
+        for i in 0..480u64 {
+            let began = t0 + Duration::from_micros(i * 4_166);
+            meter.begin(began);
+            meter.end(began + Duration::from_millis(1));
+        }
+        let fps = meter.frames_per_second(t0 + Duration::from_micros(479 * 4_166));
+        assert!((239..=241).contains(&fps), "{fps}");
+        assert!(meter.recent.len() <= 242, "{}", meter.recent.len());
     }
 
     #[std_test]

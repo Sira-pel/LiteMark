@@ -73,12 +73,31 @@ struct Pending {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
     Generating,
-    Opening { requested: Instant },
-    Scrolling { frame: usize },
-    Switching { done: usize },
-    Outline { targets: Vec<usize>, next: usize },
-    Searching { term: String, shown: bool },
-    SearchCleanup { term: String, shown: bool },
+    Opening {
+        requested: Instant,
+    },
+    Scrolling {
+        frame: usize,
+    },
+    Switching {
+        done: usize,
+    },
+    Outline {
+        targets: Vec<usize>,
+        next: usize,
+    },
+    /// The find bar's term, whether it showed and its Match Case, to put
+    /// back after the timed search.
+    Searching {
+        term: String,
+        shown: bool,
+        case: bool,
+    },
+    SearchCleanup {
+        term: String,
+        shown: bool,
+        case: bool,
+    },
     ToEnd,
     Typing(SpeedTyping),
     Finished,
@@ -454,9 +473,10 @@ impl LiteMarkApp {
                     }
                     self.refresh_find();
                 }
-                Step::SearchCleanup { term, shown } => {
+                Step::SearchCleanup { term, shown, case } => {
                     self.find_term = term.clone();
                     self.show_find_replace = *shown;
+                    self.match_case = *case;
                     self.find_hits_key = None;
                     self.refresh_find();
                 }
@@ -674,15 +694,19 @@ impl LiteMarkApp {
                     next = Step::Searching {
                         term: std::mem::take(&mut self.find_term),
                         shown: self.show_find_replace,
+                        case: self.match_case,
                     };
                     if let Step::Searching { term, .. } = &next {
                         self.find_term = term.clone();
                     }
                 }
             }
-            Step::Searching { term, shown } => {
+            Step::Searching { term, shown, case } => {
                 self.find_term = SEARCH_WORD.to_string();
                 self.show_find_replace = true;
+                // Every run searches the same way, whatever the user's
+                // Match Case, so hit counts and times compare.
+                self.match_case = false;
                 self.find_hits_key = None;
                 self.find_index = None;
                 self.refresh_find();
@@ -692,11 +716,12 @@ impl LiteMarkApp {
                     tour.results.search_hits = hits;
                 }
                 pending = Some((Measure::Search, now));
-                next = Step::SearchCleanup { term, shown };
+                next = Step::SearchCleanup { term, shown, case };
             }
-            Step::SearchCleanup { term, shown } => {
+            Step::SearchCleanup { term, shown, case } => {
                 self.find_term = term;
                 self.show_find_replace = shown;
+                self.match_case = case;
                 self.find_hits_key = None;
                 self.refresh_find();
                 self.field_focus = TextInput::Editor;
@@ -740,6 +765,9 @@ impl LiteMarkApp {
                     pending = Some((Measure::Typing, now));
                     next = Step::Typing(typing);
                 } else if self.active_tab_mut().is_some_and(|tab| typing.undo(tab)) {
+                    // The undo shrank the note behind the find bar's back.
+                    self.find_hits_key = None;
+                    self.refresh_find();
                     next = Step::Finished;
                 } else {
                     self.fail_speed_test(interrupted, cx);
@@ -1470,6 +1498,7 @@ mod tests {
                     Step::SearchCleanup {
                         term: "previous-query".into(),
                         shown: false,
+                        case: true,
                     },
                     3,
                     PathBuf::new(),
@@ -1478,9 +1507,11 @@ mod tests {
             };
             app.speed_probe = Some(Rc::new(RefCell::new(probe)));
 
+            app.match_case = false;
             app.end_speed_test();
             assert_eq!(app.find_term, "previous-query");
             assert!(!app.show_find_replace);
+            assert!(app.match_case);
         });
     }
 }
