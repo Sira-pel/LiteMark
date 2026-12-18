@@ -9,16 +9,22 @@ use std::num::NonZeroU8;
 /// per-checkpoint heap allocations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct OpenFence {
-    len: u16,
-    indent: u16,
+    /// Full run length: a closer must be at least this long, at any size.
+    len: u32,
     list_col: u16,
     pub(super) quote_depth: u8,
-    /// Low 7 bits: `` ` `` or `~` (always non-zero). Bit 7: `strict` flag.
-    marker_strict: NonZeroU8,
+    /// Bit 7: always set (the niche). Bit 6: `strict`. Bit 5: `~` (else
+    /// `` ` ``). Bits 0..=4: indent, which a fence keeps within 0..=3.
+    flags: NonZeroU8,
 }
 
 const _: () = assert!(std::mem::size_of::<OpenFence>() == 8);
 const _: () = assert!(std::mem::size_of::<Option<OpenFence>>() == 8);
+
+const FENCE_SET: u8 = 0x80;
+const FENCE_STRICT: u8 = 0x40;
+const FENCE_TILDE: u8 = 0x20;
+const FENCE_INDENT: u8 = 0x1F;
 
 impl OpenFence {
     #[inline]
@@ -30,24 +36,35 @@ impl OpenFence {
         quote_depth: u8,
         list_col: usize,
     ) -> Self {
-        let raw = (marker & 0x7F) | if strict { 0x80 } else { 0 };
+        debug_assert!(marker == b'`' || marker == b'~');
+        debug_assert!(indent <= 3, "a fence opener is indented at most 3 columns");
+        let mut flags = FENCE_SET | (indent.min(FENCE_INDENT as usize) as u8);
+        if strict {
+            flags |= FENCE_STRICT;
+        }
+        if marker == b'~' {
+            flags |= FENCE_TILDE;
+        }
         Self {
-            len: len.min(u16::MAX as usize) as u16,
-            indent: indent.min(u16::MAX as usize) as u16,
+            len: len.min(u32::MAX as usize) as u32,
             list_col: list_col.min(u16::MAX as usize) as u16,
             quote_depth,
-            marker_strict: NonZeroU8::new(raw).expect("fence marker is non-zero"),
+            flags: NonZeroU8::new(flags).expect("FENCE_SET is non-zero"),
         }
     }
 
     #[inline]
     pub(super) const fn strict(self) -> bool {
-        (self.marker_strict.get() & 0x80) != 0
+        (self.flags.get() & FENCE_STRICT) != 0
     }
 
     #[inline]
     pub(super) const fn marker(self) -> u8 {
-        self.marker_strict.get() & 0x7F
+        if (self.flags.get() & FENCE_TILDE) != 0 {
+            b'~'
+        } else {
+            b'`'
+        }
     }
 
     #[inline]
@@ -57,7 +74,7 @@ impl OpenFence {
 
     #[inline]
     pub(super) const fn indent(self) -> usize {
-        self.indent as usize
+        (self.flags.get() & FENCE_INDENT) as usize
     }
 
     #[inline]

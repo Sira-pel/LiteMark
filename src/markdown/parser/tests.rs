@@ -4635,3 +4635,25 @@ fn quoted_list_fences_stop_at_dedent_and_reparse_after_an_edit() {
     assert_eq!(doc.code_blocks, fresh.code_blocks);
     assert_eq!(doc.lines[2].kind(), LineKind::Blockquote);
 }
+
+#[test]
+fn a_fence_longer_than_u16_max_is_not_closed_by_a_shorter_run() {
+    // A closing run must be at least as long as the opener, even past 65,535.
+    let open = "`".repeat(70_000);
+    let short = "`".repeat(66_000);
+    let text = format!("{open}\ncode\n{short}\nstill code\n{open}\nafter\n");
+    let doc = parse_document(&text);
+    let kinds: Vec<LineKind> = doc.lines.iter().map(|l| l.kind()).collect();
+    assert!(matches!(
+        kinds[0],
+        LineKind::CodeFence { opening: true, .. }
+    ));
+    assert_eq!(kinds[1], LineKind::CodeLine);
+    assert_eq!(kinds[2], LineKind::CodeLine);
+    assert_eq!(kinds[3], LineKind::CodeLine);
+    assert!(matches!(
+        kinds[4],
+        LineKind::CodeFence { opening: false, .. }
+    ));
+    assert_eq!(kinds[5], LineKind::Paragraph);
+}
