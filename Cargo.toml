@@ -18,6 +18,13 @@ gpui = { version = "=0.2.2" }
 rust-embed = { version = "8.5", features = ["include-exclude"] }
 rfd = "0.15"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+# Math formulas (KaTeX syntax), pure Rust. Pinned: a new RaTeX version can move
+# glyphs, so it is taken on purpose, with the formula tests run again.
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-types = "=0.1.16"
+ratex-render = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-svg = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 memchr = "2"

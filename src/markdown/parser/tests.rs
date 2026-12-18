@@ -4316,3 +4316,322 @@ fn highlight_inline_parsing_and_nesting() {
         .iter()
         .any(|s| s.highlight()));
 }
+
+fn math_texts(input: &str) -> Vec<String> {
+    let doc = parse_document(input);
+    let mut out = Vec::new();
+    for idx in 0..doc.lines.len() {
+        let line = doc.resolve_line(idx, input);
+        out.extend(line.math_spans().map(|r| input[r].to_string()));
+    }
+    out
+}
+
+#[test]
+fn math_spans_follow_dollar_rules() {
+    assert_eq!(
+        math_texts("Euler: $e^{i\\pi}+1=0$ done"),
+        ["$e^{i\\pi}+1=0$"]
+    );
+    assert_eq!(math_texts("$$\\int_0^1 x\\,dx$$"), ["$$\\int_0^1 x\\,dx$$"]);
+    assert_eq!(math_texts("a $x$ and $y_1$"), ["$x$", "$y_1$"]);
+    // Prices and escaped dollars are not formulas.
+    assert!(math_texts("It costs $5 and $10 today").is_empty());
+    assert!(math_texts("Pay \\$5 or \\$6").is_empty());
+    assert!(math_texts("a $ b $ c").is_empty());
+    // An opening `$` before a space and a closing `$` after one don't count.
+    assert!(math_texts("$x $").is_empty());
+    assert!(math_texts("$ x$").is_empty());
+    // A closing `$` right before a digit doesn't close.
+    assert!(math_texts("from $x$5 up").is_empty());
+    assert!(math_texts("between $5 and$10").is_empty());
+    assert_eq!(math_texts("$x$ 5 and $y$."), ["$x$", "$y$"]);
+    // Code keeps its dollars.
+    assert!(math_texts("run `echo $HOME$` now").is_empty());
+    assert!(math_texts("```\n$x$\n```").is_empty());
+    assert!(math_texts("    $x$ indented code").len() <= 1);
+}
+
+#[test]
+fn a_rejected_formula_keeps_the_enclosing_style_and_link() {
+    let styled = |input: &str, piece: &str| {
+        let doc = parse_document(input);
+        let line = doc.resolve_line(0, input);
+        let at = input.find(piece).unwrap();
+        let base = line.source_start();
+        line.styled_segments()
+            .iter()
+            .find(|s| s.source(base).contains(&at))
+            .copied()
+            .unwrap_or_else(|| panic!("no segment over {piece:?} in {input:?}"))
+    };
+    let seg = styled("**between $5 and$10**", "5 and");
+    assert!(seg.bold() && !seg.math());
+    let seg = styled("[$x$5](https://example.com)", "x$");
+    assert!(seg.is_link() && !seg.math());
+}
+
+#[test]
+fn math_source_stays_visible_and_unstyled() {
+    let input = "Sum $a_1 + b_2 \\{x\\}$ and *em*";
+    let doc = parse_document(input);
+    let line = doc.resolve_line(0, input);
+    // Underscores make no italics and escape backslashes stay in the text.
+    assert_eq!(line.display_text(input), "Sum $a_1 + b_2 \\{x\\}$ and em");
+    let math: Vec<_> = line.styled_segments().iter().filter(|s| s.math()).collect();
+    assert_eq!(math.len(), 1);
+    assert!(!line
+        .styled_segments()
+        .iter()
+        .any(|s| s.italic() && input[s.source(0)].contains("1 + b")));
+}
+
+#[test]
+fn math_spans_survive_highlights_synthesized_emphasis_and_footnotes() {
+    let cases: &[(&str, &[&str])] = &[
+        ("foo $x^2$ ==hi==", &["$x^2$"]),
+        ("$x^2$ text ==hi==", &["$x^2$"]),
+        ("$a$ and $b$ ==hi==", &["$a$", "$b$"]),
+        ("$$a$$$$b$$ ==hi==", &["$$a$$", "$$b$$"]),
+        ("foo $x^2$ **bold!**word", &["$x^2$"]),
+        ("Area $x^2$ noted[^1].\n\n[^1]: note", &["$x^2$"]),
+        ("$$a$$$$b$$ noted[^1].\n\n[^1]: note", &["$$a$$", "$$b$$"]),
+    ];
+
+    for &(input, expected) in cases {
+        let doc = parse_document(input);
+        let line = doc.resolve_line(0, input);
+        let spans: Vec<&str> = line.math_spans().map(|r| &input[r]).collect();
+        assert_eq!(spans, expected, "unexpected math_spans for {input:?}");
+
+        // Every STYLE_MATH segment must be one of the exact expected formulas,
+        // never merged with surrounding prose or an adjacent formula.
+        let base = line.source_start();
+        let math_segs: Vec<&str> = line
+            .styled_segments()
+            .iter()
+            .filter(|s| (s.flags & STYLE_MATH) != 0)
+            .map(|s| &input[s.source(base)])
+            .collect();
+        assert_eq!(
+            math_segs, expected,
+            "unexpected STYLE_MATH segments for {input:?}"
+        );
+    }
+
+    // Also verify the sibling inline styles on those lines remained intact.
+    let hi_input = "foo $x^2$ ==hi==";
+    let hi_doc = parse_document(hi_input);
+    let hi_line = hi_doc.resolve_line(0, hi_input);
+    assert!(hi_line
+        .styled_segments()
+        .iter()
+        .any(|s| s.highlight() && !s.math() && &hi_input[s.source(0)] == "hi"));
+
+    let synth_input = "foo $x^2$ **bold!**word";
+    let synth_doc = parse_document(synth_input);
+    let synth_line = synth_doc.resolve_line(0, synth_input);
+    assert!(synth_line
+        .styled_segments()
+        .iter()
+        .any(|s| s.bold() && !s.math() && &synth_input[s.source(0)] == "bold!"));
+
+    let fn_input = "Area $x^2$ noted[^1].\n\n[^1]: note";
+    let fn_doc = parse_document(fn_input);
+    let fn_line = fn_doc.resolve_line(0, fn_input);
+    assert!(fn_line
+        .styled_segments()
+        .iter()
+        .any(|s| s.code() && !s.math() && &fn_input[s.source(0)] == "1]"));
+}
+
+#[test]
+fn display_gaps_replace_a_formula_atomically() {
+    let input = "x $a^2$ y";
+    let doc = parse_document(input);
+    let line = doc.resolve_line(0, input);
+    let span = line.math_spans().next().unwrap();
+    let gapped = line.with_display_gaps(input, &[(span.clone(), "\u{2007}\u{2007}".into())]);
+    assert_eq!(gapped.display_text(input), "x \u{2007}\u{2007} y");
+    // Offsets inside the formula snap to its edges.
+    assert_eq!(gapped.source_to_display(span.start), 2);
+    assert_eq!(
+        gapped.source_to_display(span.end),
+        2 + "\u{2007}\u{2007}".len()
+    );
+    assert_eq!(gapped.display_to_source(1), 1);
+    assert_eq!(gapped.display_to_source(gapped.display_len()), input.len());
+    // The original line is untouched.
+    assert_eq!(line.display_text(input), input);
+}
+
+/// The `$$` formulas of `input` found by the block scanner, as
+/// `(first line, last line, formula)`.
+fn display_blocks(input: &str) -> Vec<(usize, usize, String)> {
+    let doc = parse_document(input);
+    doc.display_math_blocks(0..doc.lines.len(), input)
+        .into_iter()
+        .map(|(lines, latex)| (lines.start, lines.end - 1, latex))
+        .collect()
+}
+
+#[test]
+fn multi_line_display_math_is_found_as_a_block() {
+    assert_eq!(display_blocks("$$\nx^2\n$$"), [(0, 2, "x^2".to_string())]);
+    assert_eq!(
+        display_blocks("$$\n\\sum_i a_i\n= b\n$$\n"),
+        [(0, 3, "\\sum_i a_i\n= b".to_string())]
+    );
+    // Prose with formulas of its own around the block, in the same paragraph.
+    assert_eq!(
+        display_blocks("where $x$ is:\n$$\nx^2\n$$\nmore"),
+        [(1, 3, "x^2".to_string())]
+    );
+    assert_eq!(
+        display_blocks("text\n$$\na\n$$\n$$\nb\n$$"),
+        [(1, 3, "a".to_string()), (4, 6, "b".to_string())]
+    );
+    assert_eq!(
+        display_blocks("  $$\n  a\n  $$  "),
+        [(0, 2, "  a".to_string())]
+    );
+    // An escaped dollar belongs to the formula.
+    assert_eq!(display_blocks("$$\n\\$5\n$$"), [(0, 2, "\\$5".to_string())]);
+    // CRLF line ends stay out of the formula.
+    let crlf = display_blocks("$$\r\nx\r\n$$\r\n");
+    assert_eq!(crlf.len(), 1);
+    assert_eq!((crlf[0].0, crlf[0].1, crlf[0].2.trim()), (0, 2, "x"));
+}
+
+#[test]
+fn a_lone_display_formula_line_does_not_end_the_paragraph() {
+    let text = "$$a$$\n$$\nb\n$$\n";
+    let doc = parse_document(text);
+    let blocks = doc.display_math_blocks(0..doc.lines.len(), text);
+    assert_eq!(blocks, [(1..4, "b".to_string())]);
+}
+
+#[test]
+fn unclosed_or_unclear_display_math_stays_text() {
+    // Unclosed.
+    assert!(display_blocks("$$\nx^2").is_empty());
+    assert!(display_blocks("$$\nx^2\n\nmore\n$$").is_empty());
+    // A blank line ends the paragraph, so the `$$`s don't pair.
+    assert!(display_blocks("$$\na\n\nb\n$$").is_empty());
+    // Nothing between the `$$` lines.
+    assert!(display_blocks("$$\n$$").is_empty());
+    assert!(display_blocks("$$\n \n$$").is_empty());
+    // A `$` inside, or other `$$`s in the paragraph: the exports read these
+    // differently, so the editor keeps the source.
+    assert!(display_blocks("$$\na $b$ c\n$$").is_empty());
+    assert!(display_blocks("$$x\n$$\ny\n$$").is_empty());
+    assert!(display_blocks("$$\nx\n$$ tail").is_empty());
+    // A blank quoted line, a new item or leaving the quote breaks the pair.
+    assert!(display_blocks("- > $$\n  > x\n- > $$").is_empty());
+    assert!(display_blocks("> $$\n> x\n>\n> $$").is_empty());
+    assert!(display_blocks("> $$\n> > x\n> $$").is_empty());
+    assert!(display_blocks("> $$\n> x\n$$").is_empty());
+    assert!(display_blocks("```\n$$\nx\n$$\n```").is_empty());
+    // One line is the single-line form, not a block.
+    assert!(display_blocks("$$x^2$$").is_empty());
+}
+
+#[test]
+fn display_math_blocks_are_found_from_any_of_their_lines() {
+    let input = "intro\n\n$$\na\nb\nc\n$$\n\nend";
+    let doc = parse_document(input);
+    for start in 2..7 {
+        let found = doc.display_math_blocks(start..start + 1, input);
+        assert_eq!(found.len(), 1, "from line {start}");
+        assert_eq!(found[0].0, 2..7);
+    }
+    assert!(doc.display_math_blocks(0..2, input).is_empty());
+    assert!(doc.display_math_blocks(7..9, input).is_empty());
+}
+
+/// The editor draws a multi-line block exactly where the HTML export draws
+/// a display formula.
+#[test]
+fn display_math_blocks_match_the_html_export() {
+    for input in [
+        // A list marker interrupts the paragraph, even inside a quote.
+        "> > $$\n> > x\n> > + y\n> > $$",
+        "$$\nx^2\n$$",
+        "where $x$ is:\n$$\nx^2\n$$\nmore",
+        "text\n$$\na\n$$\n$$\nb\n$$",
+        "cost $5\n$$\nx\n$$",
+        "$$\na\n\nb\n$$",
+        "$$\na $b$ c\n$$",
+        "$$\nx^2",
+    ] {
+        let html = crate::markdown::exporter::markdown_to_html_body(input);
+        assert_eq!(
+            display_blocks(input).len(),
+            html.matches("math math-display").count(),
+            "{input:?}: {html}"
+        );
+    }
+}
+
+#[test]
+fn quoted_dollars_strip_each_prefix_and_match_html() {
+    for (input, expected) in [
+        ("> $$x$$", "x"),
+        ("> $$\n> x^2\n> $$", "x^2"),
+        ("> > $$\r\n> > x\r\n> > = y\r\n> > $$", "x\n= y"),
+    ] {
+        let doc = parse_document(input);
+        let end = doc.lines.len();
+        for line in 0..end {
+            assert_eq!(
+                doc.display_math_blocks(line..line + 1, input),
+                [(0..end, expected.to_owned())]
+            );
+        }
+        let html = crate::markdown::exporter::markdown_to_html_body(input);
+        assert_eq!(html.matches("math math-display").count(), 1, "{input:?}");
+    }
+    assert_eq!(
+        display_blocks("> $$a$$\n> $$\n> b\n> $$"),
+        [(0, 0, "a".into()), (1, 3, "b".into())]
+    );
+    assert!(display_blocks("> ```rust\n> $$x$$\n> ```").is_empty());
+}
+
+#[test]
+fn quoted_fences_in_list_items_end_before_following_text() {
+    for (marker, quote, fence) in [("- ", "> ", "```"), ("10. ", "> > ", "~~~")] {
+        let prefix = format!("{}{quote}", " ".repeat(marker.len()));
+        let src = format!("{marker}{quote}{fence}rust\n{prefix}> value\n{prefix}{fence}\n{prefix}after\n{prefix}# Title\n\nOutside");
+        let doc = parse_document(&src);
+        assert_eq!(doc.lines[0].fence_language(&src), Some("rust"));
+        assert_eq!(doc.lines[1].kind(), LineKind::CodeLine);
+        assert_eq!(doc.resolve_line(1, &src).display_text(&src), "> value");
+        assert!(matches!(
+            doc.lines[2].kind(),
+            LineKind::CodeFence { opening: false, .. }
+        ));
+        assert_eq!(doc.code_blocks.len(), 1);
+        assert_eq!(doc.code_blocks[0].1.start, doc.lines[2].source_start);
+        assert_eq!(doc.lines[3].kind(), LineKind::Blockquote);
+        assert_eq!(doc.lines[4].kind(), LineKind::Heading { level: 1 });
+        assert_eq!(doc.lines[6].kind(), LineKind::Paragraph);
+    }
+}
+
+#[test]
+fn quoted_list_fences_stop_at_dedent_and_reparse_after_an_edit() {
+    let mut src = "- > ````rust\n  > ```\n  > value\n> outside\n".to_owned();
+    let mut doc = parse_document(&src);
+    assert_eq!(doc.lines[1].kind(), LineKind::CodeLine);
+    assert_eq!(doc.lines[2].kind(), LineKind::CodeLine);
+    assert_eq!(doc.lines[3].kind(), LineKind::Blockquote);
+    assert_eq!(doc.code_blocks[0].1.start, doc.lines[3].source_start);
+    let at = src.find("\n  > ```").unwrap() + 5;
+    src.insert(at, '`');
+    doc.apply_edit(&src, at..at, 1);
+    let fresh = parse_document(&src);
+    assert_eq!(doc.lines, fresh.lines);
+    assert_eq!(doc.code_blocks, fresh.code_blocks);
+    assert_eq!(doc.lines[2].kind(), LineKind::Blockquote);
+}

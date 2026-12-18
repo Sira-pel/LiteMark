@@ -2,6 +2,7 @@ pub mod engine;
 pub mod exporter;
 pub mod highlight;
 pub mod image;
+pub mod math;
 pub mod parser;
 pub mod pdf_export;
 

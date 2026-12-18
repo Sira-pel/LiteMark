@@ -2842,6 +2842,15 @@ impl CharWidths {
     }
 }
 
+/// The gap a drawn formula leaves in its line is made of these.
+const FIGURE_SPACE: char = '\u{2007}';
+
+/// Whether a row may break after `ch`: any whitespace but the no-break
+/// spaces (U+00A0, U+2007, U+202F), as in Unicode line breaking.
+fn is_break_space(ch: char) -> bool {
+    ch.is_whitespace() && !matches!(ch, '\u{00A0}' | FIGURE_SPACE | '\u{202F}')
+}
+
 /// True when `ch` belongs to the cluster of `prev` and must stay on its row:
 /// a Khmer vowel, sign or coeng, the letter after a coeng (a subscript), or a
 /// combining mark.
@@ -3026,10 +3035,18 @@ fn for_each_wrapped(
         let break_at = content[pos..max_next]
             .char_indices()
             .rev()
-            .find(|(_, ch)| ch.is_whitespace())
+            .find(|&(_, ch)| is_break_space(ch))
             .map(|(off, ch)| pos + off + ch.len_utf8());
 
         let mut next = break_at.unwrap_or(max_next);
+        // A run of figure spaces (the gap a drawn formula leaves) moves to the
+        // next row whole, unless it starts this row and can't fit on any.
+        if break_at.is_none() && next < end && content[next..].starts_with(FIGURE_SPACE) {
+            let run_start = content[pos..next].trim_end_matches(FIGURE_SPACE).len() + pos;
+            if run_start < next && run_start > pos {
+                next = run_start;
+            }
+        }
         // Never split a letter from the vowel, sign or subscript that
         // belongs to it: back up to the start of its cluster, unless that
         // would leave the row empty.
@@ -4208,6 +4225,49 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let first = &text[rows[0].0..rows[0].1];
         assert_eq!(first.chars().count(), 12);
+    }
+
+    /// The figure-space gap a drawn formula leaves is never split over two
+    /// rows: it moves to the next row whole.
+    #[test]
+    fn formula_gaps_are_never_split_across_rows() {
+        let widths = CharWidths::uniform();
+        let gap = "\u{2007}".repeat(6);
+        for text in [
+            format!("intro{gap} after"),
+            format!("é intro words{gap}"),
+            format!("éé{gap}{gap} tail"),
+            format!("a b\u{00A0}c{gap}"),
+        ] {
+            for wrap_cols in 3..text.chars().count() + 2 {
+                let rows = visual_rows_measured(&text, wrap_cols, 0, &widths);
+                for &(s, e) in &rows {
+                    let starts_inside = s > 0
+                        && text[..s].ends_with('\u{2007}')
+                        && text[s..].starts_with('\u{2007}');
+                    if starts_inside {
+                        // Only a gap wider than a whole row may be split.
+                        let row = &text[rows.iter().find(|r| r.1 == s).unwrap().0..s];
+                        assert!(
+                            row.chars().all(|c| c == '\u{2007}'),
+                            "{text:?} at {wrap_cols}: gap split after {row:?}"
+                        );
+                    }
+                    assert!(s <= e);
+                }
+            }
+        }
+        // A gap that fits on the next row moves there whole.
+        let text = format!("abc{gap}");
+        assert_eq!(
+            visual_rows_measured(&text, 7, 0, &widths),
+            vec![(0, 3), (3, text.len())]
+        );
+        // No-break spaces are not break points either.
+        assert_eq!(
+            visual_rows_measured("ab\u{00A0}cd é", 5, 0, &widths),
+            vec![(0, 6), (6, 9)]
+        );
     }
 
     #[test]

@@ -377,6 +377,8 @@ fn push_merged_raw_segment(out: &mut Vec<RawStyledSegment>, seg: RawStyledSegmen
             && last.strike == seg.strike
             && last.highlight == seg.highlight
             && last.code == seg.code
+            && !last.math
+            && !seg.math
             && last.link_url == seg.link_url
         {
             last.source.end = seg.source.end;
@@ -414,6 +416,7 @@ fn emit_visible_footnote_gaps(
                 strike: false,
                 highlight: false,
                 code: true,
+                math: false,
                 link_url: None,
             };
             push_merged_raw_segment(out, seg);
@@ -434,6 +437,7 @@ fn emit_visible_footnote_gaps(
             strike: false,
             highlight: false,
             code: true,
+            math: false,
             link_url: None,
         };
         push_merged_raw_segment(out, seg);
