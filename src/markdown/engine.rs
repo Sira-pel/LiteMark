@@ -426,9 +426,13 @@ pub(crate) fn parse_export_events<'a>(
     // Convert after processing markup so even `*` and `==` stay literal.
     for (event, range) in &mut events {
         let literal = match event {
+            // As in the editor, a `$x$` formula that runs over a line break
+            // stays text, and so does `$5 and $10`. (A `$$` block over
+            // several lines is drawn by both.)
             Event::InlineMath(_) => {
                 !render_math
                     || !crate::markdown::math::closes_inline_math(body.as_bytes().get(range.end))
+                    || body[range.clone()].contains(['\n', '\r'])
             }
             Event::DisplayMath(_) => !render_math,
             _ => false,

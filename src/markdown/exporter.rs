@@ -1056,6 +1056,24 @@ mod tests {
     }
 
     #[test]
+    fn html_export_keeps_a_formula_over_a_line_break_as_text_like_the_editor() {
+        for md in [
+            "Price $a +\nb$ total\n",
+            "Bad $\\frac{a}\nb$ here\n",
+            "> quote $a\n> b$ end\n",
+        ] {
+            let html = markdown_to_html_body(md);
+            assert!(!html.contains("class=\"math"), "{md:?} became math: {html}");
+            assert!(html.contains('$'), "{md:?} lost its dollars: {html}");
+        }
+        let html = markdown_to_html_body("> quote $a\n> b$ end\n");
+        assert!(
+            html.contains("$a\nb$"),
+            "the quote marker stays out: {html}"
+        );
+    }
+
+    #[test]
     fn html_export_follows_the_dollar_rules() {
         let html = markdown_to_html_body("It costs $5 and $10, or $x$5 each.\n");
         assert!(!html.contains("<svg"), "{html}");
