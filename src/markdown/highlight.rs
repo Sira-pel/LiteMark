@@ -175,6 +175,9 @@ pub fn highlight_line(lang: Lang, state: LineState, line: &str, out: &mut Vec<Sp
 /// The state after one line, without collecting spans (for catching up on
 /// lines that are not drawn).
 pub fn line_end_state(lang: Lang, state: LineState, line: &str) -> LineState {
+    if matches!(lang, Lang::Yaml | Lang::Markdown) {
+        return LineState::START;
+    }
     // Only a line that can open or close something multi-line can change the
     // state, and most lines in most languages hold none of these bytes.
     if state == LineState::START && !may_change_state(lang, line.as_bytes()) {
@@ -185,7 +188,7 @@ pub fn line_end_state(lang: Lang, state: LineState, line: &str) -> LineState {
         i: 0,
         out: None,
     };
-    lx.run(lang, state)
+    lx.run_end_state(lang, state)
 }
 
 fn may_change_state(lang: Lang, b: &[u8]) -> bool {
@@ -922,6 +925,21 @@ fn is_all_caps(word: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
 }
 
+/// Whether `b[..pos]` (starting no earlier than `floor`) ends with a standalone
+/// Rust raw-string prefix (`r`, `br`, or `cr`).
+#[inline]
+fn is_rust_raw_prefix(b: &[u8], floor: usize, pos: usize) -> bool {
+    if pos <= floor || b[pos - 1] != b'r' {
+        return false;
+    }
+    let prefix_start = if pos >= floor + 2 && matches!(b[pos - 2], b'b' | b'c') {
+        pos - 2
+    } else {
+        pos - 1
+    };
+    prefix_start == floor || !is_name_char(b[prefix_start - 1])
+}
+
 impl Lexer<'_, '_> {
     #[inline]
     fn peek(&self, ahead: usize) -> Option<u8> {
@@ -1004,15 +1022,33 @@ impl Lexer<'_, '_> {
     /// Scan a quoted string body from `self.i` up to and including `quote`.
     /// Returns whether it closed on this line.
     fn quoted(&mut self, quote: u8, escapes: bool) -> bool {
+        if !escapes {
+            return match memchr::memchr(quote, &self.b[self.i..]) {
+                Some(p) => {
+                    self.i += p + 1;
+                    true
+                }
+                None => {
+                    self.i = self.b.len();
+                    false
+                }
+            };
+        }
         while self.i < self.b.len() {
-            let c = self.b[self.i];
-            if escapes && c == b'\\' {
-                self.i = (self.i + 2).min(self.b.len());
-                continue;
-            }
-            self.i += 1;
-            if c == quote {
-                return true;
+            match memchr::memchr2(quote, b'\\', &self.b[self.i..]) {
+                Some(p) => {
+                    self.i += p;
+                    if self.b[self.i] == b'\\' {
+                        self.i = (self.i + 2).min(self.b.len());
+                    } else {
+                        self.i += 1;
+                        return true;
+                    }
+                }
+                None => {
+                    self.i = self.b.len();
+                    return false;
+                }
             }
         }
         false
@@ -1022,7 +1058,20 @@ impl Lexer<'_, '_> {
     /// backslash escapes when asked. Returns whether it closed.
     fn until(&mut self, close: &str, escapes: bool) -> bool {
         let close = close.as_bytes();
+        let Some(&first) = close.first() else {
+            return true;
+        };
         while self.i < self.b.len() {
+            let found = if escapes {
+                memchr::memchr2(first, b'\\', &self.b[self.i..])
+            } else {
+                memchr::memchr(first, &self.b[self.i..])
+            };
+            let Some(p) = found else {
+                self.i = self.b.len();
+                return false;
+            };
+            self.i += p;
             if escapes && self.b[self.i] == b'\\' {
                 self.i = (self.i + 2).min(self.b.len());
                 continue;
@@ -1046,15 +1095,29 @@ impl Lexer<'_, '_> {
         nested: bool,
         mut depth: u8,
     ) -> u8 {
+        let close_b = close.as_bytes();
+        let open_b = open.as_bytes();
+        let c0 = close_b[0];
+        let o0 = open_b[0];
         while self.i < self.b.len() {
-            if self.at(close) {
-                self.i += close.len();
+            let found = if nested {
+                memchr::memchr2(c0, o0, &self.b[self.i..])
+            } else {
+                memchr::memchr(c0, &self.b[self.i..])
+            };
+            let Some(p) = found else {
+                self.i = self.b.len();
+                break;
+            };
+            self.i += p;
+            if self.b[self.i..].starts_with(close_b) {
+                self.i += close_b.len();
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     break;
                 }
-            } else if nested && self.at(open) {
-                self.i += open.len();
+            } else if nested && self.b[self.i..].starts_with(open_b) {
+                self.i += open_b.len();
                 depth = depth.saturating_add(1);
             } else {
                 self.i += 1;
@@ -1110,14 +1173,17 @@ impl Lexer<'_, '_> {
     /// Rust raw string body after the opening quote; `hashes` is the number
     /// of `#`. Returns whether it closed.
     fn raw_string(&mut self, hashes: u8) -> bool {
+        let n = hashes as usize;
         while self.i < self.b.len() {
-            if self.b[self.i] == b'"' {
-                let tail = &self.b[self.i + 1..];
-                let n = hashes as usize;
-                if tail.len() >= n && tail[..n].iter().all(|&c| c == b'#') {
-                    self.i += 1 + n;
-                    return true;
-                }
+            let Some(p) = memchr::memchr(b'"', &self.b[self.i..]) else {
+                self.i = self.b.len();
+                return false;
+            };
+            self.i += p;
+            let tail = &self.b[self.i + 1..];
+            if tail.len() >= n && tail[..n].iter().all(|&c| c == b'#') {
+                self.i += 1 + n;
+                return true;
             }
             self.i += 1;
         }
@@ -1142,6 +1208,391 @@ impl Lexer<'_, '_> {
             Lang::Yaml => self.yaml(),
             Lang::Markdown => self.markdown(),
         }
+    }
+
+    /// Fast state-only scanner for [`line_end_state`]. Must agree identically
+    /// with [`Self::run`] on the returned [`LineState`] for every input.
+    fn run_end_state(&mut self, lang: Lang, state: LineState) -> LineState {
+        match lang {
+            Lang::Rust => self.generic_end_state(lang, &RUST, state),
+            Lang::Python => self.generic_end_state(lang, &PYTHON, state),
+            Lang::JavaScript => self.generic_end_state(lang, &JAVASCRIPT, state),
+            Lang::TypeScript => self.generic_end_state(lang, &TYPESCRIPT, state),
+            Lang::Json => self.generic_end_state(lang, &JSON, state),
+            Lang::C => self.generic_end_state(lang, &C, state),
+            Lang::Cpp => self.generic_end_state(lang, &CPP, state),
+            Lang::Java => self.generic_end_state(lang, &JAVA, state),
+            Lang::Go => self.generic_end_state(lang, &GO, state),
+            Lang::Sql => self.generic_end_state(lang, &SQL, state),
+            Lang::Bash => self.bash_end_state(state),
+            Lang::Html => self.html_end_state(state),
+            Lang::Css => self.css_end_state(state),
+            Lang::Yaml | Lang::Markdown => LineState::START,
+        }
+    }
+
+    fn generic_end_state(&mut self, lang: Lang, spec: &Spec, state: LineState) -> LineState {
+        if let Some(open) = self.resume(spec, state) {
+            return open;
+        }
+        if spec.preprocessor {
+            self.skip_space();
+            if self.peek(0) == Some(b'#') {
+                return LineState::START;
+            }
+        }
+        if !may_change_state(lang, &self.b[self.i..]) {
+            return LineState::START;
+        }
+        // Choose up to 3 primary trigger bytes plus 1 optional 4th trigger byte
+        // checked once per line so common lines run a single SIMD `memchr3`.
+        let (b1, b2, b3, extra) = match lang {
+            Lang::Json => (b'/', b'"', b'/', None),
+            Lang::Python => (b'#', b'"', b'\'', None),
+            Lang::C | Lang::Cpp | Lang::Java => (b'/', b'"', b'\'', None),
+            Lang::Rust => (b'/', b'"', b'\'', Some(b'#')),
+            Lang::JavaScript | Lang::TypeScript | Lang::Go => (b'/', b'"', b'\'', Some(b'`')),
+            Lang::Sql => (b'/', b'"', b'\'', Some(b'-')),
+            _ => unreachable!(),
+        };
+        let b4 = extra.filter(|&b| memchr::memchr(b, &self.b[self.i..]).is_some());
+        let n = self.b.len();
+        // Lowest byte index that can still belong to an unconsumed identifier
+        // (prevents a consumed Rust lifetime `'r` from pairing with `"`/`#`).
+        let mut token_floor = self.i;
+
+        while self.i < n {
+            let tail = &self.b[self.i..];
+            let found = if b3 == b1 {
+                memchr::memchr2(b1, b2, tail)
+            } else if let Some(b4) = b4 {
+                match memchr::memchr3(b1, b2, b3, tail) {
+                    Some(a) => Some(memchr::memchr(b4, &tail[..a]).unwrap_or(a)),
+                    None => memchr::memchr(b4, tail),
+                }
+            } else {
+                memchr::memchr3(b1, b2, b3, tail)
+            };
+            let Some(p) = found else {
+                break;
+            };
+            self.i += p;
+            let c = self.b[self.i];
+            match c {
+                b'/' => {
+                    if self.peek(1) == Some(b'/') && spec.line_comments.contains(&"//") {
+                        return LineState::START;
+                    }
+                    if let Some((open, close)) = spec.block_comment {
+                        if self.at(open) {
+                            let start = self.i;
+                            self.i += open.len();
+                            let depth =
+                                self.block_comment(start, open, close, spec.nested_comments, 1);
+                            if depth > 0 {
+                                return LineState::new(M_BLOCK_COMMENT, depth);
+                            }
+                            token_floor = self.i;
+                            continue;
+                        }
+                    }
+                    self.i += 1;
+                    token_floor = self.i;
+                }
+                b'-' => {
+                    if self.peek(1) == Some(b'-') && spec.line_comments.contains(&"--") {
+                        return LineState::START;
+                    }
+                    self.i += 1;
+                    token_floor = self.i;
+                }
+                b'#' => {
+                    if spec.line_comments.contains(&"#") {
+                        return LineState::START;
+                    }
+                    if spec.rust {
+                        let hash_pos = self.i;
+                        if is_rust_raw_prefix(self.b, token_floor, hash_pos) {
+                            let mut hashes = 0u8;
+                            while self.peek(0) == Some(b'#') {
+                                hashes = hashes.saturating_add(1);
+                                self.i += 1;
+                            }
+                            if self.peek(0) == Some(b'"') {
+                                self.i += 1;
+                                if !self.raw_string(hashes) {
+                                    return LineState::new(M_RAW, hashes);
+                                }
+                                token_floor = self.i;
+                                continue;
+                            }
+                            self.i = hash_pos;
+                        }
+                        if matches!(
+                            (self.peek(1), self.peek(2)),
+                            (Some(b'['), _) | (Some(b'!'), Some(b'['))
+                        ) {
+                            self.attribute();
+                            token_floor = self.i;
+                            continue;
+                        }
+                    }
+                    self.i += 1;
+                    token_floor = self.i;
+                }
+                b'"' => {
+                    if spec.rust && is_rust_raw_prefix(self.b, token_floor, self.i) {
+                        self.i += 1;
+                        if !self.raw_string(0) {
+                            return LineState::new(M_RAW, 0);
+                        }
+                        token_floor = self.i;
+                        continue;
+                    }
+                    if spec.triple_quotes && self.at("\"\"\"") {
+                        self.i += 3;
+                        if !self.until("\"\"\"", true) {
+                            return LineState::new(M_TRIPLE_DQ, 0);
+                        }
+                        token_floor = self.i;
+                        continue;
+                    }
+                    self.i += 1;
+                    let closed = self.quoted(b'"', true);
+                    if !closed && spec.dq_multiline {
+                        return LineState::new(M_STR_DQ, 0);
+                    }
+                    token_floor = self.i;
+                }
+                b'\'' => {
+                    if spec.triple_quotes
+                        && spec.single_quote == SingleQuote::String
+                        && self.at("'''")
+                    {
+                        self.i += 3;
+                        if !self.until("'''", true) {
+                            return LineState::new(M_TRIPLE_SQ, 0);
+                        }
+                        token_floor = self.i;
+                        continue;
+                    }
+                    match spec.single_quote {
+                        SingleQuote::String => {
+                            self.i += 1;
+                            self.quoted(b'\'', true);
+                        }
+                        SingleQuote::Char => {
+                            if self.char_literal(spec.rust).is_none() {
+                                self.i += 1;
+                            }
+                        }
+                        SingleQuote::Plain => {
+                            self.i += 1;
+                        }
+                    }
+                    token_floor = self.i;
+                }
+                b'`' => {
+                    match spec.backtick {
+                        Backtick::Template | Backtick::Raw => {
+                            let raw = spec.backtick == Backtick::Raw;
+                            self.i += 1;
+                            if !self.quoted(b'`', !raw) {
+                                return LineState::new(
+                                    if raw { M_RAW_BACKTICK } else { M_TEMPLATE },
+                                    0,
+                                );
+                            }
+                        }
+                        Backtick::None => {
+                            self.i += 1;
+                        }
+                    }
+                    token_floor = self.i;
+                }
+                _ => {
+                    self.i += 1;
+                    token_floor = self.i;
+                }
+            }
+        }
+        LineState::START
+    }
+
+    fn bash_end_state(&mut self, state: LineState) -> LineState {
+        match state.mode {
+            M_STR_DQ | M_STR_SQ => {
+                let closed = if state.mode == M_STR_DQ {
+                    self.quoted(b'"', true)
+                } else {
+                    self.quoted(b'\'', false)
+                };
+                if !closed {
+                    return state;
+                }
+            }
+            _ => {}
+        }
+        if memchr::memchr2(b'"', b'\'', &self.b[self.i..]).is_none() {
+            return LineState::START;
+        }
+        // The full lexer lets an `-option` word run over `${` up to a quote,
+        // and reads `$$` as one token, so a `$` can decide whether a quote
+        // opens a string. Lines with `$` take the full lexer to stay exact.
+        if memchr::memchr(b'$', &self.b[self.i..]).is_some() {
+            return self.bash(LineState::START);
+        }
+        while self.i < self.b.len() {
+            let Some(p) = memchr::memchr3(b'"', b'\'', b'#', &self.b[self.i..]) else {
+                break;
+            };
+            self.i += p;
+            match self.b[self.i] {
+                b'#' => {
+                    if self.i == 0 || is_space(self.b[self.i - 1]) {
+                        return LineState::START;
+                    }
+                    self.i += 1;
+                }
+                b'"' | b'\'' => {
+                    let q = self.b[self.i];
+                    self.i += 1;
+                    if !self.quoted(q, q == b'"') {
+                        return LineState::new(if q == b'"' { M_STR_DQ } else { M_STR_SQ }, 0);
+                    }
+                }
+                _ => self.i += 1,
+            }
+        }
+        LineState::START
+    }
+
+    fn html_end_state(&mut self, state: LineState) -> LineState {
+        let mut in_tag = false;
+        match state.mode {
+            M_BLOCK_COMMENT => {
+                if !self.until("-->", false) {
+                    return state;
+                }
+            }
+            M_HTML_TAG => in_tag = true,
+            _ => {}
+        }
+        while self.i < self.b.len() {
+            if in_tag {
+                let Some(p) = memchr::memchr3(b'>', b'"', b'\'', &self.b[self.i..]) else {
+                    break;
+                };
+                self.i += p;
+                let c = self.b[self.i];
+                if c == b'>' {
+                    self.i += 1;
+                    in_tag = false;
+                } else {
+                    self.i += 1;
+                    self.quoted(c, false);
+                }
+            } else {
+                let Some(p) = memchr::memchr(b'<', &self.b[self.i..]) else {
+                    break;
+                };
+                self.i += p;
+                if self.at("<!--") {
+                    self.i += 4;
+                    if !self.until("-->", false) {
+                        return LineState::new(M_BLOCK_COMMENT, 1);
+                    }
+                } else if matches!(self.peek(1), Some(b'!' | b'?')) {
+                    self.i += 2;
+                    self.take_name(false);
+                    in_tag = true;
+                } else if self
+                    .peek(1)
+                    .is_some_and(|d| d.is_ascii_alphabetic() || d == b'/')
+                {
+                    self.i += 1;
+                    if self.peek(0) == Some(b'/') {
+                        self.i += 1;
+                    }
+                    while self.i < self.b.len()
+                        && (is_name_char(self.b[self.i])
+                            || matches!(self.b[self.i], b'-' | b':' | b'.'))
+                    {
+                        self.i += 1;
+                    }
+                    in_tag = true;
+                } else {
+                    self.i += 1;
+                }
+            }
+        }
+        if in_tag {
+            LineState::new(M_HTML_TAG, 0)
+        } else {
+            LineState::START
+        }
+    }
+
+    fn css_end_state(&mut self, state: LineState) -> LineState {
+        let mut depth = state.depth;
+        if state.mode == M_BLOCK_COMMENT {
+            let start = self.i;
+            if self.block_comment(start, "/*", "*/", false, 1) > 0 {
+                return state;
+            }
+        }
+        let rest = &self.b[self.i..];
+        if memchr::memchr3(b'/', b'{', b'}', rest).is_none() {
+            return LineState::new(M_NORMAL, depth);
+        }
+        // `//` inside a rule block depends on `in_value` (`:` vs `;`), so fall
+        // back to the full CSS lexer only on the rare lines containing `//`.
+        if rest.windows(2).any(|w| w == b"//") {
+            return self.css(LineState::new(M_NORMAL, depth));
+        }
+        let has_quotes = memchr::memchr2(b'"', b'\'', rest).is_some();
+        while self.i < self.b.len() {
+            let tail = &self.b[self.i..];
+            let found = if has_quotes {
+                match memchr::memchr3(b'/', b'{', b'}', tail) {
+                    Some(a) => Some(memchr::memchr2(b'"', b'\'', &tail[..a]).unwrap_or(a)),
+                    None => memchr::memchr2(b'"', b'\'', tail),
+                }
+            } else {
+                memchr::memchr3(b'/', b'{', b'}', tail)
+            };
+            let Some(p) = found else {
+                break;
+            };
+            self.i += p;
+            match self.b[self.i] {
+                b'/' => {
+                    if self.at("/*") {
+                        let start = self.i;
+                        self.i += 2;
+                        if self.block_comment(start, "/*", "*/", false, 1) > 0 {
+                            return LineState::new(M_BLOCK_COMMENT, depth);
+                        }
+                    } else {
+                        self.i += 1;
+                    }
+                }
+                b'{' => {
+                    depth = depth.saturating_add(1);
+                    self.i += 1;
+                }
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    self.i += 1;
+                }
+                q @ (b'"' | b'\'') => {
+                    self.i += 1;
+                    self.quoted(q, true);
+                }
+                _ => self.i += 1,
+            }
+        }
+        LineState::new(M_NORMAL, depth)
     }
 
     /// Finish whatever multi-line token `state` says is open. Returns the
@@ -2544,6 +2995,112 @@ mod tests {
             for a in junk {
                 for b in junk {
                     show(lang, &[&format!("{a}{b}"), &format!("x{b}{a}"), "y"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn line_end_state_matches_highlight_line() {
+        let all_langs = [
+            Lang::Rust,
+            Lang::Python,
+            Lang::JavaScript,
+            Lang::TypeScript,
+            Lang::Json,
+            Lang::Html,
+            Lang::Css,
+            Lang::Bash,
+            Lang::C,
+            Lang::Cpp,
+            Lang::Java,
+            Lang::Go,
+            Lang::Sql,
+            Lang::Yaml,
+            Lang::Markdown,
+        ];
+        let states = [
+            LineState::START,
+            LineState::new(M_BLOCK_COMMENT, 1),
+            LineState::new(M_BLOCK_COMMENT, 2),
+            LineState::new(M_STR_DQ, 0),
+            LineState::new(M_STR_SQ, 0),
+            LineState::new(M_TRIPLE_DQ, 0),
+            LineState::new(M_TRIPLE_SQ, 0),
+            LineState::new(M_TEMPLATE, 0),
+            LineState::new(M_RAW, 0),
+            LineState::new(M_RAW, 1),
+            LineState::new(M_RAW, 2),
+            LineState::new(M_RAW_BACKTICK, 0),
+            LineState::new(M_HTML_TAG, 0),
+            LineState::new(M_NORMAL, 1),
+            LineState::new(M_NORMAL, 2),
+        ];
+        let samples = [
+            "",
+            "    let value_0 = compute(\"text\", 0) /* note */ + other; // tail",
+            "/* open",
+            "/* outer /* inner */ still",
+            "*/ after /* open2",
+            "\"unclosed",
+            "\"escaped \\\" still open",
+            "\"closed\" /* open",
+            "'\"' /* open",
+            "'\\'' \"open",
+            "'r\"not raw",
+            "'br#\"not raw",
+            "b'\"' r#\"open",
+            "b'x r\"open",
+            "r\"raw \\\" closed",
+            "r\"raw open",
+            "br##\"raw open",
+            "cr#\"closed\"# /* open",
+            "0br\"not raw \\\"",
+            "foo_r\"not raw \\\"",
+            "r##[attr] /* open",
+            "#[doc = \"/* not comment\"] let x = 1;",
+            "#![cfg(foo = r#\"/*\"#)] \"open",
+            "#define FOO /* not multiline",
+            "*/ #define BAR /* not multiline",
+            "\"\"\"triple open",
+            "'''triple sq open",
+            "f\"\"\"py triple",
+            "r'''py triple''' # \"\"\" comment",
+            "\"str with /*\" + `tmpl",
+            "`tmpl \\` open",
+            "`raw \\` closed",
+            "-- sql comment /* not open",
+            "'sql string /* not open'",
+            "echo ${foo\"bar} 'open",
+            "echo foo#bar \"open",
+            "echo foo # \"not open",
+            "./configure --prefix=${PREFIX:-\"/usr/local",
+            "curl -d${BODY:-'{\"a\": 1",
+            "git commit -m${MSG:-\"wip",
+            "echo $${x} \"open",
+            "<div data=\"a>b\" title='c>d'",
+            "<!-- comment",
+            "--> <span",
+            "a=\"x>y\"> <!-- open",
+            "body { color: \"/*\"; /* open",
+            "  color: red; // { not open",
+            "  a:hover { // /* not open",
+            "  } } /* open",
+            "é = \"ü\" // ñ é𝒳",
+            "\"\"\"\"\"",
+            "r###\"a\"##b\"###",
+        ];
+        let mut spans = Vec::new();
+        for lang in all_langs {
+            for state in states {
+                for line in samples {
+                    spans.clear();
+                    let expected = highlight_line(lang, state, line, &mut spans);
+                    let got = line_end_state(lang, state, line);
+                    assert_eq!(
+                        got, expected,
+                        "mismatch for {lang:?} from {state:?} on {line:?}"
+                    );
                 }
             }
         }

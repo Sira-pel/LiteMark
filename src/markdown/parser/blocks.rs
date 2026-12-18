@@ -2,19 +2,85 @@
 
 use super::*;
 
-#[derive(Clone, Debug, PartialEq)]
+use std::num::NonZeroU8;
+
+/// Compact 8-byte `Copy` open-fence descriptor; `Option<OpenFence>` is also
+/// 8 bytes via the `NonZeroU8` niche, eliminating all per-fence and
+/// per-checkpoint heap allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct OpenFence {
-    /// Column-0..3 fence. A shorter run does not close it.
-    pub(super) strict: bool,
-    /// `` ` `` or `~`. Only the same character closes the fence.
-    pub(super) marker: u8,
-    pub(super) len: usize,
-    pub(super) indent: usize,
-    /// Blockquote nesting depth enclosing this fence (`0` for top-level/list fences).
+    /// Full run length: a closer must be at least this long, at any size.
+    len: u32,
+    list_col: u16,
     pub(super) quote_depth: u8,
-    /// Content column of the list item containing the quote, or zero outside lists.
-    pub(super) list_col: usize,
-    pub(super) open_range: std::ops::Range<usize>,
+    /// Bit 7: always set (the niche). Bit 6: `strict`. Bit 5: `~` (else
+    /// `` ` ``). Bits 0..=4: indent, which a fence keeps within 0..=3.
+    flags: NonZeroU8,
+}
+
+const _: () = assert!(std::mem::size_of::<OpenFence>() == 8);
+const _: () = assert!(std::mem::size_of::<Option<OpenFence>>() == 8);
+
+const FENCE_SET: u8 = 0x80;
+const FENCE_STRICT: u8 = 0x40;
+const FENCE_TILDE: u8 = 0x20;
+const FENCE_INDENT: u8 = 0x1F;
+
+impl OpenFence {
+    #[inline]
+    pub(super) fn new(
+        strict: bool,
+        marker: u8,
+        len: usize,
+        indent: usize,
+        quote_depth: u8,
+        list_col: usize,
+    ) -> Self {
+        debug_assert!(marker == b'`' || marker == b'~');
+        debug_assert!(indent <= 3, "a fence opener is indented at most 3 columns");
+        let mut flags = FENCE_SET | (indent.min(FENCE_INDENT as usize) as u8);
+        if strict {
+            flags |= FENCE_STRICT;
+        }
+        if marker == b'~' {
+            flags |= FENCE_TILDE;
+        }
+        Self {
+            len: len.min(u32::MAX as usize) as u32,
+            list_col: list_col.min(u16::MAX as usize) as u16,
+            quote_depth,
+            flags: NonZeroU8::new(flags).expect("FENCE_SET is non-zero"),
+        }
+    }
+
+    #[inline]
+    pub(super) const fn strict(self) -> bool {
+        (self.flags.get() & FENCE_STRICT) != 0
+    }
+
+    #[inline]
+    pub(super) const fn marker(self) -> u8 {
+        if (self.flags.get() & FENCE_TILDE) != 0 {
+            b'~'
+        } else {
+            b'`'
+        }
+    }
+
+    #[inline]
+    pub(super) const fn len(self) -> usize {
+        self.len as usize
+    }
+
+    #[inline]
+    pub(super) const fn indent(self) -> usize {
+        (self.flags.get() & FENCE_INDENT) as usize
+    }
+
+    #[inline]
+    pub(super) const fn list_col(self) -> usize {
+        self.list_col as usize
+    }
 }
 
 /// Thematic break: the line trims to `---`, `***`, or `___`.
@@ -378,7 +444,7 @@ pub(super) fn quoted_fence_open(
     prefix: usize,
     depth: u8,
     list_col: usize,
-) -> Option<(Box<OpenFence>, ParsedLine)> {
+) -> Option<(OpenFence, ParsedLine)> {
     let line = source.text;
     let (marker, len, indent, lang) = strict_fence_open(&line[prefix..])?;
     let lang = if lang.end > lang.start {
@@ -396,16 +462,8 @@ pub(super) fn quoted_fence_open(
     if list_col > 0 {
         parsed.inner_quote_depth = depth;
     }
-    let fence = OpenFence {
-        strict: true,
-        marker,
-        len,
-        indent,
-        quote_depth: depth,
-        list_col,
-        open_range: source.start..source.end,
-    };
-    Some((Box::new(fence), parsed))
+    let fence = OpenFence::new(true, marker, len, indent, depth, list_col);
+    Some((fence, parsed))
 }
 
 pub(super) fn fence_marker_line(

@@ -223,7 +223,10 @@ fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                 _ => {}
             }
         }
-        let mut html = format!("<pre><code class=\"language-{}\">", escape_html_text(word));
+        let mut html = String::with_capacity(code.len().saturating_mul(2) + 64);
+        html.push_str("<pre><code class=\"language-");
+        push_html_escaped(&mut html, word);
+        html.push_str("\">");
         let mut state = LineState::START;
         let mut spans = Vec::new();
         for line in code.split_inclusive('\n') {
@@ -233,15 +236,15 @@ fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
             let mut at = 0;
             for s in &spans {
                 let (start, end) = (s.start as usize, s.end as usize);
-                html.push_str(&escape_html_text(&body[at..start]));
-                html.push_str(&format!(
-                    "<span class=\"{}\">{}</span>",
-                    s.kind.css_class(),
-                    escape_html_text(&body[start..end])
-                ));
+                push_html_escaped(&mut html, &body[at..start]);
+                html.push_str("<span class=\"");
+                html.push_str(s.kind.css_class());
+                html.push_str("\">");
+                push_html_escaped(&mut html, &body[start..end]);
+                html.push_str("</span>");
                 at = end;
             }
-            html.push_str(&escape_html_text(&line[at..]));
+            push_html_escaped(&mut html, &line[at..]);
         }
         html.push_str("</code></pre>\n");
         out.push(Event::Html(CowStr::from(html)));
@@ -443,17 +446,36 @@ pub fn export_stem(title: &str) -> &str {
     }
 }
 
+fn push_html_escaped(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        let rest = &bytes[start..];
+        let next = match memchr::memchr3(b'&', b'<', b'>', rest) {
+            Some(a) => Some(memchr::memchr(b'"', &rest[..a]).unwrap_or(a)),
+            None => memchr::memchr(b'"', rest),
+        };
+        let Some(rel) = next else {
+            out.push_str(&text[start..]);
+            return;
+        };
+        if rel > 0 {
+            out.push_str(&text[start..start + rel]);
+        }
+        let esc = match bytes[start + rel] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            _ => "&quot;",
+        };
+        out.push_str(esc);
+        start += rel + 1;
+    }
+}
+
 pub fn escape_html_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
+    push_html_escaped(&mut out, text);
     out
 }
 

@@ -2,16 +2,16 @@
 //! thread, never while a key is being handled, and kept for the frames that
 //! show it again. Until it is ready the editor shows the formula's source.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{px, size, App, AppContext, Context, Entity, Pixels, RenderImage, Size, Window};
 
+use crate::fxhash::FxHashMap;
 use crate::markdown::math::{renderer, MathMode, MAX_RASTER_SIDE};
 
 /// Formulas kept once they leave the screen. A note rarely shows more than a
 /// few dozen at once; each kept formula is a small texture.
-const KEEP_OFF_SCREEN: usize = 256;
+const KEEP_OFF_SCREEN: usize = 128;
 
 /// Pixel bytes kept for formulas off the screen. Each drawn formula holds
 /// one copy of its pixels (in its [`RenderImage`], which GPUI needs to upload
@@ -91,7 +91,7 @@ fn scale_key(scale: f32) -> u32 {
 }
 
 pub struct MathImageCache {
-    entries: HashMap<MathKey, Entry>,
+    entries: FxHashMap<MathKey, Entry>,
     frame: u64,
     /// Pixel bytes of all drawn formulas kept.
     bytes: usize,
@@ -113,7 +113,7 @@ struct Drawn {
 impl MathImageCache {
     pub fn new(cx: &mut App) -> Entity<Self> {
         cx.new(|_| Self {
-            entries: HashMap::new(),
+            entries: FxHashMap::default(),
             frame: 0,
             bytes: 0,
             style: None,
@@ -341,7 +341,7 @@ mod tests {
 
     fn test_cache() -> MathImageCache {
         MathImageCache {
-            entries: HashMap::new(),
+            entries: FxHashMap::default(),
             frame: 1,
             bytes: 0,
             style: None,

@@ -2231,9 +2231,7 @@ fn wrap_code_line_into(
         descent,
         height: line_h,
     };
-    let push_segment = |line: &mut WrappedLine, piece: &str, color: Rgb, fonts: &mut FontBook| {
-        let runs = fonts.shape_text(piece, FontRole::MonoRegular, font_size);
-        let width: f32 = runs.iter().map(|r| r.width).sum();
+    let push_runs = |line: &mut WrappedLine, runs, width: f32, color: Rgb| {
         line.segments.push(StyledLineSegment {
             style: InlineStyle::default(),
             font_size,
@@ -2247,11 +2245,18 @@ fn wrap_code_line_into(
         });
         line.width += width;
     };
+    let push_segment = |line: &mut WrappedLine, piece: &str, color: Rgb, fonts: &mut FontBook| {
+        let runs = fonts.shape_text(piece, FontRole::MonoRegular, font_size);
+        let width: f32 = runs.iter().map(|r| r.width).sum();
+        push_runs(line, runs, width, color);
+    };
     let mut line = new_line();
     for (range, piece_color) in pieces {
         let piece = &text[range];
-        if line.width + fonts.measure_width(piece, FontRole::MonoRegular, font_size) <= max_w {
-            push_segment(&mut line, piece, piece_color, fonts);
+        let runs = fonts.shape_text(piece, FontRole::MonoRegular, font_size);
+        let width: f32 = runs.iter().map(|r| r.width).sum();
+        if line.width + width <= max_w {
+            push_runs(&mut line, runs, width, piece_color);
             continue;
         }
         // Soft-wrap on grapheme boundaries, as the plain path does.

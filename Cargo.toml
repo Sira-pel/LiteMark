@@ -92,3 +92,35 @@ opt-level = 3
 
 [profile.release.package.unicode-segmentation]
 opt-level = 3
+
+# Hot math layout, glyph rasterization, and PNG encode/decode crates: keep full
+# optimization instead of "z" so formula rendering stays responsive.
+[profile.release.package.ratex-lexer]
+opt-level = 3
+
+[profile.release.package.ratex-parser]
+opt-level = 3
+
+[profile.release.package.ratex-layout]
+opt-level = 3
+
+[profile.release.package.ratex-render]
+opt-level = 3
+
+[profile.release.package.ratex-svg]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.ab_glyph]
+opt-level = 3
+
+[profile.release.package.ab_glyph_rasterizer]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3

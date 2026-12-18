@@ -200,18 +200,27 @@ pub(super) fn line_is_blank(line: &str) -> bool {
 
 /// Open list items, so a marker can be refused when it would interrupt a
 /// paragraph or when it starts at column 4 or later outside a parent item.
-/// Outside any open list (`nested == None`), costs 16 bytes and zero heap
-/// allocations so checkpoints stay allocation-free.
+/// Packs up to 3 nesting levels (`content_col < 32_768`) inline inside the
+/// same 16-byte footprint with zero heap allocations during parsing and
+/// checkpoint cloning, spilling to `overflow` only for deeper nesting or
+/// extreme indentation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ListWalk {
-    /// Paragraph-open flag for the document/container root (index 0).
-    root_para: bool,
-    /// Stack of open list items as `(content_col, para_open)`. Always `None`
-    /// when empty so `PartialEq` stays canonical across checkpoints, and boxed
-    /// so `ListWalk` stays 16 bytes instead of 32.
+    /// Overflow stack when nesting exceeds 3 levels or any `content_col >= 32_768`.
+    /// Always `None` when empty so `PartialEq` stays canonical across checkpoints.
     #[allow(clippy::box_collection)]
-    nested: Option<Box<Vec<(u32, bool)>>>,
+    overflow: Option<Box<Vec<(u32, bool)>>>,
+    /// Inline packed entries `(content_col as u16) | ((para_open as u16) << 15)`.
+    /// Unused slots (`inline_len..3`) are always kept zero for canonical `PartialEq`.
+    inline: [u16; 3],
+    /// Bit 0: `root_para`. Bits 1..3: `inline_len` (`0..=3`).
+    meta: u8,
 }
+
+const LIST_ROOT_PARA: u8 = 1;
+const LIST_LEN_SHIFT: u8 = 1;
+const LIST_PACK_PARA: u16 = 1 << 15;
+const LIST_PACK_COL_MASK: u16 = 0x7FFF;
 
 const _: () = assert!(std::mem::size_of::<ListWalk>() == 16);
 
@@ -252,19 +261,117 @@ pub(super) fn is_structural_line(line: &str, parent_col: usize) -> bool {
 
 impl ListWalk {
     #[inline]
+    fn root_para(&self) -> bool {
+        (self.meta & LIST_ROOT_PARA) != 0
+    }
+
+    #[inline]
+    fn set_root_para(&mut self, open: bool) {
+        if open {
+            self.meta |= LIST_ROOT_PARA;
+        } else {
+            self.meta &= !LIST_ROOT_PARA;
+        }
+    }
+
+    #[inline]
+    fn inline_len(&self) -> usize {
+        (self.meta >> LIST_LEN_SHIFT) as usize
+    }
+
+    #[inline]
+    fn set_inline_len(&mut self, len: usize) {
+        debug_assert!(len <= 3);
+        self.meta = (self.meta & LIST_ROOT_PARA) | ((len as u8) << LIST_LEN_SHIFT);
+    }
+
+    #[inline]
+    fn is_nested(&self) -> bool {
+        self.inline_len() > 0 || self.overflow.is_some()
+    }
+
+    #[inline]
+    fn depth(&self) -> usize {
+        self.inline_len() + self.overflow.as_deref().map_or(0, Vec::len)
+    }
+
+    #[inline]
+    fn last_entry(&self) -> Option<(u32, bool)> {
+        if let Some(ov) = self.overflow.as_deref() {
+            return ov.last().copied();
+        }
+        let n = self.inline_len();
+        if n == 0 {
+            None
+        } else {
+            let p = self.inline[n - 1];
+            Some(((p & LIST_PACK_COL_MASK) as u32, (p & LIST_PACK_PARA) != 0))
+        }
+    }
+
+    #[inline]
+    fn get_para(&self, idx: usize) -> bool {
+        let n = self.inline_len();
+        if idx < n {
+            (self.inline[idx] & LIST_PACK_PARA) != 0
+        } else {
+            self.overflow
+                .as_deref()
+                .and_then(|v| v.get(idx - n))
+                .is_some_and(|&(_, para)| para)
+        }
+    }
+
+    #[inline]
+    fn push_entry(&mut self, col: u32, para: bool) {
+        let n = self.inline_len();
+        if self.overflow.is_none() && n < 3 && col <= LIST_PACK_COL_MASK as u32 {
+            self.inline[n] = (col as u16) | if para { LIST_PACK_PARA } else { 0 };
+            self.set_inline_len(n + 1);
+        } else {
+            self.overflow
+                .get_or_insert_with(|| Box::new(Vec::with_capacity(2)))
+                .push((col, para));
+        }
+    }
+
+    #[inline]
+    fn pop_entry(&mut self) {
+        if let Some(ov) = self.overflow.as_deref_mut() {
+            ov.pop();
+            if ov.is_empty() {
+                self.overflow = None;
+            }
+            return;
+        }
+        let n = self.inline_len();
+        if n > 0 {
+            self.inline[n - 1] = 0;
+            self.set_inline_len(n - 1);
+        }
+    }
+
+    #[inline]
     pub(super) fn in_paragraph(&self) -> bool {
-        self.nested
-            .as_deref()
-            .and_then(|v| v.last().map(|&(_, para)| para))
-            .unwrap_or(self.root_para)
+        self.last_entry()
+            .map_or_else(|| self.root_para(), |(_, para)| para)
     }
 
     #[inline]
     pub(super) fn set_paragraph(&mut self, open: bool) {
-        if let Some(last) = self.nested.as_deref_mut().and_then(|v| v.last_mut()) {
+        if let Some(last) = self.overflow.as_deref_mut().and_then(|v| v.last_mut()) {
             last.1 = open;
+            return;
+        }
+        let n = self.inline_len();
+        if n > 0 {
+            if open {
+                self.inline[n - 1] |= LIST_PACK_PARA;
+            } else {
+                self.inline[n - 1] &= !LIST_PACK_PARA;
+            }
         } else {
-            self.root_para = open;
+            self.set_root_para(open);
         }
     }
 
@@ -282,19 +389,16 @@ impl ListWalk {
             return true;
         };
         let marker_col = leading_column(line);
-        let depth = self.nested.as_deref().map_or(0, Vec::len);
+        let depth = self.depth();
         let parent_depth = depth.saturating_sub(1);
         let nested = parent_depth > 0;
         if marker_col > 3 && !nested && !single_tab_marker(line) {
             return true;
         }
         let parent_para = if parent_depth == 0 {
-            self.root_para
+            self.root_para()
         } else {
-            self.nested
-                .as_deref()
-                .and_then(|v| v.get(parent_depth - 1))
-                .is_some_and(|&(_, para)| para)
+            self.get_para(parent_depth - 1)
         };
         let empty = marker_is_empty(line, &item);
         parent_para && (empty || (item.ordered && item.number != 1))
@@ -302,7 +406,7 @@ impl ListWalk {
 
     #[inline]
     pub(super) fn prepare(&mut self, line: &str) {
-        if self.nested.is_none() || line_is_blank(line) {
+        if !self.is_nested() || line_is_blank(line) {
             return;
         }
         let column = leading_column(line);
@@ -311,24 +415,17 @@ impl ListWalk {
 
     #[inline]
     pub(super) fn prepare_for(&mut self, line: &str, column: usize, is_blank: bool) {
-        if self.nested.is_none() || is_blank {
+        if !self.is_nested() || is_blank {
             return;
         }
         while self
-            .nested
-            .as_deref()
-            .and_then(|v| v.last())
-            .is_some_and(|&(content, _)| column < content as usize)
+            .last_entry()
+            .is_some_and(|(content, _)| column < content as usize)
         {
             if self.continues_lazily(line) {
                 return;
             }
-            if let Some(stack) = self.nested.as_deref_mut() {
-                stack.pop();
-                if stack.is_empty() {
-                    self.nested = None;
-                }
-            }
+            self.pop_entry();
         }
     }
 
@@ -360,14 +457,14 @@ impl ListWalk {
         first_byte: Option<u8>,
         is_blank: bool,
     ) -> Option<ListMarker> {
-        if self.nested.is_some() {
+        if self.is_nested() {
             self.prepare_for(line, indent_cols, is_blank);
         }
         if !matches!(first_byte, Some(b'-' | b'+' | b'*' | b'0'..=b'9')) {
             return None;
         }
         let item = scan_list_marker_pre(line, indent_bytes)?;
-        let nested = self.nested.is_some();
+        let nested = self.is_nested();
         if indent_cols > 3 && !nested && !single_tab_marker(line) {
             return None;
         }
@@ -378,9 +475,7 @@ impl ListWalk {
         let has_text = !rest_is_blank(&line.as_bytes()[item.prefix_end()..]);
         self.set_paragraph(false);
         let col = column_at(line, item.marker_end).min(u32::MAX as usize) as u32;
-        self.nested
-            .get_or_insert_with(|| Box::new(Vec::with_capacity(2)))
-            .push((col, has_text));
+        self.push_entry(col, has_text);
         Some(item)
     }
 
@@ -392,11 +487,11 @@ impl ListWalk {
 
     #[inline]
     pub(super) fn note_block_for(&mut self, line: &str, column: usize, is_blank: bool) {
-        if self.nested.is_some() {
+        if self.is_nested() {
             self.prepare_for(line, column, is_blank);
             self.set_paragraph(false);
         } else {
-            self.root_para = false;
+            self.set_root_para(false);
         }
     }
 
@@ -414,7 +509,7 @@ impl ListWalk {
     /// Document level is 0, so four leading spaces stay indented text.
     #[inline]
     pub(super) fn thematic_parent_col(&self, line: &str) -> usize {
-        if self.nested.is_none() {
+        if !self.is_nested() {
             return 0;
         }
         self.thematic_parent_col_for(leading_column(line))
@@ -422,14 +517,23 @@ impl ListWalk {
 
     #[inline]
     pub(super) fn thematic_parent_col_for(&self, column: usize) -> usize {
-        let Some(stack) = self.nested.as_deref() else {
-            return 0;
-        };
-        stack
-            .iter()
-            .rev()
-            .find_map(|&(content, _)| (column >= content as usize).then_some(content as usize))
-            .unwrap_or(0)
+        if let Some(ov) = self.overflow.as_deref() {
+            if let Some(found) = ov
+                .iter()
+                .rev()
+                .find_map(|&(content, _)| (column >= content as usize).then_some(content as usize))
+            {
+                return found;
+            }
+        }
+        let n = self.inline_len();
+        for i in (0..n).rev() {
+            let content = (self.inline[i] & LIST_PACK_COL_MASK) as usize;
+            if column >= content {
+                return content;
+            }
+        }
+        0
     }
 }
 

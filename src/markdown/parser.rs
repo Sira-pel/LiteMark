@@ -820,6 +820,42 @@ pub struct LineSubstitution {
     pub replacement: Box<str>,
 }
 
+/// One visible slice mapping `(display_range, source_range, atomic)`.
+pub type RowSegment = (std::ops::Range<usize>, std::ops::Range<usize>, bool);
+
+/// Inline single-segment storage for [`RowOffsetMap`], avoiding a `Vec` heap
+/// allocation for the >95% of rows that map a single contiguous range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowSegments {
+    One(RowSegment),
+    Many(Vec<RowSegment>),
+}
+
+impl Default for RowSegments {
+    fn default() -> Self {
+        Self::Many(Vec::new())
+    }
+}
+
+impl RowSegments {
+    #[inline]
+    fn from_vec(mut v: Vec<RowSegment>) -> Self {
+        if v.len() == 1 {
+            Self::One(v.pop().unwrap())
+        } else {
+            Self::Many(v)
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[RowSegment] {
+        match self {
+            Self::One(seg) => std::slice::from_ref(seg),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+}
+
 /// Maps between a visible WYSIWYG display string and original source byte offsets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowOffsetMap {
@@ -828,17 +864,22 @@ pub struct RowOffsetMap {
     /// is one indivisible unit: offsets map only to its edges, never inside.
     /// It is an explicit flag because a substitution can have exactly as many
     /// bytes as its source (`&caps;` is 6 bytes, and so is its decoded text).
-    pub segments: Vec<(std::ops::Range<usize>, std::ops::Range<usize>, bool)>,
+    segments: RowSegments,
     pub line_start: usize,
     pub line_end: usize,
     pub visible_start: usize,
 }
 
 impl RowOffsetMap {
+    #[inline]
+    pub fn segments(&self) -> &[RowSegment] {
+        self.segments.as_slice()
+    }
+
     pub fn identity(start: usize, end: usize) -> Self {
         let len = end.saturating_sub(start);
         Self {
-            segments: vec![(0..len, start..end, false)],
+            segments: RowSegments::One((0..len, start..end, false)),
             line_start: start,
             line_end: end,
             visible_start: start,
@@ -874,6 +915,51 @@ impl RowOffsetMap {
         hidden: &[LineRange],
         subs: &[LineSubstitution],
     ) -> Self {
+        let clamped_vis = visible_start.clamp(line_start, line_end);
+        // Zero-allocation fast paths for plain lines and prefix-only lines
+        // (headings, list items, quotes without inline markup).
+        if subs.is_empty() {
+            if hidden.is_empty() {
+                let len = line_end.saturating_sub(line_start);
+                return Self {
+                    segments: RowSegments::One((0..len, line_start..line_end, false)),
+                    line_start,
+                    line_end,
+                    visible_start: clamped_vis,
+                };
+            }
+            if hidden.len() == 1 {
+                let abs = hidden[0].to_abs(hidden_base);
+                let hs = abs.start.clamp(line_start, line_end);
+                let he = abs.end.clamp(line_start, line_end);
+                if hs == line_start {
+                    let seg = if he < line_end {
+                        (0..(line_end - he), he..line_end, false)
+                    } else {
+                        (0..0, clamped_vis..clamped_vis, false)
+                    };
+                    return Self {
+                        segments: RowSegments::One(seg),
+                        line_start,
+                        line_end,
+                        visible_start: clamped_vis,
+                    };
+                }
+                if he == line_end {
+                    let seg = if hs > line_start {
+                        (0..(hs - line_start), line_start..hs, false)
+                    } else {
+                        (0..0, clamped_vis..clamped_vis, false)
+                    };
+                    return Self {
+                        segments: RowSegments::One(seg),
+                        line_start,
+                        line_end,
+                        visible_start: clamped_vis,
+                    };
+                }
+            }
+        }
         let mut segments = Vec::with_capacity(hidden.len() + subs.len() * 2 + 1);
         let mut disp = 0usize;
         let mut push = |src: std::ops::Range<usize>, disp_len: usize, atomic: bool| {
@@ -927,16 +1013,16 @@ impl RowOffsetMap {
         if cursor < line_end {
             push(cursor..line_end, line_end - cursor, false);
         }
-        let visible_start = visible_start.clamp(line_start, line_end);
-        if segments.is_empty() {
-            let anchor = visible_start;
-            segments.push((0..0, anchor..anchor, false));
-        }
+        let segments = if segments.is_empty() {
+            RowSegments::One((0..0, clamped_vis..clamped_vis, false))
+        } else {
+            RowSegments::from_vec(segments)
+        };
         Self {
             segments,
             line_start,
             line_end,
-            visible_start,
+            visible_start: clamped_vis,
         }
     }
 
@@ -967,6 +1053,7 @@ impl RowOffsetMap {
         subs: &[LineSubstitution],
     ) -> (String, Self) {
         let line_end = line_start + line_text.len();
+        let clamped_vis = visible_start.clamp(line_start, line_end);
         if subs.is_empty() {
             // Fast path: no substitutions — walk visible gaps twice to size exactly.
             let for_each_visible = |f: &mut dyn FnMut(std::ops::Range<usize>)| {
@@ -993,7 +1080,35 @@ impl RowOffsetMap {
             });
 
             let mut display = String::with_capacity(visible_bytes);
-            let mut segments = Vec::with_capacity(visible_count.max(1));
+            if visible_count == 0 {
+                return (
+                    display,
+                    Self {
+                        segments: RowSegments::One((0..0, clamped_vis..clamped_vis, false)),
+                        line_start,
+                        line_end,
+                        visible_start: clamped_vis,
+                    },
+                );
+            }
+            if visible_count == 1 {
+                let mut only: Option<RowSegment> = None;
+                for_each_visible(&mut |src| {
+                    let slice = &line_text[(src.start - line_start)..(src.end - line_start)];
+                    display.push_str(slice);
+                    only = Some((0..display.len(), src, false));
+                });
+                return (
+                    display,
+                    Self {
+                        segments: RowSegments::One(only.unwrap()),
+                        line_start,
+                        line_end,
+                        visible_start: clamped_vis,
+                    },
+                );
+            }
+            let mut segments = Vec::with_capacity(visible_count);
             for_each_visible(&mut |src| {
                 let slice = &line_text[(src.start - line_start)..(src.end - line_start)];
                 let disp_start = display.len();
@@ -1001,18 +1116,13 @@ impl RowOffsetMap {
                 segments.push((disp_start..display.len(), src, false));
             });
 
-            if segments.is_empty() {
-                let anchor = visible_start.clamp(line_start, line_end);
-                segments.push((0..0, anchor..anchor, false));
-            }
-
             return (
                 display,
                 Self {
-                    segments,
+                    segments: RowSegments::Many(segments),
                     line_start,
                     line_end,
-                    visible_start: visible_start.clamp(line_start, line_end),
+                    visible_start: clamped_vis,
                 },
             );
         }
@@ -1076,17 +1186,18 @@ impl RowOffsetMap {
             display.push_str(slice);
             segments.push((disp_start..display.len(), cursor..line_end, false));
         }
-        if segments.is_empty() {
-            let anchor = visible_start.clamp(line_start, line_end);
-            segments.push((0..0, anchor..anchor, false));
-        }
+        let segments = if segments.is_empty() {
+            RowSegments::One((0..0, clamped_vis..clamped_vis, false))
+        } else {
+            RowSegments::from_vec(segments)
+        };
         (
             display,
             Self {
                 segments,
                 line_start,
                 line_end,
-                visible_start: visible_start.clamp(line_start, line_end),
+                visible_start: clamped_vis,
             },
         )
     }
@@ -1095,7 +1206,7 @@ impl RowOffsetMap {
     /// (counted from the row start). Returns `None` when the row has no tab.
     /// The text keeps its real tabs; only the shaped string and this map change.
     pub fn expand_tabs(text: &str, row_start: usize, tab_width: usize) -> Option<(String, Self)> {
-        if tab_width == 0 || !text.contains('\t') {
+        if tab_width == 0 || memchr::memchr(b'\t', text.as_bytes()).is_none() {
             return None;
         }
         let mut display = String::with_capacity(text.len() + 3 * tab_width);
@@ -1139,7 +1250,7 @@ impl RowOffsetMap {
         Some((
             display,
             Self {
-                segments,
+                segments: RowSegments::from_vec(segments),
                 line_start: row_start,
                 line_end: end,
                 visible_start: row_start,
@@ -1149,10 +1260,11 @@ impl RowOffsetMap {
 
     /// Map a byte offset in the source Markdown to the byte offset in `ShapedLine`.
     pub fn source_to_display(&self, src: usize) -> usize {
-        if self.segments.is_empty() {
+        let segs = self.segments.as_slice();
+        if segs.is_empty() {
             return 0;
         }
-        for (disp, s, atomic) in &self.segments {
+        for (disp, s, atomic) in segs {
             if src < s.start {
                 return disp.start;
             }
@@ -1165,15 +1277,16 @@ impl RowOffsetMap {
                 return disp.start + (src - s.start).min(disp.len());
             }
         }
-        self.segments.last().map(|(d, _, _)| d.end).unwrap_or(0)
+        segs.last().map(|(d, _, _)| d.end).unwrap_or(0)
     }
 
     /// Map a byte offset in `ShapedLine` back to source Markdown.
     pub fn display_to_source(&self, disp: usize) -> usize {
-        if self.segments.is_empty() {
+        let segs = self.segments.as_slice();
+        if segs.is_empty() {
             return self.visible_start;
         }
-        for (d, s, atomic) in &self.segments {
+        for (d, s, atomic) in segs {
             if disp < d.end {
                 if *atomic {
                     // Inside an expanded span, snap to the nearer edge.
@@ -1184,10 +1297,7 @@ impl RowOffsetMap {
                 return s.start + offset_in_seg;
             }
         }
-        self.segments
-            .last()
-            .map(|(_, s, _)| s.end)
-            .unwrap_or(self.line_end)
+        segs.last().map(|(_, s, _)| s.end).unwrap_or(self.line_end)
     }
 
     fn slice_source(
@@ -1216,7 +1326,7 @@ impl RowOffsetMap {
     pub fn slice_bounds(&self, disp_range: std::ops::Range<usize>) -> (usize, usize) {
         let mut first = None;
         let mut last = None;
-        for (d, s, atomic) in &self.segments {
+        for (d, s, atomic) in self.segments.as_slice() {
             if d.end <= disp_range.start || d.start >= disp_range.end {
                 continue;
             }
@@ -1236,8 +1346,42 @@ impl RowOffsetMap {
     }
 
     pub fn slice_display(&self, disp_range: std::ops::Range<usize>) -> Self {
+        if let RowSegments::One((d, s, atomic)) = &self.segments {
+            if d.end > disp_range.start && d.start < disp_range.end {
+                let overlap_start = d.start.max(disp_range.start);
+                let overlap_end = d.end.min(disp_range.end);
+                if overlap_end > overlap_start
+                    || (d.start == d.end
+                        && d.start >= disp_range.start
+                        && d.start <= disp_range.end)
+                {
+                    let src_start = Self::slice_source(overlap_start, d, s, *atomic);
+                    let src_end = Self::slice_source(overlap_end, d, s, *atomic);
+                    let new_d_start = overlap_start - disp_range.start;
+                    let new_d_end = overlap_end - disp_range.start;
+                    return Self {
+                        segments: RowSegments::One((
+                            new_d_start..new_d_end,
+                            src_start..src_end,
+                            *atomic,
+                        )),
+                        line_start: src_start,
+                        line_end: src_end,
+                        visible_start: src_start,
+                    };
+                }
+            }
+            let line_start = self.display_to_source(disp_range.start);
+            let line_end = self.display_to_source(disp_range.end);
+            return Self {
+                segments: RowSegments::One((0..0, line_start..line_start, false)),
+                line_start,
+                line_end,
+                visible_start: line_start,
+            };
+        }
         let mut sub_segments = Vec::new();
-        for (d, s, atomic) in &self.segments {
+        for (d, s, atomic) in self.segments.as_slice() {
             if d.end <= disp_range.start || d.start >= disp_range.end {
                 continue;
             }
@@ -1261,11 +1405,13 @@ impl RowOffsetMap {
             .last()
             .map(|(_, s, _)| s.end)
             .unwrap_or_else(|| self.display_to_source(disp_range.end));
-        if sub_segments.is_empty() {
-            sub_segments.push((0..0, line_start..line_start, false));
-        }
+        let segments = if sub_segments.is_empty() {
+            RowSegments::One((0..0, line_start..line_start, false))
+        } else {
+            RowSegments::from_vec(sub_segments)
+        };
         Self {
-            segments: sub_segments,
+            segments,
             line_start,
             line_end,
             visible_start: line_start,
@@ -2187,7 +2333,7 @@ impl ResolvedLine {
         let vis = self.line.prefix_end().min(self.line.source_end());
         let len = self.line.source_end().saturating_sub(vis);
         Arc::new(RowOffsetMap {
-            segments: vec![(0..len, vis..self.line.source_end(), false)],
+            segments: RowSegments::One((0..len, vis..self.line.source_end(), false)),
             line_start: self.line.source_start(),
             line_end: self.line.source_end(),
             visible_start: vis,
@@ -2470,6 +2616,10 @@ pub struct ParseMeta {
     pub(crate) inline_cache: std::sync::Mutex<InlineCache>,
     /// Fast lock-free hint: true once at least one entry is stored in `inline_cache`.
     pub(crate) inline_cache_nonempty: std::sync::atomic::AtomicBool,
+    /// Conservative hint: true if any line in the document may contain `$`.
+    pub has_dollar_lines: bool,
+    /// Conservative hint: true if any opening code fence in the document may be a `math` fence.
+    pub has_math_fences: bool,
 }
 
 impl Default for ParseMeta {
@@ -2485,6 +2635,8 @@ impl Default for ParseMeta {
             ref_index: RefIndex::default(),
             inline_cache: std::sync::Mutex::new(InlineCache::default()),
             inline_cache_nonempty: std::sync::atomic::AtomicBool::new(false),
+            has_dollar_lines: true,
+            has_math_fences: true,
         }
     }
 }
@@ -2502,6 +2654,8 @@ impl Clone for ParseMeta {
             ref_index: self.ref_index.clone(),
             inline_cache: std::sync::Mutex::new(InlineCache::default()),
             inline_cache_nonempty: std::sync::atomic::AtomicBool::new(false),
+            has_dollar_lines: self.has_dollar_lines,
+            has_math_fences: self.has_math_fences,
         }
     }
 }
@@ -2517,6 +2671,8 @@ impl std::fmt::Debug for ParseMeta {
             .field("last_splice", &self.last_splice)
             .field("last_byte_delta", &self.last_byte_delta)
             .field("ref_index", &self.ref_index)
+            .field("has_dollar_lines", &self.has_dollar_lines)
+            .field("has_math_fences", &self.has_math_fences)
             .finish()
     }
 }
@@ -2668,6 +2824,9 @@ impl ParsedDocument {
         lines: std::ops::Range<usize>,
         content: &str,
     ) -> Vec<(std::ops::Range<usize>, String)> {
+        if !self.meta.has_dollar_lines {
+            return Vec::new();
+        }
         /// How far a paragraph is followed up or down from `lines`.
         const MAX_REACH: usize = 256;
         let text = |idx: usize| {
@@ -2714,9 +2873,13 @@ impl ParsedDocument {
                 last += 1;
             }
             let mut open: Option<usize> = None;
+            #[allow(clippy::needless_range_loop)]
             for i in first..=last {
                 if i >= end && open.is_none() {
                     break;
+                }
+                if !self.lines[i].has_inline_triggers() {
+                    continue;
                 }
                 let t = text(i);
                 let bytes = t.as_bytes();
@@ -5055,8 +5218,14 @@ pub fn parse_document(markdown: &str) -> ParsedDocument {
         },
     );
 
-    let (mut code_blocks, mut table_ranges, mut image_lines, ref_index) =
-        extras.finish(lines.len(), markdown.len());
+    let (
+        mut code_blocks,
+        mut table_ranges,
+        mut image_lines,
+        ref_index,
+        has_dollar_lines,
+        has_math_fences,
+    ) = extras.finish(lines.len(), markdown.len());
     #[cfg(debug_assertions)]
     debug_check_side_tables(
         &lines,
@@ -5092,6 +5261,8 @@ pub fn parse_document(markdown: &str) -> ParsedDocument {
             ref_index,
             inline_cache: std::sync::Mutex::new(InlineCache::default()),
             inline_cache_nonempty: std::sync::atomic::AtomicBool::new(false),
+            has_dollar_lines,
+            has_math_fences,
         },
     }
 }
@@ -5193,6 +5364,7 @@ impl Shift {
             || old.prev_ends_block != now.prev_ends_block
             || old.setext_underline != now.setext_underline
             || old.last_content_is_code != now.last_content_is_code
+            || old.open_fence != now.open_fence
             || old.list_walk != now.list_walk
             || old.quote_list_walk != now.quote_list_walk
         {
@@ -5205,23 +5377,6 @@ impl Shift {
                 && self.line(old.frontmatter_close as usize) as u32 == now.frontmatter_close
         };
         if !fm_ok {
-            return false;
-        }
-        let fence_ok = match (&old.open_fence, &now.open_fence) {
-            (None, None) => true,
-            (Some(a), Some(b)) => {
-                a.strict == b.strict
-                    && a.marker == b.marker
-                    && a.len == b.len
-                    && a.indent == b.indent
-                    && a.list_col == b.list_col
-                    && a.quote_depth == b.quote_depth
-                    && self.pos(a.open_range.start) == b.open_range.start
-                    && self.pos(a.open_range.end) == b.open_range.end
-            }
-            _ => false,
-        };
-        if !fence_ok {
             return false;
         }
         match (&old.table, &now.table) {
@@ -5240,9 +5395,6 @@ impl Shift {
 
     #[inline]
     fn state_in_place(self, state: &mut ParseState) {
-        if let Some(fence) = &mut state.open_fence {
-            self.range(&mut fence.open_range);
-        }
         if let Some(table) = &mut state.table {
             table.first = self.line(table.first);
             table.last = self.line(table.last);
@@ -5592,6 +5744,26 @@ impl ParsedDocument {
         let is_table = |line: &ParsedLine| matches!(line.kind(), LineKind::TableRow { .. });
         let new_fences = new_lines.iter().any(is_fence);
         let new_tables = new_table_rows.len();
+        if !self.meta.has_dollar_lines
+            && new_lines.iter().any(|l| {
+                l.has_inline_triggers()
+                    && text
+                        .get(l.source())
+                        .is_some_and(|s| memchr::memchr(b'$', s.as_bytes()).is_some())
+            })
+        {
+            self.meta.has_dollar_lines = true;
+        }
+        if !self.meta.has_math_fences
+            && new_fences
+            && new_lines.iter().any(|l| {
+                matches!(l.kind(), LineKind::CodeFence { opening: true, .. })
+                    && l.fence_language(text)
+                        .is_some_and(super::math::is_math_fence)
+            })
+        {
+            self.meta.has_math_fences = true;
+        }
 
         // Offset local table/row indices in `new_table_rows` and `new_lines`
         // so they land cleanly after `prefix_table_count` / `prefix_row_count`.
@@ -5622,14 +5794,18 @@ impl ParsedDocument {
                     self.lines.splice(restart..k, new_lines);
                 }
                 shift.parsed_lines(&mut self.lines[restart + inserted..]);
-                if shift.delta != 0 || shift.line_delta != 0 {
+                let has_fm = self
+                    .lines
+                    .first()
+                    .is_some_and(|l| matches!(l.kind(), LineKind::Frontmatter { .. }));
+                let shift_states = !self.tables.is_empty() || has_fm;
+                if shift.line_delta != 0 || (shift.delta != 0 && shift_states) {
                     for (line, state) in &mut checkpoints[ix..] {
                         if shift.line_delta != 0 {
                             *line = shift.line(*line);
                         }
-                        if state.open_fence.is_some()
-                            || state.table.is_some()
-                            || state.frontmatter_close != u32::MAX
+                        if shift_states
+                            && (state.table.is_some() || state.frontmatter_close != u32::MAX)
                         {
                             shift.state_in_place(state);
                         }
@@ -6043,7 +6219,7 @@ fn line_unchanged_after_edit(
 }
 
 /// Lines between checkpoints of the parser state.
-pub(crate) const CHECKPOINT_EVERY: usize = 32;
+pub(crate) const CHECKPOINT_EVERY: usize = 64;
 
 /// What `parse_lines` does with the next line.
 pub(crate) enum Step {
@@ -6053,11 +6229,11 @@ pub(crate) enum Step {
 
 /// Everything the parse of one line depends on besides the line itself and
 /// the lines after it: lets a parse resume in the middle of a document.
-/// Rare active-block fields are boxed so idle checkpoints cost 48 bytes and
-/// zero heap allocations.
+/// Rare active-block fields are boxed so checkpoints cost 48 bytes and
+/// zero heap allocations for code blocks and up to 3-level nested lists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParseState {
-    open_fence: Option<Box<OpenFence>>,
+    open_fence: Option<OpenFence>,
     table: Option<Box<DetectedTable>>,
     list_walk: ListWalk,
     /// Open list-item tracker inside a blockquote at the recorded quote depth,
@@ -6327,6 +6503,8 @@ struct ParseExtras {
     image_lines: Vec<u32>,
     ref_index: RefIndex,
     ref_defs: rich::RefDefScan,
+    has_dollar_lines: bool,
+    has_math_fences: bool,
 }
 
 impl ParseExtras {
@@ -6343,6 +6521,28 @@ impl ParseExtras {
         self.table_ranges.on_line(idx, line);
         if is_image_line(line, after_indent) {
             self.image_lines.push(idx as u32);
+        }
+        if !self.has_dollar_lines
+            && line.has_inline_triggers()
+            && memchr::memchr(b'$', sline.text.as_bytes()).is_some()
+        {
+            self.has_dollar_lines = true;
+        }
+        if !self.has_math_fences {
+            if let LineKind::CodeFence {
+                lang,
+                opening: true,
+            } = line.kind()
+            {
+                if lang.start < lang.end
+                    && sline
+                        .text
+                        .get(lang.start as usize..lang.end as usize)
+                        .is_some_and(super::math::is_math_fence)
+                {
+                    self.has_math_fences = true;
+                }
+            }
         }
         match self.ref_defs.step(line, || sline.text) {
             Some(rich::RefDef::Footnote(label)) => {
@@ -6367,6 +6567,8 @@ impl ParseExtras {
             self.table_ranges.finish(line_count),
             self.image_lines,
             self.ref_index,
+            self.has_dollar_lines,
+            self.has_math_fences,
         )
     }
 }
@@ -6409,6 +6611,8 @@ type FinishedExtras = (
     Vec<std::ops::Range<usize>>,
     Vec<u32>,
     RefIndex,
+    bool,
+    bool,
 );
 
 /// Fast equivalent of `line.trim().starts_with("```")` / `"~~~"` using the
@@ -6572,12 +6776,12 @@ fn parse_lines(
 
         // Top-level and quoted fences must match the opening marker and
         // length. Plain list fences keep the trimmed-marker rule.
-        if let Some(fence) = open_fence.as_deref() {
+        if let Some(fence) = *open_fence {
             let fence_qdepth = fence.quote_depth;
             if fence_qdepth > 0 {
                 // The first quote marker must still be inside the same item.
                 // Subsequent markers use the normal three-column allowance.
-                let prefix = (fence.list_col..=fence.list_col + 3)
+                let prefix = (fence.list_col()..=fence.list_col() + 3)
                     .contains(&indent_cols)
                     .then(|| strip_exact_blockquote_markers(after_indent, fence_qdepth))
                     .flatten()
@@ -6586,8 +6790,8 @@ fn parse_lines(
                     list_walk.note_block_for(line, indent_cols, is_blank);
                     let q_len = indent_bytes + len;
                     let inner = &line[q_len..];
-                    let in_list = fence.list_col > 0;
-                    let mut parsed = if is_closing_fence(inner, fence.marker, fence.len, 3) {
+                    let in_list = fence.list_col() > 0;
+                    let mut parsed = if is_closing_fence(inner, fence.marker(), fence.len(), 3) {
                         *open_fence = None;
                         fence_marker_line(
                             line_source,
@@ -6597,7 +6801,7 @@ fn parse_lines(
                             fence_qdepth,
                         )
                     } else {
-                        let strip = q_len + prefix_through_column(inner, fence.indent);
+                        let strip = q_len + prefix_through_column(inner, fence.indent());
                         code_content_line(line_source, line, strip, fence_qdepth)
                     };
                     if in_list {
@@ -6612,26 +6816,24 @@ fn parse_lines(
                 *last_content_is_code = false;
             } else {
                 list_walk.note_block_for(line, indent_cols, is_blank);
-                let closes = open_fence.as_ref().is_some_and(|fence| {
-                    if fence.strict {
-                        first_byte == Some(fence.marker)
-                            && indent_cols <= 3
-                            && is_closing_fence(line, fence.marker, fence.len, 3)
-                    } else {
-                        trimmed_starts_with_triple(after_indent, first_byte, fence.marker)
-                    }
-                });
+                let closes = if fence.strict() {
+                    first_byte == Some(fence.marker())
+                        && indent_cols <= 3
+                        && is_closing_fence(line, fence.marker(), fence.len(), 3)
+                } else {
+                    trimmed_starts_with_triple(after_indent, first_byte, fence.marker())
+                };
                 if closes {
-                    let _fence = open_fence.take().expect("fence");
+                    *open_fence = None;
                     let parsed =
                         fence_marker_line(line_source, line, LineRange::new(0, 0), false, 0);
                     push_line!(parsed);
                 } else {
-                    let strip = open_fence
-                        .as_ref()
-                        .filter(|fence| fence.strict && fence.indent > 0)
-                        .map(|fence| prefix_through_column(line, fence.indent))
-                        .unwrap_or(0);
+                    let strip = if fence.strict() && fence.indent() > 0 {
+                        prefix_through_column(line, fence.indent())
+                    } else {
+                        0
+                    };
                     let parsed = code_content_line(line_source, line, strip, 0);
                     push_line!(parsed);
                 }
@@ -6648,15 +6850,7 @@ fn parse_lines(
         };
         if let Some((marker, len, indent, lang)) = open_top {
             list_walk.note_block_for(line, indent_cols, is_blank);
-            *open_fence = Some(Box::new(OpenFence {
-                strict: true,
-                marker,
-                len,
-                indent,
-                quote_depth: 0,
-                list_col: 0,
-                open_range: sline.start..sline.end,
-            }));
+            *open_fence = Some(OpenFence::new(true, marker, len, indent, 0, 0));
             let parsed = fence_marker_line(line_source, line, lang, true, 0);
             push_line!(parsed);
             continue;
@@ -6688,15 +6882,7 @@ fn parse_lines(
             if trimmed_starts_with_triple(after_indent, first_byte, b'`') {
                 list_walk.note_block_for(line, indent_cols, is_blank);
                 let lang = trimmed_fence_lang_range(line, b'`');
-                *open_fence = Some(Box::new(OpenFence {
-                    strict: false,
-                    marker: b'`',
-                    len: 3,
-                    indent: 0,
-                    quote_depth: 0,
-                    list_col: 0,
-                    open_range: sline.start..sline.end,
-                }));
+                *open_fence = Some(OpenFence::new(false, b'`', 3, 0, 0, 0));
                 let parsed = fence_marker_line(line_source, line, lang, true, 0);
                 push_line!(parsed);
                 continue;
@@ -6707,15 +6893,7 @@ fn parse_lines(
             if trimmed_starts_with_triple(after_indent, first_byte, b'~') {
                 list_walk.note_block_for(line, indent_cols, is_blank);
                 let lang = trimmed_fence_lang_range(line, b'~');
-                *open_fence = Some(Box::new(OpenFence {
-                    strict: false,
-                    marker: b'~',
-                    len: 3,
-                    indent: 0,
-                    quote_depth: 0,
-                    list_col: 0,
-                    open_range: sline.start..sline.end,
-                }));
+                *open_fence = Some(OpenFence::new(false, b'~', 3, 0, 0, 0));
                 let parsed = fence_marker_line(line_source, line, lang, true, 0);
                 push_line!(parsed);
                 continue;

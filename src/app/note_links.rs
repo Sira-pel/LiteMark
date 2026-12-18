@@ -41,6 +41,12 @@ impl LiteMarkApp {
         if !tab.file_type.supports_markdown_features() {
             return false;
         }
+        // Check the clicked line for a wiki link first so Ctrl+clicking plain
+        // text in Raw mode never triggers a full-document Markdown parse.
+        let Some((name, heading)) = crate::model::note_links::wiki_link_at(&tab.content, offset)
+        else {
+            return false;
+        };
         let in_code_or_frontmatter = {
             let parsed = tab.parsed();
             parsed
@@ -61,10 +67,6 @@ impl LiteMarkApp {
         if in_code_or_frontmatter {
             return false;
         }
-        let Some((name, heading)) = crate::model::note_links::wiki_link_at(&tab.content, offset)
-        else {
-            return false;
-        };
         let source = tab
             .file_path
             .clone()
