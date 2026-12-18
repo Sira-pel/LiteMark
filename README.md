@@ -32,7 +32,7 @@
   </picture>
 </p>
 
-LiteMark is a free, open-source Markdown editor and note-taking app. Write in raw Markdown or a WYSIWYG view, keep your notes as plain `.md` files in a local folder, and export them to PDF, HTML or plain text. It is a native desktop app written in Rust and drawn on the GPU, and it works fully offline.
+LiteMark is a free, open-source Markdown editor and note-taking app. Write in raw Markdown or a WYSIWYG view, link notes together with `[[`, write math and coloured code, keep your notes as plain `.md` files in a local folder, and export them to PDF, HTML or plain text. It is a native desktop app written in Rust and drawn on the GPU, and it works fully offline.
 
 > [!WARNING]
 > **Beta (0.x).** LiteMark works, but it has had little testing outside the author's machine. Keep backups of important notes and please [report bugs](https://github.com/Sira-pel/LiteMark/issues).
@@ -86,6 +86,8 @@ Windows and macOS builds are produced by CI and have had little hands-on testing
 **Writing**
 - Raw Markdown and WYSIWYG views of the same document.
 - Headings 1–6, bold, italic, underline, strikethrough, highlight, links, lists, task lists, quotes, inline code, code blocks and tables.
+- Math formulas in KaTeX syntax: inline `$...$`, `$$...$$` blocks and ```` ```math ```` blocks are drawn as math. Put the caret on a formula to edit its source.
+- Code blocks coloured in 15 languages (Rust, Python, JavaScript, TypeScript, JSON, HTML, CSS, Bash, C, C++, Java, Go, SQL, YAML, Markdown), with a Copy button on each block.
 - Paste a URL over selected text to turn it into a link.
 - Paste or drop images straight into a note.
 - Optional line numbers in raw view.
@@ -96,19 +98,25 @@ Windows and macOS builds are produced by CI and have had little hands-on testing
 - Document outline for long notes (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>).
 - Find and replace, with match case.
 
+**Linking notes**
+- Type `[[` to pick a note and insert a link to it: a relative Markdown link by default, or a `[[wiki]]` link after pressing <kbd>Tab</kbd> in the picker. LiteMark remembers your choice.
+- `[[Note]]`, `[[Note#Heading]]` and `[[Note|alias]]` links open with <kbd>Ctrl</kbd>+click in WYSIWYG view.
+- A **Linked from** list under the outline shows every note that links to the open one. Click a row to open that note at the link.
+
 **Organizing**
 - Notes sidebar: create, rename, duplicate, move and trash notes and folders. Notes live in `~/Documents/LiteMark` by default.
 - Tabs, restored the next time you open the app.
 
 **Files**
 - Open `.md`, `.txt` and `.pdf` (as extracted text).
-- Export to PDF, HTML, Markdown or plain text.
+- Export to PDF, HTML, Markdown or plain text. HTML export draws formulas as SVG and keeps code colours; PDF export keeps code colours.
 - Safe saving: writes go to a temporary file and are renamed into place.
 - Notices when another program changes or deletes an open note.
 
 **Comfort**
 - Dark, light or system theme; zoom; word wrap; zen mode.
 - Undo and redo, and a full shortcut list on <kbd>F1</kbd>.
+- A built-in speed test and an optional speed overlay, both in Settings.
 
 ## Keyboard shortcuts
 
@@ -120,6 +128,7 @@ Windows and macOS builds are produced by CI and have had little hands-on testing
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Find in note / search all notes |
 | <kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd> | Bold / italic / underline |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Toggle raw and WYSIWYG |
+| <kbd>[</kbd><kbd>[</kbd> | Link to another note |
 | <kbd>Ctrl</kbd>+<kbd>\\</kbd> | Toggle the sidebar |
 | <kbd>F11</kbd> | Zen mode |
 
@@ -147,6 +156,8 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd>. Press <kbd>F1</kbd> in the ap
 | Ctrl+1 … 6 | Heading 1 … 6 |
 | Ctrl+E | Inline code |
 | Ctrl+K | Insert a link |
+| [[ | Link to another note (Tab in the picker switches Markdown / wiki links) |
+| Ctrl+click | Open a link or a [[wiki]] link (WYSIWYG view) |
 | Ctrl+Shift+C | Code block |
 | Ctrl+Shift+M | Toggle raw and WYSIWYG |
 | Ctrl+Shift+L | Toggle line numbers (raw view) |
@@ -182,13 +193,18 @@ As ordinary Markdown (`.md`) files in `~/Documents/LiteMark` by default. If `~/D
 **Can LiteMark handle very large Markdown files?**
 Yes. It is tested with notes up to about 15 MB in both raw and WYSIWYG view.
 
+**Does LiteMark support math and wiki links?**
+Yes. Formulas in KaTeX syntax (`$...$`, `$$...$$` and ```` ```math ````) are drawn as math, and `[[Note]]` links open the note they name. See [Features](#features).
+
 **Can LiteMark export Markdown to PDF?**
 Yes. Notes export to PDF, HTML, Markdown or plain text.
 
 ## Known limitations
 
 - Opening a PDF shows extracted text only.
-- No plugins, backlinks or graph view.
+- No plugins or graph view.
+- `[[wiki]]` links open with Ctrl+click but show as plain text in WYSIWYG view and in exports. The Linked from list follows saved files, so a new link shows up after you save.
+- PDF and plain-text export show formulas as their source. Chemistry formulas (`\ce`) are not supported.
 - Windows and macOS builds are not code-signed or notarized.
 - Updates are not installed automatically; the app only tells you when a new release is out.
 - In WYSIWYG view, inline styles (bold, italic and so on) can continue onto the next line, except in a run of more than 64 lines with no blank line between them. There, each line is styled on its own, so typing stays fast in long logs and lists. Exports are not affected.
