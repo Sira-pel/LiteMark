@@ -155,7 +155,7 @@ impl LiteMarkApp {
                 // dropped; the switch already asked for a new one.
                 if this.workspace.folder_path == folder {
                     let before = this.active_backlinks().to_vec();
-                    this.links.index = Arc::new(index);
+                    this.links.index = index;
                     this.links.last_build = Some(took);
                     // Redraw only when the backlinks on screen changed.
                     if this.active_backlinks() != before.as_slice() {

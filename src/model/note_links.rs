@@ -925,7 +925,9 @@ impl NoteNames {
                 while let Some(rest) = tail.strip_prefix("../") {
                     if let Some(parent) = cur_dir.parent() {
                         cur_dir = parent;
-                        tail = rest;
+                        // `..//x` is `../x`: a leftover `/` would make the
+                        // tail absolute and `push` would drop `cur_dir`.
+                        tail = rest.trim_start_matches('/');
                     } else {
                         break;
                     }
@@ -1260,23 +1262,23 @@ pub fn build_link_index(
 }
 
 /// Incremental app-facing build that reuses a pre-built shared [`NoteNames`]
-/// and skips `relink()` completely when the note set and every note's links
-/// are unchanged.
+/// and, when the note set and every note's links are unchanged, returns
+/// `previous` itself (no relink, no copy of its maps).
 pub fn build_link_index_with_names(
     notes: &[PathBuf],
-    previous: &LinkIndex,
+    previous: &Arc<LinkIndex>,
     names: Arc<NoteNames>,
     force: &HashSet<PathBuf>,
     read: impl Fn(&Path) -> Option<String> + Sync,
-) -> LinkIndex {
+) -> Arc<LinkIndex> {
     let (sources, any_reread) = scan_sources(notes, &previous.sources, force, &read);
     if !any_reread
         && Arc::ptr_eq(&previous.names, &names)
         && sources.len() == previous.sources.len()
     {
-        return previous.clone();
+        return Arc::clone(previous);
     }
-    LinkIndex::from_sources_shared(sources, names)
+    Arc::new(LinkIndex::from_sources_shared(sources, names))
 }
 
 fn scan_sources(
@@ -2133,7 +2135,7 @@ mod tests {
 
         let first = build_link_index_with_names(
             &notes,
-            &LinkIndex::default(),
+            &Arc::default(),
             Arc::clone(&shared_names),
             &HashSet::new(),
             read,
@@ -2151,6 +2153,67 @@ mod tests {
         );
         assert_eq!(second.backlinks(&b).len(), 1);
         assert!(Arc::ptr_eq(&second.names, &shared_names));
+        // Nothing changed: the same index comes back, not a copy.
+        assert!(Arc::ptr_eq(&second, &first));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn path_links_with_doubled_slashes_after_dot_dot_resolve_like_a_full_join() {
+        let names = names(&[
+            "/w/a.md",
+            "/w/sub/b.md",
+            "/w/sub/deep/c.md",
+            "/a.md",
+            "/b.md",
+        ]);
+        let source = Path::new("/w/sub/deep/c.md");
+        for (rel, want) in [
+            ("..//b.md", "/w/sub/b.md"),
+            ("..///b.md", "/w/sub/b.md"),
+            ("../..//a.md", "/w/a.md"),
+            ("..//..//a.md", "/w/a.md"),
+            ("..//../a.md", "/w/a.md"),
+        ] {
+            assert_eq!(
+                names.resolve(source, &LinkTarget::Path(rel.into())),
+                Some(Path::new(want)),
+                "{rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_path_lookup_matches_normalizing_the_full_join() {
+        let mut notes = vec!["/a.md".to_string(), "/b.md".to_string()];
+        for dir in ["/w", "/w/sub", "/w/sub/deep"] {
+            for file in ["a.md", "b.md"] {
+                notes.push(format!("{dir}/{file}"));
+            }
+        }
+        let refs: Vec<&str> = notes.iter().map(String::as_str).collect();
+        let names = names(&refs);
+        let parts = ["..", "..", ".", "", "sub", "deep", "w", "a.md", "b.md"];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let (mut join_buf, mut norm_buf) = (PathBuf::new(), PathBuf::new());
+        for _ in 0..20_000 {
+            let dir = Path::new(["/w", "/w/sub", "/w/sub/deep", "/"][next(4)]);
+            let mut rel = String::new();
+            for i in 0..1 + next(5) {
+                if i > 0 {
+                    rel.push('/');
+                }
+                rel.push_str(parts[next(parts.len())]);
+            }
+            let got = names.lookup_joined(dir, &rel, &mut join_buf, &mut norm_buf);
+            let want = names.lookup_arc(&normalize_path(&dir.join(&rel)));
+            assert_eq!(got, want, "dir {dir:?} rel {rel:?}");
+        }
     }
 }
