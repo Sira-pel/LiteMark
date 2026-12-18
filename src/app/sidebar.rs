@@ -544,6 +544,8 @@ impl LiteMarkApp {
     }
 
     pub(super) fn refresh_workspace_ids(&mut self) {
+        // The notes may have changed: the link index follows in the background.
+        self.links.invalidate(&self.workspace.files);
         if self.tabs.iter().all(|tab| tab.file_path.is_none()) {
             for tab in &mut self.tabs {
                 tab.workspace_file_id = None;
@@ -572,7 +574,11 @@ impl LiteMarkApp {
             self.prompt_modal_data(prompt).2.len()
         } else if self.show_pdf_modal || self.sidebar_menu.is_some() {
             2
-        } else if self.show_about_modal || self.show_shortcuts_modal || self.show_pdf_export_modal {
+        } else if self.show_about_modal
+            || self.show_shortcuts_modal
+            || self.show_pdf_export_modal
+            || self.speed_report.is_some()
+        {
             1
         } else {
             0

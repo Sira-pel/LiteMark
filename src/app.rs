@@ -34,6 +34,7 @@ mod file_ops;
 mod find;
 mod input_handler;
 mod key_bindings;
+mod link_index;
 mod menus;
 mod note_assets;
 mod note_links;
@@ -43,6 +44,7 @@ mod render;
 mod scroll;
 mod sidebar;
 mod sidebar_clipboard;
+mod speed_test;
 mod tabs;
 
 pub(crate) use quick_open::QuickOpen;
@@ -239,6 +241,23 @@ pub struct LiteMarkApp {
     /// discard, workspace delete/move). The next render tells
     /// `note_image_cache` to release pictures no open tab references.
     pub(crate) closed_tab_ids: Vec<String>,
+    /// The speed test's meter and tour; `None` unless the test or its
+    /// overlay is on, so normal frames pay one check.
+    speed_probe: Option<Rc<RefCell<speed_test::SpeedProbe>>>,
+    /// The results card after a speed test.
+    speed_report: Option<speed_test::SpeedReport>,
+    /// Run folders of test notes not deleted yet: each goes once no tab
+    /// shows its note and no test uses it.
+    speed_note_dirs: Vec<PathBuf>,
+    /// Size of the note the speed test generates (smaller in tests).
+    speed_note_bytes: usize,
+    /// Folder each run makes its own private folder in (one per test in
+    /// tests).
+    speed_note_base: PathBuf,
+    /// Counts runs, so a late note write from a cancelled run is ignored.
+    speed_runs: u64,
+    /// The exit code `litemark --speed-test` quits with, once it is done.
+    speed_exit_code: Option<i32>,
     /// Error toast queued when a deferred tab fails synchronous load on
     /// activation; flushed by `ensure_active_tab_loaded`.
     pending_deferred_toast: Option<String>,
@@ -331,6 +350,8 @@ pub struct LiteMarkApp {
     pub quick_open_field: Entity<LineField>,
     /// Number of the content search that may still report back.
     quick_open_epoch: Arc<AtomicU64>,
+    /// Which notes link to which, built in the background.
+    pub(crate) links: link_index::LinkState,
     pub pending_create_focus: bool,
     pub field_owns_keys: bool,
     pub field_focus: TextInput,
@@ -362,21 +383,29 @@ pub struct LiteMarkApp {
 }
 
 impl LiteMarkApp {
-    pub fn new(initial_file: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let settings = EditorSettings::load();
+    /// The main window. With `ephemeral` (`litemark --speed-test`) it reads
+    /// the user's settings for the look but never writes them, and leaves
+    /// their drafts, saved tabs and notes folder alone.
+    pub fn new(initial_file: Option<PathBuf>, ephemeral: bool, cx: &mut Context<Self>) -> Self {
+        let mut settings = EditorSettings::load();
         // A file opened from the file manager is for a quick read: no sidebar,
         // whatever the saved preference (which stays untouched).
         let show_sidebar = settings.show_sidebar && initial_file.is_none();
+        let settings_warning = settings.save_blocked.clone().filter(|_| !ephemeral);
+        if ephemeral {
+            // Every settings write stops here, quietly (see `save_settings`).
+            settings.save_blocked = Some("speed test window".into());
+            settings.check_for_updates = false;
+        }
         // Told once here; save_settings stays quiet about it afterwards.
         let settings_save_failed = settings.save_blocked.is_some();
-        let settings_warning = settings.save_blocked.clone();
         // Reopen the folder the user last switched to; fall back to the
         // default notes folder when it is gone.
         let notes_dir = match settings.workspace_folder.clone().filter(|p| p.is_dir()) {
             Some(dir) => dir,
             None => {
                 let dir = get_or_create_notes_dir();
-                if initial_file.is_none() {
+                if initial_file.is_none() && !ephemeral {
                     seed_welcome_note(&dir);
                 }
                 dir
@@ -803,6 +832,13 @@ impl LiteMarkApp {
             note_image_cache: crate::ui::note_images::NoteImageCache::new(cx),
             math_cache: crate::ui::math_images::MathImageCache::new(cx),
             closed_tab_ids: Vec::new(),
+            speed_probe: None,
+            speed_report: None,
+            speed_note_dirs: Vec::new(),
+            speed_note_bytes: crate::speed_test::NOTE_BYTES,
+            speed_note_base: crate::speed_test::note_base(),
+            speed_runs: 0,
+            speed_exit_code: None,
             pending_deferred_toast: None,
             deferred_loading_tab: None,
             selection_words: None,
@@ -848,7 +884,11 @@ impl LiteMarkApp {
             recent_menu_cache: None,
             tab_settings_dirty: false,
             tab_settings_save_pending: false,
-            drafts: drafts::DraftState::new(crate::services::drafts::default_drafts_dir()),
+            drafts: drafts::DraftState::new(if ephemeral {
+                None
+            } else {
+                crate::services::drafts::default_drafts_dir()
+            }),
             rename_target: None,
             rename_value: String::new(),
             rename_field,
@@ -858,6 +898,7 @@ impl LiteMarkApp {
             quick_open: None,
             quick_open_field,
             quick_open_epoch: Arc::new(AtomicU64::new(0)),
+            links: Default::default(),
             pending_create_focus: false,
             field_owns_keys: false,
             field_focus: TextInput::Editor,
@@ -876,6 +917,9 @@ impl LiteMarkApp {
             table_action_anchor: None,
             title_drag_armed: Rc::new(Cell::new(false)),
         };
+        if ephemeral {
+            return app;
+        }
         let reopened = app.restore_saved_tabs(opened_initial);
         let recovered = app.recover_drafts();
         if recovered > 0 {
@@ -1033,6 +1077,13 @@ impl LiteMarkApp {
             note_image_cache: crate::ui::note_images::NoteImageCache::new(cx),
             math_cache: crate::ui::math_images::MathImageCache::new(cx),
             closed_tab_ids: Vec::new(),
+            speed_probe: None,
+            speed_report: None,
+            speed_note_dirs: Vec::new(),
+            speed_note_bytes: crate::speed_test::NOTE_BYTES,
+            speed_note_base: crate::speed_test::note_base(),
+            speed_runs: 0,
+            speed_exit_code: None,
             pending_deferred_toast: None,
             deferred_loading_tab: None,
             selection_words: None,
@@ -1088,6 +1139,7 @@ impl LiteMarkApp {
             quick_open: None,
             quick_open_field: Self::dummy_line_field(cx, "quick-open-field"),
             quick_open_epoch: Arc::new(AtomicU64::new(0)),
+            links: Default::default(),
             pending_create_focus: false,
             field_owns_keys: false,
             field_focus: TextInput::Editor,
@@ -1274,6 +1326,10 @@ mod table_drag_handler_tests;
 #[path = "viewport_culling_tests.rs"]
 mod viewport_culling_tests;
 
+#[cfg(test)]
+#[path = "speed_test_app_tests.rs"]
+mod speed_test_app_tests;
+
 #[cfg(all(test, feature = "heap-count", not(feature = "mimalloc")))]
 #[path = "memory_bench_tests.rs"]
 mod memory_bench_tests;
@@ -1364,6 +1420,9 @@ mod sidebar_clipboard_tests;
 #[path = "tab_restore_tests.rs"]
 mod tab_restore_tests;
 
+#[cfg(test)]
+#[path = "linked_notes_tests.rs"]
+mod linked_notes_tests;
 #[cfg(test)]
 #[path = "quick_open_tests.rs"]
 mod quick_open_tests;

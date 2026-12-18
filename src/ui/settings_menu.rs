@@ -160,6 +160,27 @@ pub fn build_settings_menu_items(
     ]
 }
 
+/// Puts the speed test's items just above "Help & shortcuts".
+pub fn insert_speed_test_items(
+    items: &mut Vec<MenuItem>,
+    overlay_on: bool,
+    on_run: impl Fn(&mut App) + 'static,
+    on_toggle_overlay: impl Fn(&mut App) + 'static,
+) {
+    let at = items
+        .iter()
+        .position(|item| item.label.as_ref() == "Help & shortcuts")
+        .unwrap_or(items.len());
+    let speed = [
+        MenuItem::action("Run speed test", None, None, move |_, cx| on_run(cx)),
+        MenuItem::check("Show speed overlay", overlay_on, None, move |_, cx| {
+            on_toggle_overlay(cx)
+        }),
+        MenuItem::divider(),
+    ];
+    items.splice(at..at, speed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::build_settings_menu_items;

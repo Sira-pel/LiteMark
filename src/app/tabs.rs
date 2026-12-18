@@ -248,6 +248,7 @@ impl LiteMarkApp {
                     }
                     self.show_toast(format!("Saved {title}"), cx);
                 }
+                self.links.note_saved(path);
             }
             AsyncSave::Conflict(deleted) => {
                 if still_there {
@@ -368,6 +369,9 @@ impl LiteMarkApp {
             }
         }
         self.record_disk_version(id);
+        // Saving on close or overwriting a conflict can change backlinks
+        // even when the workspace tree itself hasn't changed.
+        self.links.note_saved(&saved_path);
         // Re-saving a file the sidebar already lists changes nothing in the
         // tree, so skip rescanning the workspace on every Ctrl+S.
         let listed = previous_path.as_ref() == Some(&saved_path)
@@ -564,12 +568,17 @@ impl LiteMarkApp {
                 .iter()
                 .filter(|tab| tab.file_type != FileType::Pdf)
                 .filter_map(|tab| tab.file_path.as_ref())
+                // The speed test's note is never reopened or listed as recent.
+                .filter(|path| !crate::speed_test::is_test_note(path))
         };
         // Runs every frame: compare in place and only allocate on a change.
         let open_changed = !open_paths().eq(self.settings.open_tabs.iter());
         let new_open: Option<Vec<PathBuf>> = open_changed.then(|| open_paths().cloned().collect());
         let (active_changed, new_active, recent_changed, new_recent) = {
-            let active_path = self.active_tab().and_then(|tab| tab.file_path.as_deref());
+            let active_path = self
+                .active_tab()
+                .and_then(|tab| tab.file_path.as_deref())
+                .filter(|path| !crate::speed_test::is_test_note(path));
             let open: &[PathBuf] = new_open.as_deref().unwrap_or(&self.settings.open_tabs);
             let target_active =
                 active_path.filter(|p| open.iter().any(|entry| entry.as_path() == *p));
