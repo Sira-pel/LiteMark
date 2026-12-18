@@ -26,6 +26,11 @@ impl Render for LiteMarkApp {
         {
             self.render_count += 1;
         }
+        // Speed test: start this frame's clock and take the tour's next step
+        // before anything reads the note.
+        if self.speed_probe.is_some() {
+            self.speed_probe_frame(window, cx);
+        }
         let theme = Theme::resolve(self.settings.theme, window.appearance());
         self.sync_frame_state(&theme, window, cx);
         self.sync_tab_settings();
@@ -46,6 +51,7 @@ impl Render for LiteMarkApp {
             self.note_image_cache.update(cx, |cache, cx| {
                 cache.forget_tabs(&closed, Some(window), cx);
             });
+            self.sweep_speed_note();
         }
         let stats_selection = self.selection_word_count();
         // Borrow the tab only for the few fields the chrome reads. Cloning it
@@ -407,6 +413,34 @@ impl Render for LiteMarkApp {
                     this.prompt_selected_ix = 0;
                     cx.notify();
                 });
+            }
+        };
+
+        let on_run_speed_test = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.start_speed_test(false, cx));
+            }
+        };
+
+        let on_toggle_speed_overlay = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.toggle_speed_overlay(cx));
+            }
+        };
+
+        let on_copy_speed_results = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.copy_speed_results(cx));
+            }
+        };
+
+        let on_close_speed_results = {
+            let view = view.clone();
+            move |cx: &mut App| {
+                let _ = view.update(cx, |this, cx| this.close_speed_results(cx));
             }
         };
 
@@ -1265,19 +1299,28 @@ impl Render for LiteMarkApp {
                         Point::new(window.viewport_size().width - px(8.0), px(76.0)),
                         Corner::TopRight,
                         px(220.0),
-                        build_settings_menu_items(
-                            self.settings.theme,
-                            self.settings.base_font_size,
-                            on_set_theme.clone(),
-                            on_set_font_size.clone(),
-                            on_open_shortcuts.clone(),
-                            on_open_about.clone(),
-                            self.settings.check_for_updates,
-                            on_toggle_update_checks.clone(),
-                            on_check_updates_now.clone(),
-                            self.settings.reopen_tabs_on_startup,
-                            on_toggle_reopen_tabs.clone(),
-                        ),
+                        {
+                            let mut items = build_settings_menu_items(
+                                self.settings.theme,
+                                self.settings.base_font_size,
+                                on_set_theme.clone(),
+                                on_set_font_size.clone(),
+                                on_open_shortcuts.clone(),
+                                on_open_about.clone(),
+                                self.settings.check_for_updates,
+                                on_toggle_update_checks.clone(),
+                                on_check_updates_now.clone(),
+                                self.settings.reopen_tabs_on_startup,
+                                on_toggle_reopen_tabs.clone(),
+                            );
+                            insert_speed_test_items(
+                                &mut items,
+                                self.speed_overlay_on(),
+                                on_run_speed_test.clone(),
+                                on_toggle_speed_overlay.clone(),
+                            );
+                            items
+                        },
                     ),
                     MenuId::Hamburger => {
                         let file_items = build_file_menu_items(
@@ -2076,6 +2119,15 @@ impl Render for LiteMarkApp {
                     &theme,
                 ))
             })
+            .when_some(self.speed_report.as_ref(), |s, report| {
+                s.child(speed_test::render_speed_results_modal(
+                    report,
+                    self.prompt_focus_handle.clone(),
+                    on_copy_speed_results.clone(),
+                    on_close_speed_results.clone(),
+                    &theme,
+                ))
+            })
             .when_some(quick_open_overlay, |s, overlay| s.child(overlay))
             .when_some(menu_overlay, |s, overlay| s.child(overlay))
             .when_some(self.error_message.clone(), |s, message| {
@@ -2257,6 +2309,10 @@ impl Render for LiteMarkApp {
                     )
                 },
             )
+            // Last, so its paint ends the frame the speed test times.
+            .when_some(self.render_speed_overlay(&theme), |s, overlay| {
+                s.child(overlay)
+            })
     }
 }
 
@@ -2269,6 +2325,7 @@ impl LiteMarkApp {
         if self.allow_window_close {
             if self.flush_settings_for_exit() {
                 self.remove_drafts_for_exit();
+                self.remove_speed_notes_for_exit();
                 window.remove_window();
             } else {
                 // The settings write failed: stay open to show why.
