@@ -140,25 +140,70 @@ const M_TEMPLATE: u8 = 6;
 const M_RAW: u8 = 7;
 const M_RAW_BACKTICK: u8 = 8;
 const M_HTML_TAG: u8 = 9;
+/// Inside a Bash here-document: `depth` is 1 for `<<-` (leading tabs
+/// before the end marker are allowed), and `tag` is the marker's
+/// [`heredoc_tag`].
+const M_HEREDOC: u8 = 10;
 
 /// Lexer state carried from the end of one line to the start of the next.
-/// Two bytes, `Copy`: what is still open, and a depth (nested comments,
-/// raw-string hashes or CSS brace depth).
+/// Four bytes, `Copy`: what is still open, a depth (nested comments,
+/// raw-string hashes or CSS brace depth) and, in a Bash here-document, its
+/// end marker's hash.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LineState {
     mode: u8,
     depth: u8,
+    tag: u16,
 }
 
 impl LineState {
     pub const START: LineState = LineState {
         mode: M_NORMAL,
         depth: 0,
+        tag: 0,
     };
 
     const fn new(mode: u8, depth: u8) -> Self {
-        LineState { mode, depth }
+        LineState {
+            mode,
+            depth,
+            tag: 0,
+        }
     }
+
+    const fn heredoc(strip_tabs: bool, tag: u16) -> Self {
+        LineState {
+            mode: M_HEREDOC,
+            depth: strip_tabs as u8,
+            tag,
+        }
+    }
+}
+
+/// A 16-bit hash of a here-document's end marker: the state can't hold the
+/// marker itself, and a line that only matches the hash by chance is one in
+/// 65,536.
+fn heredoc_tag(marker: &[u8]) -> u16 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &c in marker {
+        h = (h ^ u32::from(c)).wrapping_mul(0x0100_0193);
+    }
+    (h ^ (h >> 16)) as u16
+}
+
+/// Whether `line` ends the here-document of `state`: it holds just the end
+/// marker (after leading tabs, for `<<-`).
+fn heredoc_ends(line: &[u8], state: LineState) -> bool {
+    let mut l = line;
+    if state.depth == 1 {
+        while let [b'\t', rest @ ..] = l {
+            l = rest;
+        }
+    }
+    if let [rest @ .., b'\r'] = l {
+        l = rest;
+    }
+    !l.is_empty() && heredoc_tag(l) == state.tag
 }
 
 /// Colour one line of `lang` code that starts in `state`. Appends spans to
@@ -197,7 +242,7 @@ fn may_change_state(lang: Lang, b: &[u8]) -> bool {
         Lang::Json => memchr::memchr(b'/', b).is_some(),
         Lang::Html => memchr::memchr(b'<', b).is_some(),
         Lang::Css => memchr::memchr3(b'/', b'{', b'}', b).is_some(),
-        Lang::Bash => memchr::memchr2(b'"', b'\'', b).is_some(),
+        Lang::Bash => memchr::memchr3(b'"', b'\'', b'<', b).is_some(),
         Lang::Python => memchr::memchr2(b'"', b'\'', b).is_some(),
         Lang::JavaScript | Lang::TypeScript => memchr::memchr2(b'/', b'`', b).is_some(),
         Lang::Go => memchr::memchr2(b'/', b'`', b).is_some(),
@@ -1503,6 +1548,13 @@ impl Lexer<'_, '_> {
     }
 
     fn bash_end_state(&mut self, state: LineState) -> LineState {
+        if state.mode == M_HEREDOC {
+            return if heredoc_ends(self.b, state) {
+                LineState::START
+            } else {
+                state
+            };
+        }
         match state.mode {
             M_STR_DQ | M_STR_SQ => {
                 let closed = if state.mode == M_STR_DQ {
@@ -1515,6 +1567,10 @@ impl Lexer<'_, '_> {
                 }
             }
             _ => {}
+        }
+        // A `<<` may open a here-document: take the full lexer.
+        if memchr::memchr(b'<', &self.b[self.i..]).is_some() {
+            return self.bash(LineState::START);
         }
         if memchr::memchr2(b'"', b'\'', &self.b[self.i..]).is_none() {
             return LineState::START;
@@ -2052,6 +2108,18 @@ impl Lexer<'_, '_> {
 impl Lexer<'_, '_> {
     fn bash(&mut self, state: LineState) -> LineState {
         let n = self.b.len();
+        if state.mode == M_HEREDOC {
+            // The body is text, whatever quotes it holds, up to the marker.
+            if heredoc_ends(self.b, state) {
+                let start = self.b.iter().take_while(|&&c| c == b'\t').count();
+                self.emit(start, n, TokenKind::Keyword);
+                return LineState::START;
+            }
+            self.emit(0, n, TokenKind::String);
+            return state;
+        }
+        // A here-document opened on this line starts on the next one.
+        let mut heredoc: Option<LineState> = None;
         match state.mode {
             M_STR_DQ | M_STR_SQ => {
                 let start = self.i;
@@ -2122,6 +2190,23 @@ impl Lexer<'_, '_> {
                     }
                     command = false;
                 }
+                b'<' if self.peek(1) == Some(b'<') => {
+                    self.i += 2;
+                    if self.peek(0) == Some(b'<') {
+                        // `<<<` is a here-string, on this line.
+                        self.i += 1;
+                    } else {
+                        let strip_tabs = self.peek(0) == Some(b'-');
+                        if strip_tabs {
+                            self.i += 1;
+                        }
+                        self.skip_space();
+                        if let Some(tag) = self.heredoc_marker() {
+                            heredoc.get_or_insert(LineState::heredoc(strip_tabs, tag));
+                        }
+                    }
+                    command = false;
+                }
                 b'|' | b';' | b'&' | b'(' | b'`' | b'{' => {
                     self.i += 1;
                     command = true;
@@ -2169,7 +2254,45 @@ impl Lexer<'_, '_> {
                 }
             }
         }
-        LineState::START
+        heredoc.unwrap_or(LineState::START)
+    }
+
+    /// After `<<`: a here-document's end marker (`EOF`, `\EOF`, `'EOF'`
+    /// or `"EOF"`), coloured as a string, and its [`heredoc_tag`]. `None`,
+    /// and nothing taken, when none follows (as in `1 << 2`).
+    fn heredoc_marker(&mut self) -> Option<u16> {
+        let start = self.i;
+        let n = self.b.len();
+        let marker = match self.peek(0)? {
+            q @ (b'\'' | b'"') => {
+                let len = memchr::memchr(q, &self.b[start + 1..])?;
+                self.i = start + len + 2;
+                &self.b[start + 1..start + 1 + len]
+            }
+            c if is_name_start(c) || c == b'\\' => {
+                let from = start + usize::from(c == b'\\');
+                let mut j = from;
+                while j < n
+                    && !is_space(self.b[j])
+                    && !matches!(
+                        self.b[j],
+                        b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')' | b'"' | b'\''
+                    )
+                {
+                    j += 1;
+                }
+                self.i = j;
+                &self.b[from..j]
+            }
+            _ => return None,
+        };
+        if marker.is_empty() {
+            self.i = start;
+            return None;
+        }
+        let tag = heredoc_tag(marker);
+        self.emit(start, self.i, TokenKind::String);
+        Some(tag)
     }
 
     fn html(&mut self, state: LineState) -> LineState {
@@ -2710,6 +2833,38 @@ mod tests {
             let shown = show(lang, &["x = / 2", "/* c */ y"]);
             assert!(shown.contains(&"com:/* c */".to_string()), "{shown:?}");
         }
+    }
+
+    #[test]
+    fn bash_heredoc_bodies_are_text_up_to_their_marker() {
+        let shown = show(
+            Lang::Bash,
+            &["cat <<EOF > out.txt", "it's here", "EOF", "echo ok"],
+        );
+        assert_eq!(
+            shown,
+            ["fn:cat", "str:EOF", "str:it's here", "kw:EOF", "kw:echo",],
+        );
+        // `<<-` allows tabs before the marker; a quoted marker works too,
+        // and a line that only starts with the marker doesn't end it.
+        let shown = show(
+            Lang::Bash,
+            &["  cat <<- 'END'", "don't", "END of it", "\tEND", "ls"],
+        );
+        assert_eq!(
+            shown,
+            [
+                "fn:cat",
+                "str:'END'",
+                "str:don't",
+                "str:END of it",
+                "kw:END",
+                "fn:ls",
+            ],
+        );
+        // A here-string and a shift open nothing.
+        let shown = show(Lang::Bash, &["read x <<< \"$y\"; echo $((1 << 2))", "ls"]);
+        assert_eq!(shown.last().map(String::as_str), Some("fn:ls"));
     }
 
     #[test]
