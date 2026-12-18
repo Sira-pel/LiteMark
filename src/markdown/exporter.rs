@@ -169,7 +169,13 @@ fn fold_math_fences<'a>(
                             .map_or("", |(_, rest)| rest),
                     }
                     .trim_end();
-                    if tail.ends_with("```") || tail.ends_with("~~~") {
+                    // An empty block stays an empty code block, as in the
+                    // editor, which draws no formula for it.
+                    let blank = out[start..].iter().all(|(part, _)| match part {
+                        Event::Text(text) => text.trim().is_empty(),
+                        _ => true,
+                    });
+                    if !blank && (tail.ends_with("```") || tail.ends_with("~~~")) {
                         let mut tex = String::new();
                         for (part, _) in out.drain(start..) {
                             if let Event::Text(text) = part {
@@ -1095,6 +1101,23 @@ mod tests {
         // A broken one keeps its source.
         let bad = markdown_to_html_body("```math\n\\frac{a}\n```\n");
         assert!(bad.contains("math-error"), "{bad}");
+    }
+
+    #[test]
+    fn html_keeps_an_empty_math_block_as_an_empty_code_block() {
+        for md in [
+            "```math\n```\n",
+            "```math\n   \n\n```\n",
+            "~~~math\n\t\n~~~\n",
+        ] {
+            let html = markdown_to_html_body(md);
+            assert!(!html.contains("math-error"), "{md:?}: {html}");
+            assert!(!html.contains("class=\"math"), "{md:?}: {html}");
+            assert!(
+                html.contains("<pre><code class=\"language-math\">"),
+                "{md:?}: {html}"
+            );
+        }
     }
 
     #[test]
