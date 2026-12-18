@@ -199,7 +199,7 @@ fn fold_math_fences<'a>(
 /// same `<pre><code>` the parser writes, with a `<span class="hl-…">` around
 /// each token. Other code blocks pass through as is.
 fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
-    use crate::markdown::highlight::{highlight_line, Lang, LineState};
+    use crate::markdown::highlight::{colored_part, highlight_line, Lang, LineState};
     use pulldown_cmark::CodeBlockKind;
     let mut out = Vec::with_capacity(events.len());
     let mut events = events.into_iter();
@@ -238,7 +238,8 @@ fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
         for line in code.split_inclusive('\n') {
             let body = line.strip_suffix('\n').unwrap_or(line);
             spans.clear();
-            state = highlight_line(lang, state, body, &mut spans);
+            // As in the editor: a long line's tail stays plain.
+            state = highlight_line(lang, state, colored_part(body), &mut spans);
             let mut at = 0;
             for s in &spans {
                 let (start, end) = (s.start as usize, s.end as usize);
@@ -1101,6 +1102,17 @@ mod tests {
         // A broken one keeps its source.
         let bad = markdown_to_html_body("```math\n\\frac{a}\n```\n");
         assert!(bad.contains("math-error"), "{bad}");
+    }
+
+    #[test]
+    fn html_code_colours_stop_at_the_editors_line_cap() {
+        let long = format!("let s = 1; {} \"open", "x".repeat(17_000));
+        let html = markdown_to_html_body(&format!("```rust\n{long}\nlet y = 1;\n```\n"));
+        let tail = &html[html.rfind("let").unwrap() - 30..];
+        assert!(
+            tail.contains("<span class=\"hl-kw\">let</span>"),
+            "the line after a long one is code, as in the editor: {tail}"
+        );
     }
 
     #[test]

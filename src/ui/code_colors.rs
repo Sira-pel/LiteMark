@@ -20,7 +20,9 @@ use std::sync::Arc;
 
 use gpui::{Hsla, TextRun};
 
-use crate::markdown::highlight::{highlight_line, line_end_state, Lang, LineState, Span};
+use crate::markdown::highlight::{
+    colored_part, highlight_line, line_end_state, Lang, LineState, Span, LINE_COLOR_MAX,
+};
 use crate::markdown::{LineKind, ParsedDocument, ParsedLine};
 use crate::model::outline::RawFence;
 
@@ -39,9 +41,6 @@ const CATCH_UP_BYTES_PER_FRAME: usize = 1024 * 1024;
 /// are dropped to stay within this limit. 4,096 checkpoints cover >260k code
 /// lines simultaneously at `CHECKPOINT_EVERY = 64`.
 const CHECKPOINTS_MAX: usize = 4096;
-/// Most bytes of one line that are lexed. The rest of a longer line is
-/// drawn plain, and the state after the cap is carried to the next line.
-const LINE_COLOR_MAX: usize = 16 * 1024;
 /// A line longer than this gets a checkpoint after it and keeps its spans
 /// across frames, so it is lexed once until an edit at or above it.
 const LONG_LINE: usize = 1024;
@@ -51,14 +50,9 @@ const LONG_LINE: usize = 1024;
 const LONG_LINES_MAX: usize = 128;
 const LONG_SPANS_MAX: usize = 128 * 1024;
 
-/// The part of a line that is lexed: all of it, or its first
-/// [`LINE_COLOR_MAX`] bytes.
+/// The part of a line that is lexed (see [`colored_part`]).
 fn lexed(text: &str) -> &str {
-    if text.len() <= LINE_COLOR_MAX {
-        text
-    } else {
-        &text[..crate::model::text_ops::floor_char_boundary(text, LINE_COLOR_MAX)]
-    }
+    colored_part(text)
 }
 
 /// The spans of a long line, kept across frames.

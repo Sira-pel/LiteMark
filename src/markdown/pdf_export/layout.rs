@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::markdown::highlight::{highlight_line, Lang, LineState, Span};
+use crate::markdown::highlight::{colored_part, highlight_line, Lang, LineState, Span};
 
 /// Maximum number of pages produced by one PDF export, keeping memory and CPU
 /// bounded even on pathological documents.
@@ -2195,8 +2195,28 @@ fn wrap_code_line_into(
     } else {
         Cow::Borrowed(raw)
     };
+    // Lex the line as the editor does, tabs and all, and only its first
+    // `LINE_COLOR_MAX` bytes, so the lines after it colour the same; then
+    // move the spans past the spaces each tab became.
     cc.spans.clear();
-    cc.state = highlight_line(cc.lang, cc.state, &text, &mut cc.spans);
+    cc.state = highlight_line(cc.lang, cc.state, colored_part(raw), &mut cc.spans);
+    if text.len() != raw.len() {
+        let raw_b = raw.as_bytes();
+        let (mut at, mut tabs) = (0usize, 0u32);
+        let mut shifted = |off: u32| {
+            tabs += raw_b[at..off as usize]
+                .iter()
+                .filter(|&&c| c == b'\t')
+                .count() as u32;
+            at = off as usize;
+            off + 3 * tabs
+        };
+        for s in &mut cc.spans {
+            // Offsets come in order, so each tab is counted once.
+            s.start = shifted(s.start);
+            s.end = shifted(s.end);
+        }
+    }
     if cc.spans.is_empty() {
         return wrap_monospace_line_into(
             &text,
@@ -2676,6 +2696,42 @@ let {} = 1;
             .map(|(_, y)| (*y * 10.0) as i64)
             .collect();
         assert!(lines.len() > 2, "long line did not wrap");
+    }
+
+    #[test]
+    fn code_colours_match_the_editor_after_a_long_line_and_with_tabs() {
+        let color = |kind: crate::markdown::highlight::TokenKind| {
+            let c = crate::theme::SYNTAX_DARK[kind.index()];
+            Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+        };
+        let colors_of = |md: &str, word: &str| -> Vec<Rgb> {
+            lay_out(md)
+                .pages
+                .iter()
+                .flat_map(|page| page.cmds.iter())
+                .filter_map(|c| match c {
+                    DrawCmd::Text(t) if t.run.text.trim() == word => Some(t.color),
+                    _ => None,
+                })
+                .collect()
+        };
+        use crate::markdown::highlight::TokenKind;
+        // Past the editor's 16 KB cap, a quote opens nothing: the next line
+        // is code.
+        let md = format!(
+            "```rust\nlet s = 1; {} \"open\nlet y = 1;\n```\n",
+            "x".repeat(17_000)
+        );
+        // (Inside a string, the whole line would be one run, not `let`.)
+        let keyword = color(TokenKind::Keyword);
+        assert_eq!(colors_of(&md, "let"), [keyword, keyword]);
+        // Tabs are lexed as tabs: `<<-` ends at a tab-indented marker, and
+        // spans land on the spaces they became.
+        let md = "```bash\ncat <<-EOF\n\tit's\n\tEOF\necho ok\n```\n";
+        assert_eq!(colors_of(md, "echo"), [color(TokenKind::Keyword)]);
+        let md = "```rust\n\tlet\ts = \"a\";\n```\n";
+        assert_eq!(colors_of(md, "let"), [color(TokenKind::Keyword)]);
+        assert_eq!(colors_of(md, "\"a\""), [color(TokenKind::String)]);
     }
 
     #[test]

@@ -206,6 +206,22 @@ fn heredoc_ends(line: &[u8], state: LineState) -> bool {
     !l.is_empty() && heredoc_tag(l) == state.tag
 }
 
+/// Most bytes of one line that are coloured, in the editor and in the
+/// exports alike: the rest of a longer line is drawn plain, and the state
+/// after the cap is carried to the next line, so all of them colour the
+/// lines after it the same way.
+pub const LINE_COLOR_MAX: usize = 16 * 1024;
+
+/// The part of `line` that is coloured: all of it, or its first
+/// [`LINE_COLOR_MAX`] bytes.
+pub fn colored_part(line: &str) -> &str {
+    if line.len() <= LINE_COLOR_MAX {
+        line
+    } else {
+        &line[..crate::model::text_ops::floor_char_boundary(line, LINE_COLOR_MAX)]
+    }
+}
+
 /// Colour one line of `lang` code that starts in `state`. Appends spans to
 /// `out` (which is not cleared) and returns the state for the next line.
 pub fn highlight_line(lang: Lang, state: LineState, line: &str, out: &mut Vec<Span>) -> LineState {
