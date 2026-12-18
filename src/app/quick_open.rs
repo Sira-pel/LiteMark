@@ -22,6 +22,9 @@ pub(crate) struct QuickOpen {
     /// Recent notes that still exist, checked on disk once per opening
     /// rather than on every keystroke.
     pub recents: Option<Vec<PathBuf>>,
+    /// Set when `[[` opened the pop-up: Enter writes a link to the picked
+    /// note there instead of opening it.
+    pub link: Option<super::link_index::LinkInsert>,
 }
 
 impl QuickOpen {
@@ -38,6 +41,8 @@ impl LiteMarkApp {
     /// switches its mode.
     pub(crate) fn open_quick_open(&mut self, mode: QuickMode, cx: &mut Context<Self>) {
         if let Some(open) = self.quick_open.as_mut() {
+            // Ctrl+P in the `[[` picker turns it into the plain pop-up.
+            open.link = None;
             open.mode = mode;
             open.selected = 0;
             self.refresh_quick_open(cx);
@@ -65,6 +70,7 @@ impl LiteMarkApp {
             searching: false,
             scroll: ScrollHandle::new(),
             recents: None,
+            link: None,
         });
         self.field_focus = TextInput::QuickOpen;
         self.field_owns_keys = true;
@@ -89,12 +95,24 @@ impl LiteMarkApp {
         let Some(open) = self.quick_open.as_mut() else {
             return;
         };
+        // The `[[` picker has no Contents list: Tab picks the link style.
+        if open.link.is_some() {
+            self.toggle_link_style(cx);
+            return;
+        }
         open.mode = open.mode.toggled();
         open.selected = 0;
         self.refresh_quick_open(cx);
     }
 
     pub(crate) fn quick_open_set_mode(&mut self, mode: QuickMode, cx: &mut Context<Self>) {
+        if self
+            .quick_open
+            .as_ref()
+            .is_some_and(|open| open.link.is_some())
+        {
+            return;
+        }
         if self
             .quick_open
             .as_ref()
@@ -131,6 +149,11 @@ impl LiteMarkApp {
         let Some(open) = self.quick_open.as_ref() else {
             return;
         };
+        if open.link.is_some() {
+            self.quick_open_epoch.fetch_add(1, Ordering::SeqCst);
+            self.refresh_link_picker(cx);
+            return;
+        }
         let (mode, query) = (open.mode, open.query.clone());
         match mode {
             QuickMode::Notes => {
@@ -244,8 +267,12 @@ impl LiteMarkApp {
                 let Some(path) = open.notes.get(ix).map(|hit| hit.path.clone()) else {
                     return;
                 };
+                let link = open.link.clone();
                 self.close_quick_open(cx);
-                self.open_recent(path, cx);
+                match link {
+                    Some(link) => self.insert_note_link(link, path, cx),
+                    None => self.open_recent(path, cx),
+                }
             }
             QuickMode::Contents => {
                 let Some(hit) = open.contents.get(ix).cloned() else {

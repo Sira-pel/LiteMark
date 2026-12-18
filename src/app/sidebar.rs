@@ -544,6 +544,8 @@ impl LiteMarkApp {
     }
 
     pub(super) fn refresh_workspace_ids(&mut self) {
+        // The notes may have changed: the link index follows in the background.
+        self.links.invalidate(&self.workspace.files);
         if self.tabs.iter().all(|tab| tab.file_path.is_none()) {
             for tab in &mut self.tabs {
                 tab.workspace_file_id = None;

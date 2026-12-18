@@ -157,10 +157,11 @@ impl LiteMarkApp {
         }
     }
 
-    /// The outline is drawn: a Markdown tab with at least one heading, and
-    /// not in zen mode.
+    /// The outline is drawn: a Markdown tab with at least one heading or
+    /// one note linking to it, and not in zen mode.
     pub(super) fn outline_visible(&mut self) -> bool {
-        !self.zen_mode && !self.outline_headings().is_empty()
+        !self.zen_mode
+            && (!self.outline_headings().is_empty() || !self.active_backlinks().is_empty())
     }
 
     /// The card is pinned and the editor is wide enough to keep it open
@@ -204,6 +205,29 @@ impl LiteMarkApp {
         };
         let expanded = self.outline_expanded();
         let view = cx.entity().downgrade();
+        let backlink_count = self.active_backlinks().len();
+        let backlinks = self
+            .active_tab()
+            .and_then(|tab| tab.file_path.clone())
+            .filter(|_| backlink_count > 0)
+            .map(|target| BacklinksProps {
+                index: self.links.index.clone(),
+                target: target.clone(),
+                count: backlink_count,
+                on_open: {
+                    let view = view.clone();
+                    let index = self.links.index.clone();
+                    Rc::new(move |ix, _window, cx| {
+                        let Some(link) = index.backlinks(&target).get(ix).cloned() else {
+                            return;
+                        };
+                        let _ = view.update(cx, |this, cx| {
+                            this.open_backlink(link, cx);
+                            cx.notify();
+                        });
+                    })
+                },
+            });
         let resolve_title = {
             let view = view.clone();
             Rc::new(move |entry: OutlineEntry, cx: &App| -> SharedString {
@@ -275,6 +299,7 @@ impl LiteMarkApp {
                         });
                     })
                 },
+                backlinks,
                 on_jump: Rc::new(move |offset, _window, cx| {
                     let _ = view.update(cx, |this, cx| {
                         this.outline_open = false;

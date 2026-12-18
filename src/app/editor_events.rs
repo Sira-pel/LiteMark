@@ -559,6 +559,9 @@ impl LiteMarkApp {
                 self.follow_link(&url, cx);
                 return;
             }
+            if self.follow_wiki_link_at(offset, cx) {
+                return;
+            }
         }
 
         self.sidebar_menu = None;

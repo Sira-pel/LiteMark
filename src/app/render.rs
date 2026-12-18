@@ -32,6 +32,7 @@ impl Render for LiteMarkApp {
         self.schedule_tab_settings_save(cx);
         self.note_draft_changes(cx);
         self.start_requested_rescan(cx);
+        self.start_link_index(cx);
         self.ensure_active_tab_loaded(cx);
 
         if let Some(tab) = self.active_tab_mut() {
@@ -1434,6 +1435,19 @@ impl Render for LiteMarkApp {
                     });
                 }
             });
+            let link = open.link.as_ref().map(|insert| LinkPicker {
+                style: self.settings.link_style,
+                preview: open
+                    .notes
+                    .get(open.selected)
+                    .and_then(|hit| self.note_link_text(insert, &hit.path)),
+                on_style: Arc::new({
+                    let view = view.clone();
+                    move |style, cx: &mut App| {
+                        let _ = view.update(cx, |this, cx| this.set_link_style(style, cx));
+                    }
+                }),
+            });
             render_quick_open(
                 QuickOpenProps {
                     mode: open.mode,
@@ -1452,6 +1466,7 @@ impl Render for LiteMarkApp {
                     on_close,
                     on_pick,
                     on_mode,
+                    link,
                 },
                 &theme,
             )

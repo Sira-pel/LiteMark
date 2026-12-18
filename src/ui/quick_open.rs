@@ -1,9 +1,11 @@
 //! The Ctrl+P pop-up: a search field with a Notes | Contents toggle, the
-//! matching notes or lines below it, and a footer of key hints.
+//! matching notes or lines below it, and a footer of key hints. Typing
+//! `[[` opens the same pop-up as a note picker that writes a link.
 
 use super::line_field::LineField;
 use super::primitives::{kbd_badge, render_icon};
 use crate::model::quick_open::{ContentHit, NoteHit, QuickMode};
+use crate::model::LinkStyle;
 use crate::theme::Theme;
 use gpui::prelude::*;
 use gpui::*;
@@ -12,6 +14,15 @@ use std::sync::Arc;
 
 pub type PickFn = Arc<dyn Fn(usize, &mut App)>;
 pub type ModeFn = Arc<dyn Fn(QuickMode, &mut App)>;
+pub type LinkStyleFn = Arc<dyn Fn(LinkStyle, &mut App)>;
+
+/// The pop-up opened by typing `[[`: it writes a link instead of opening.
+pub struct LinkPicker {
+    pub style: LinkStyle,
+    /// The link text Enter would write for the selected note.
+    pub preview: Option<String>,
+    pub on_style: LinkStyleFn,
+}
 
 pub struct QuickOpenProps<'a> {
     pub mode: QuickMode,
@@ -27,6 +38,7 @@ pub struct QuickOpenProps<'a> {
     pub on_close: Arc<dyn Fn(&mut App)>,
     pub on_pick: PickFn,
     pub on_mode: ModeFn,
+    pub link: Option<LinkPicker>,
 }
 
 /// `text` with the `ranges` drawn bold and bright.
@@ -52,6 +64,39 @@ fn mode_button(
     on_mode: ModeFn,
     theme: &Theme,
 ) -> impl IntoElement {
+    toggle_button(
+        id,
+        label,
+        active,
+        move |cx: &mut App| on_mode(mode, cx),
+        theme,
+    )
+}
+
+fn style_button(
+    id: &'static str,
+    label: &'static str,
+    style: LinkStyle,
+    active: bool,
+    on_style: LinkStyleFn,
+    theme: &Theme,
+) -> impl IntoElement {
+    toggle_button(
+        id,
+        label,
+        active,
+        move |cx: &mut App| on_style(style, cx),
+        theme,
+    )
+}
+
+fn toggle_button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    on_click: impl Fn(&mut App) + 'static,
+    theme: &Theme,
+) -> impl IntoElement {
     div()
         .id(id)
         .px(px(10.0))
@@ -69,7 +114,7 @@ fn mode_button(
                 .hover(|h| h.text_color(theme.text_primary))
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx| on_mode(mode, cx))
+        .on_click(move |_, _, cx| on_click(cx))
         .child(label)
 }
 
@@ -229,7 +274,9 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
         on_close,
         on_pick,
         on_mode,
+        link,
     } = props;
+    let linking = link.is_some();
 
     let rows: Vec<AnyElement> = match mode {
         QuickMode::Notes => notes
@@ -249,13 +296,62 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
     };
     let empty_text = match (mode, query_empty) {
         (_, _) if !rows.is_empty() => None,
+        (_, true) if linking => Some("No other notes yet. Create one to link to it."),
+        (_, false) if linking => Some("No notes match."),
         (QuickMode::Notes, true) => Some("No recent notes yet. Type to find a note by name."),
         (QuickMode::Notes, false) => Some("No notes match."),
         (QuickMode::Contents, true) => Some("Type to search inside your notes."),
         (QuickMode::Contents, false) if searching => Some("Searching…"),
         (QuickMode::Contents, false) => Some("No matches."),
     };
-    let heading = (mode == QuickMode::Notes && query_empty && !rows.is_empty()).then_some("Recent");
+    let heading = if linking {
+        Some("Link to a note")
+    } else {
+        (mode == QuickMode::Notes && query_empty && !rows.is_empty()).then_some("Recent")
+    };
+    let toggle = match &link {
+        Some(picker) => vec![
+            style_button(
+                "quick-open-style-markdown",
+                "Markdown",
+                LinkStyle::Markdown,
+                picker.style == LinkStyle::Markdown,
+                picker.on_style.clone(),
+                theme,
+            )
+            .into_any_element(),
+            style_button(
+                "quick-open-style-wiki",
+                "[[Wiki]]",
+                LinkStyle::Wiki,
+                picker.style == LinkStyle::Wiki,
+                picker.on_style.clone(),
+                theme,
+            )
+            .into_any_element(),
+        ],
+        None => vec![
+            mode_button(
+                "quick-open-mode-notes",
+                "Notes",
+                QuickMode::Notes,
+                mode == QuickMode::Notes,
+                on_mode.clone(),
+                theme,
+            )
+            .into_any_element(),
+            mode_button(
+                "quick-open-mode-contents",
+                "Contents",
+                QuickMode::Contents,
+                mode == QuickMode::Contents,
+                on_mode.clone(),
+                theme,
+            )
+            .into_any_element(),
+        ],
+    };
+    let preview = link.as_ref().and_then(|picker| picker.preview.clone());
 
     let backdrop_close = on_close.clone();
     div()
@@ -300,7 +396,11 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
                         .bg(theme.bg_modal_header)
                         .border_b_1()
                         .border_color(theme.border_subtle)
-                        .child(render_icon("search", 16.0, theme.text_muted))
+                        .child(render_icon(
+                            if linking { "link" } else { "search" },
+                            16.0,
+                            theme.text_muted,
+                        ))
                         .child(field)
                         .child(
                             div()
@@ -313,22 +413,7 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
                                 .bg(theme.bg_inset)
                                 .border_1()
                                 .border_color(theme.border_subtle)
-                                .child(mode_button(
-                                    "quick-open-mode-notes",
-                                    "Notes",
-                                    QuickMode::Notes,
-                                    mode == QuickMode::Notes,
-                                    on_mode.clone(),
-                                    theme,
-                                ))
-                                .child(mode_button(
-                                    "quick-open-mode-contents",
-                                    "Contents",
-                                    QuickMode::Contents,
-                                    mode == QuickMode::Contents,
-                                    on_mode.clone(),
-                                    theme,
-                                )),
+                                .children(toggle),
                         ),
                 )
                 .when_some(heading, |s, text| {
@@ -357,6 +442,34 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
                         .children(rows)
                         .when_some(empty_text, |s, text| s.child(message(text, theme))),
                 )
+                // What Enter will write, so the link style is never a surprise.
+                .when_some(preview, |s, text| {
+                    s.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(16.0))
+                            .py(px(6.0))
+                            .border_t_1()
+                            .border_color(theme.border_subtle)
+                            .text_size(px(12.0))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(theme.text_faint)
+                                    .child("Writes"),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(Theme::FONT_MONO)
+                                    .text_color(theme.text_primary)
+                                    .child(text),
+                            ),
+                    )
+                })
                 // Key hints
                 .child(
                     div()
@@ -368,9 +481,21 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
                         .bg(theme.bg_modal_header)
                         .border_t_1()
                         .border_color(theme.border_subtle)
-                        .child(hint("Tab", "notes / contents", theme))
+                        .child(hint(
+                            "Tab",
+                            if linking {
+                                "link style"
+                            } else {
+                                "notes / contents"
+                            },
+                            theme,
+                        ))
                         .child(hint("↑↓", "move", theme))
-                        .child(hint("Enter", "open", theme))
+                        .child(hint(
+                            "Enter",
+                            if linking { "insert link" } else { "open" },
+                            theme,
+                        ))
                         .child(hint("Esc", "close", theme)),
                 ),
         )
