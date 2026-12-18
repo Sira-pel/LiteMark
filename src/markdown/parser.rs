@@ -2873,6 +2873,7 @@ impl ParsedDocument {
                 last += 1;
             }
             let mut open: Option<usize> = None;
+            #[allow(clippy::needless_range_loop)]
             for i in first..=last {
                 if i >= end && open.is_none() {
                     break;

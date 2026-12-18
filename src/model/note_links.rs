@@ -1125,6 +1125,7 @@ pub struct LinkIndex {
 impl LinkIndex {
     /// Build the backlinks from `sources` (each note's own links), with
     /// targets resolved against the workspace's notes.
+    #[cfg(test)]
     pub fn from_sources(sources: HashMap<PathBuf, SourceLinks>, names: NoteNames) -> Self {
         Self::from_sources_shared(sources, Arc::new(names))
     }
@@ -1246,6 +1247,7 @@ const INDEX_THREADS: usize = 4;
 /// `previous` was built (or are listed in `force`). `read` returns a note's
 /// text, or `None` for one that is too big or unreadable. Runs on a
 /// background thread; the reads are spread over a few threads.
+#[cfg(test)]
 pub fn build_link_index(
     notes: &[PathBuf],
     previous: &HashMap<PathBuf, SourceLinks>,
