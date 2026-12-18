@@ -237,6 +237,45 @@ fn an_edit_while_the_picker_is_open_cancels_the_link() {
 }
 
 #[std_test]
+fn the_picker_gives_the_keys_back_on_a_closing_bracket_or_no_match() {
+    let fixture = Fixture::new("handback");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("inbox.md"), cx);
+    // `[[1, 2], [3, 4]]` in prose: the `]` closes the picker, and what was
+    // typed in it lands in the note with the caret after it.
+    view.update(cx, |app, cx| {
+        type_at_end(app, "m = [[]]", 2);
+        app.maybe_start_note_link(cx);
+        assert!(app.quick_open.is_some());
+        app.quick_open_query_changed("1, 2]".into(), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert!(app.quick_open.is_none(), "the picker stayed open");
+        assert_eq!(app.field_focus, TextInput::Editor);
+        let tab = app.active_tab().unwrap();
+        assert!(tab.content.ends_with("m = [[1, 2]]"), "{}", tab.content);
+        let caret = tab.content.len() - 1;
+        assert_eq!(tab.caret.range, caret..caret);
+
+        // A query no note matches gives the keys back too.
+        type_at_end(app, "\nsee [[]]", 2);
+        app.maybe_start_note_link(cx);
+        assert!(app.quick_open.is_some());
+        app.quick_open_query_changed("zzqx".into(), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, _cx| {
+        assert!(app.quick_open.is_none(), "the picker stayed open");
+        let tab = app.active_tab().unwrap();
+        assert!(tab.content.ends_with("see [[zzqx]]"), "{}", tab.content);
+        let caret = tab.content.len() - 2;
+        assert_eq!(tab.caret.range, caret..caret);
+    });
+}
+
+#[std_test]
 fn brackets_in_code_do_not_open_the_picker() {
     let fixture = Fixture::new("code");
     let mut cx = TestAppContext::single();
