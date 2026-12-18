@@ -12,6 +12,8 @@ pub(super) struct OpenFence {
     pub(super) indent: usize,
     /// Blockquote nesting depth enclosing this fence (`0` for top-level/list fences).
     pub(super) quote_depth: u8,
+    /// Content column of the list item containing the quote, or zero outside lists.
+    pub(super) list_col: usize,
     pub(super) open_range: std::ops::Range<usize>,
 }
 
@@ -367,6 +369,43 @@ pub(crate) fn setext_underline_level(line: &str) -> Option<u8> {
         .iter()
         .all(|&byte| byte == marker)
         .then_some(level)
+}
+
+/// Both `> ~~~` and `- > ~~~` open the same quoted fence. Keep the
+/// language range relative to the full source line, including its prefix.
+pub(super) fn quoted_fence_open(
+    source: SourceLine<'_>,
+    prefix: usize,
+    depth: u8,
+    list_col: usize,
+) -> Option<(Box<OpenFence>, ParsedLine)> {
+    let line = source.text;
+    let (marker, len, indent, lang) = strict_fence_open(&line[prefix..])?;
+    let lang = if lang.end > lang.start {
+        LineRange::new(lang.start + prefix as u32, lang.end + prefix as u32)
+    } else {
+        LineRange::new(0, 0)
+    };
+    let mut parsed = fence_marker_line(
+        source.start..source.start + line.len(),
+        line,
+        lang,
+        true,
+        depth,
+    );
+    if list_col > 0 {
+        parsed.inner_quote_depth = depth;
+    }
+    let fence = OpenFence {
+        strict: true,
+        marker,
+        len,
+        indent,
+        quote_depth: depth,
+        list_col,
+        open_range: source.start..source.end,
+    };
+    Some((Box::new(fence), parsed))
 }
 
 pub(super) fn fence_marker_line(

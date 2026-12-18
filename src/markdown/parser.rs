@@ -618,6 +618,9 @@ pub const STYLE_STRIKE: u8 = 1 << 3;
 pub const STYLE_CODE: u8 = 1 << 4;
 pub const STYLE_LINK: u8 = 1 << 5;
 pub const STYLE_HIGHLIGHT: u8 = 1 << 6;
+/// A math formula (`$x$` or `$$x$$`): the segment covers the whole span,
+/// dollar signs included, and its text stays visible as source.
+pub const STYLE_MATH: u8 = 1 << 7;
 
 /// Compact line-relative styled segment (`12 B`, `Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +659,11 @@ impl StyledSegment {
     #[inline]
     pub const fn code(&self) -> bool {
         (self.flags & STYLE_CODE) != 0
+    }
+
+    #[inline]
+    pub const fn math(&self) -> bool {
+        (self.flags & STYLE_MATH) != 0
     }
 
     #[inline]
@@ -705,6 +713,7 @@ pub(super) struct RawStyledSegment {
     pub(super) strike: bool,
     pub(super) highlight: bool,
     pub(super) code: bool,
+    pub(super) math: bool,
     pub(super) link_url: Option<Arc<str>>,
 }
 
@@ -717,6 +726,7 @@ impl RawStyledSegment {
             && !self.strike
             && !self.highlight
             && !self.code
+            && !self.math
             && self.link_url.is_none()
     }
 }
@@ -1638,6 +1648,9 @@ impl ResolvedInline {
             if seg.code {
                 flags |= STYLE_CODE;
             }
+            if seg.math {
+                flags |= STYLE_MATH;
+            }
             let link_index = if let Some(url) = seg.link_url {
                 flags |= STYLE_LINK;
                 if seg.source.end > seg.source.start {
@@ -1827,6 +1840,74 @@ impl ResolvedLine {
     #[inline]
     pub fn substitutions(&self) -> &[LineSubstitution] {
         self.inline.as_deref().map_or(&[], |i| &i.substitutions)
+    }
+
+    /// Document-absolute source ranges of the formulas on this line
+    /// (`$x$` or `$$x$$`, dollar signs included), in order.
+    pub fn math_spans(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let base = self.line.source_start();
+        self.styled_segments()
+            .iter()
+            .filter(|s| s.math())
+            .map(move |s| s.source(base))
+    }
+
+    /// This line with each `(source range, replacement)` shown as one atomic
+    /// unit, the way an HTML entity is: the editor puts a gap there and draws
+    /// a rendered formula in it. Ranges that overlap hidden markup or another
+    /// substitution are left as they are.
+    pub fn with_display_gaps(
+        &self,
+        content: &str,
+        gaps: &[(std::ops::Range<usize>, Box<str>)],
+    ) -> ResolvedLine {
+        let base = self.line.source_start();
+        let Some(raw_line) = content.get(self.line.source()) else {
+            return self.clone();
+        };
+        let mut scratch = [LineRange::new(0, 0); 1];
+        let hidden: Vec<LineRange> = self.hidden_ranges_slice(&mut scratch).to_vec();
+        let mut subs: Vec<LineSubstitution> = self.substitutions().to_vec();
+        let mut added = false;
+        for (range, replacement) in gaps {
+            if range.start < base || range.end > self.line.source_end() || range.is_empty() {
+                continue;
+            }
+            let rel = LineRange::from_rel((range.start - base)..(range.end - base));
+            let overlaps = |r: &LineRange| r.start < rel.end && rel.start < r.end;
+            if hidden.iter().any(overlaps) || subs.iter().any(|s| overlaps(&s.range)) {
+                continue;
+            }
+            subs.push(LineSubstitution {
+                range: rel,
+                replacement: replacement.clone(),
+            });
+            added = true;
+        }
+        if !added {
+            return self.clone();
+        }
+        subs.sort_by_key(|s| s.range.start);
+        let display = build_display(raw_line, self.line.prefix_len as usize, &hidden, &subs);
+        let mut inline = match self.inline.as_deref() {
+            Some(inl) => inl.clone(),
+            None => ResolvedInline {
+                content_end: self.content_end(),
+                prefix_hidden: self.prefix_hidden(),
+                hidden_ranges: Box::default(),
+                inline_pairs: Box::default(),
+                display_text_owned: None,
+                styled_segments: Box::default(),
+                link_hits: None,
+                substitutions: Box::default(),
+            },
+        };
+        inline.display_text_owned = display;
+        inline.substitutions = subs.into_boxed_slice();
+        ResolvedLine {
+            line: self.line,
+            inline: Some(Arc::new(inline)),
+        }
     }
 
     /// If `offset` sits strictly inside or at the right edge of a substitution
@@ -2578,6 +2659,110 @@ impl ParsedDocument {
         ResolvedLine { line, inline }
     }
 
+    /// Multi-line display formulas intersecting `lines`, plus lone display
+    /// formulas in quotes so they use the same layout with quote bars.
+    /// Only pair delimiters in one paragraph at one quote depth. The TeX
+    /// excludes the quote markers on every line.
+    pub fn display_math_blocks(
+        &self,
+        lines: std::ops::Range<usize>,
+        content: &str,
+    ) -> Vec<(std::ops::Range<usize>, String)> {
+        /// How far a paragraph is followed up or down from `lines`.
+        const MAX_REACH: usize = 256;
+        let text = |idx: usize| {
+            let line = &self.lines[idx];
+            content
+                .get(line.source_start() + line.prefix_len as usize..line.source_end())
+                .unwrap_or("")
+        };
+        let end = lines.end.min(self.lines.len());
+        let mut out = Vec::new();
+        let mut idx = lines.start;
+        while idx < end {
+            let depth = self.lines[idx].quote_depth;
+            let inner_depth = self.lines[idx].inner_quote_depth;
+            let starts_item = |i: usize| {
+                inner_depth > 0 && matches!(self.lines[i].kind(), LineKind::ListItem { .. })
+            };
+            let in_run = |i: usize| {
+                let line = &self.lines[i];
+                line.quote_depth == depth
+                    && line.inner_quote_depth == inner_depth
+                    && match line.kind() {
+                        LineKind::Paragraph => depth == 0,
+                        LineKind::Blockquote => !text(i).trim().is_empty(),
+                        LineKind::ListItem { .. } => starts_item(i) && !text(i).trim().is_empty(),
+                        _ => false,
+                    }
+            };
+            if !in_run(idx) {
+                idx += 1;
+                continue;
+            }
+            // The whole paragraph, so `$$` lines pair as the exports pair them.
+            let mut first = idx;
+            while first > 0 && idx - first < MAX_REACH && !starts_item(first) && in_run(first - 1) {
+                first -= 1;
+            }
+            let mut last = idx;
+            while last + 1 < self.lines.len()
+                && last - idx < MAX_REACH
+                && !starts_item(last + 1)
+                && in_run(last + 1)
+            {
+                last += 1;
+            }
+            let mut open: Option<usize> = None;
+            for i in first..=last {
+                if i >= end && open.is_none() {
+                    break;
+                }
+                let t = text(i);
+                let bytes = t.as_bytes();
+                if memchr::memchr(b'$', bytes).is_none() {
+                    continue;
+                }
+                if t.trim() == "$$" {
+                    match open.take() {
+                        None => open = Some(i),
+                        Some(o) => {
+                            if i > o + 1 && o < end && i >= lines.start {
+                                let mut latex = text(o + 1).to_owned();
+                                for j in o + 2..i {
+                                    latex.push('\n');
+                                    latex.push_str(text(j));
+                                }
+                                if !latex.trim().is_empty() {
+                                    out.push((o..i + 1, latex));
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                // A whole `$$a$$` line is one closed formula, so a `$$` block
+                // after it in the paragraph still pairs. Outside a quote the
+                // line's own math span draws it; inside one it is a block here.
+                if open.is_none() {
+                    if let Some(latex) = super::math::lone_display_formula(t) {
+                        if depth > 0 && i >= lines.start {
+                            out.push((i..i + 1, latex.to_owned()));
+                        }
+                        continue;
+                    }
+                }
+                let unescaped_dollar =
+                    memchr::memchr_iter(b'$', bytes).any(|at| at == 0 || bytes[at - 1] != b'\\');
+                if (open.is_some() && unescaped_dollar) || t.contains("$$") {
+                    break;
+                }
+            }
+            idx = last + 1;
+        }
+        out
+    }
+
     /// Resolve the line containing byte `offset`.
     #[inline]
     pub fn resolve_line_at_offset(&self, offset: usize, content: &str) -> Option<ResolvedLine> {
@@ -3247,6 +3432,8 @@ pub(super) struct InlineScratch {
     rebuilt: Vec<RawStyledSegment>,
     code_inner_tmp: Vec<std::ops::Range<usize>>,
     code_inner: Vec<std::ops::Range<usize>>,
+    /// Source ranges of formulas found on the line being parsed.
+    math_spans: Vec<std::ops::Range<usize>>,
     prefixed_buf: String,
 }
 
@@ -3267,6 +3454,7 @@ impl InlineScratch {
         self.rebuilt.clear();
         self.code_inner_tmp.clear();
         self.code_inner.clear();
+        self.math_spans.clear();
     }
 
     fn clear_table(&mut self) {
@@ -3347,7 +3535,7 @@ fn parse_inline_syntax_inner(
 }
 
 /// Byte classification for fast inline-syntax pre-check:
-/// 0 = plain byte, 1 = immediate trigger (`*`, `_`, `` ` ``, `[`, `<`, `\`),
+/// 0 = plain byte, 1 = immediate trigger (`*`, `_`, `` ` ``, `[`, `<`, `\`, `$`),
 /// 2 = `=`, 3 = `~`, 4 = `&`, 5 = `;`, 6 = `]` (cross-line link closer).
 const INLINE_BYTE_CLASS: [u8; 256] = {
     let mut table = [0u8; 256];
@@ -3357,6 +3545,7 @@ const INLINE_BYTE_CLASS: [u8; 256] = {
     table[b'[' as usize] = 1;
     table[b'<' as usize] = 1;
     table[b'\\' as usize] = 1;
+    table[b'$' as usize] = 1;
     table[b'=' as usize] = 2;
     table[b'~' as usize] = 3;
     table[b'&' as usize] = 4;
@@ -3530,6 +3719,7 @@ pub(super) fn parse_inline_with_pulldown(
     };
     let mut options = pulldown_cmark::Options::empty();
     options.insert(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
+    options.insert(pulldown_cmark::Options::ENABLE_MATH);
     // Use the same bracket precedence as export while borrowing the document's
     // reference definitions. A link inside a label takes precedence over an
     // enclosing reference, and brackets in HTML or code are treated atomically.
@@ -3593,6 +3783,7 @@ pub(super) fn parse_inline_with_pulldown(
                                 strike: strike_stack.iter().any(Option::is_some),
                                 highlight: false,
                                 code: false,
+                                math: false,
                                 link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                             });
                         }
@@ -3666,6 +3857,7 @@ pub(super) fn parse_inline_with_pulldown(
                             strike: strike_stack.iter().any(Option::is_some),
                             highlight: false,
                             code: false,
+                            math: false,
                             link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                         });
                     }
@@ -3704,6 +3896,7 @@ pub(super) fn parse_inline_with_pulldown(
                                 strike: strike_stack.iter().any(Option::is_some),
                                 highlight: false,
                                 code: false,
+                                math: false,
                                 link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                             });
                         }
@@ -3765,6 +3958,7 @@ pub(super) fn parse_inline_with_pulldown(
                             strike: false,
                             highlight: false,
                             code: false,
+                            math: false,
                             link_url: Some(Arc::clone(&last_link.url)),
                         });
                     }
@@ -3818,6 +4012,7 @@ pub(super) fn parse_inline_with_pulldown(
                         strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: true,
+                        math: false,
                         link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                     });
                 }
@@ -3849,6 +4044,55 @@ pub(super) fn parse_inline_with_pulldown(
                         strike: strike_stack.iter().any(Option::is_some),
                         highlight: false,
                         code: false,
+                        math: false,
+                        link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
+                    });
+                }
+            }
+            math @ (pulldown_cmark::Event::InlineMath(_)
+            | pulldown_cmark::Event::DisplayMath(_)) => {
+                if let Some(last_link) = link_stack.last_mut() {
+                    last_link.inner_end = last_link.inner_end.max(abs_end);
+                }
+                // `$5 and $10` style text: a closing `$` right before a digit
+                // doesn't close a formula, so the pair stays plain text.
+                let rejected = matches!(math, pulldown_cmark::Event::InlineMath(_))
+                    && !crate::markdown::math::closes_inline_math(input.as_bytes().get(range.end));
+                // A formula keeps its source visible (the editor draws it over
+                // a gap once rendered), so nothing inside it is markup: no
+                // emphasis from `_`, no hidden escape backslashes. A formula
+                // that runs over a line break stays plain text.
+                let one_line = input
+                    .get(range.start..range.end)
+                    .is_some_and(|raw| !raw.contains(['\n', '\r']));
+                if (rejected || !one_line) && abs_end > abs_start {
+                    // Plain text, but still inside any enclosing bold, italic,
+                    // strike, underline or link, like a `Text` event.
+                    styled_segments.push(RawStyledSegment {
+                        source: abs_start..abs_end,
+                        bold: !bold_stack.is_empty(),
+                        italic: !italic_stack.is_empty(),
+                        underline: !underline_stack.is_empty(),
+                        strike: strike_stack.iter().any(Option::is_some),
+                        highlight: false,
+                        code: false,
+                        math: false,
+                        link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
+                    });
+                    continue;
+                }
+                if abs_end > abs_start {
+                    blocked_ranges.push(abs_start..abs_end);
+                    scratch.math_spans.push(abs_start..abs_end);
+                    styled_segments.push(RawStyledSegment {
+                        source: abs_start..abs_end,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        strike: false,
+                        highlight: false,
+                        code: false,
+                        math: true,
                         link_url: link_stack.last().map(|link| Arc::clone(&link.url)),
                     });
                 }
@@ -3905,7 +4149,8 @@ pub(super) fn parse_inline_with_pulldown(
             inline_pairs
                 .iter()
                 .filter(|p| p.kind == InlineTagKind::Code)
-                .map(|p| p.inner.clone()),
+                .map(|p| p.inner.clone())
+                .chain(scratch.math_spans.iter().cloned()),
         );
         merge_ranges_into(&mut scratch.code_inner_tmp, &mut scratch.code_inner);
         let code_inner = &scratch.code_inner;
@@ -4088,6 +4333,8 @@ fn push_merged_synth_segment(out: &mut Vec<RawStyledSegment>, s: RawStyledSegmen
             && last.strike == s.strike
             && last.highlight == s.highlight
             && last.code == s.code
+            && !last.math
+            && !s.math
             && last.link_url == s.link_url
         {
             last.source.end = s.source.end;
@@ -4107,6 +4354,7 @@ fn plain_styled_with_kind(range: std::ops::Range<usize>, kind: InlineTagKind) ->
         strike: false,
         highlight: false,
         code: false,
+        math: false,
         link_url: None,
     };
     apply_inline_tag_kind(&mut seg, kind);
@@ -4966,6 +5214,7 @@ impl Shift {
                     && a.marker == b.marker
                     && a.len == b.len
                     && a.indent == b.indent
+                    && a.list_col == b.list_col
                     && a.quote_depth == b.quote_depth
                     && self.pos(a.open_range.start) == b.open_range.start
                     && self.pos(a.open_range.end) == b.open_range.end
@@ -6321,44 +6570,41 @@ fn parse_lines(
             *frontmatter_close = u32::MAX;
         }
 
-        // Fences. Top-level backtick and tilde fences follow CommonMark. A
-        // fence in a list item or quote keeps red's trimmed-marker rule.
-        if let Some(fence_qdepth) = open_fence.as_ref().map(|f| f.quote_depth) {
+        // Top-level and quoted fences must match the opening marker and
+        // length. Plain list fences keep the trimmed-marker rule.
+        if let Some(fence) = open_fence.as_deref() {
+            let fence_qdepth = fence.quote_depth;
             if fence_qdepth > 0 {
-                if let Some((d, q_len)) = strip_exact_blockquote_markers(line, fence_qdepth) {
-                    if d == fence_qdepth {
-                        list_walk.note_block_for(line, indent_cols, is_blank);
-                        let inner = &line[q_len..];
-                        let closes = open_fence.as_ref().is_some_and(|fence| {
-                            is_closing_fence(inner, fence.marker, fence.len, 3)
-                        });
-                        if closes {
-                            let _fence = open_fence.take().expect("fence");
-                            let parsed = fence_marker_line(
-                                line_source,
-                                line,
-                                LineRange::new(0, 0),
-                                false,
-                                fence_qdepth,
-                            );
-                            push_line!(parsed);
-                        } else {
-                            let strip = q_len
-                                + open_fence
-                                    .as_ref()
-                                    .map(|fence| {
-                                        if fence.indent == 0 {
-                                            0
-                                        } else {
-                                            prefix_through_column(inner, fence.indent)
-                                        }
-                                    })
-                                    .unwrap_or(0);
-                            let parsed = code_content_line(line_source, line, strip, fence_qdepth);
-                            push_line!(parsed);
-                        }
-                        continue;
+                // The first quote marker must still be inside the same item.
+                // Subsequent markers use the normal three-column allowance.
+                let prefix = (fence.list_col..=fence.list_col + 3)
+                    .contains(&indent_cols)
+                    .then(|| strip_exact_blockquote_markers(after_indent, fence_qdepth))
+                    .flatten()
+                    .filter(|&(depth, _)| depth == fence_qdepth);
+                if let Some((_, len)) = prefix {
+                    list_walk.note_block_for(line, indent_cols, is_blank);
+                    let q_len = indent_bytes + len;
+                    let inner = &line[q_len..];
+                    let in_list = fence.list_col > 0;
+                    let mut parsed = if is_closing_fence(inner, fence.marker, fence.len, 3) {
+                        *open_fence = None;
+                        fence_marker_line(
+                            line_source,
+                            line,
+                            LineRange::new(0, 0),
+                            false,
+                            fence_qdepth,
+                        )
+                    } else {
+                        let strip = q_len + prefix_through_column(inner, fence.indent);
+                        code_content_line(line_source, line, strip, fence_qdepth)
+                    };
+                    if in_list {
+                        parsed.inner_quote_depth = fence_qdepth;
                     }
+                    push_line!(parsed);
+                    continue;
                 }
                 // The enclosing blockquote ended before a closing fence; close
                 // the quoted fence and parse this line normally.
@@ -6408,6 +6654,7 @@ fn parse_lines(
                 len,
                 indent,
                 quote_depth: 0,
+                list_col: 0,
                 open_range: sline.start..sline.end,
             }));
             let parsed = fence_marker_line(line_source, line, lang, true, 0);
@@ -6447,6 +6694,7 @@ fn parse_lines(
                     len: 3,
                     indent: 0,
                     quote_depth: 0,
+                    list_col: 0,
                     open_range: sline.start..sline.end,
                 }));
                 let parsed = fence_marker_line(line_source, line, lang, true, 0);
@@ -6465,6 +6713,7 @@ fn parse_lines(
                     len: 3,
                     indent: 0,
                     quote_depth: 0,
+                    list_col: 0,
                     open_range: sline.start..sline.end,
                 }));
                 let parsed = fence_marker_line(line_source, line, lang, true, 0);
@@ -6670,6 +6919,14 @@ fn parse_lines(
                     inner_quote_depth = depth;
                     prefix_len += q_len;
                     list_walk.set_paragraph(false);
+                    let list_col = column_at(line, item.marker_end);
+                    if let Some((fence, parsed)) =
+                        quoted_fence_open(sline, prefix_len, depth, list_col)
+                    {
+                        *open_fence = Some(fence);
+                        push_line!(parsed);
+                        continue;
+                    }
                 }
             }
         } else if let Some((depth, q_len)) = (first_byte == Some(b'>'))
@@ -6685,25 +6942,13 @@ fn parse_lines(
                 *quote_list_walk = None;
             }
             let inner = &line[q_len..];
-            if let Some((marker, len, indent, inner_lang)) = strict_fence_open(inner) {
+            let list_col = list_walk.thematic_parent_col_for(indent_cols);
+            if list_col > 0 {
+                inner_quote_depth = depth;
+            }
+            if let Some((fence, parsed)) = quoted_fence_open(sline, q_len, depth, list_col) {
                 *quote_list_walk = None;
-                *open_fence = Some(Box::new(OpenFence {
-                    strict: true,
-                    marker,
-                    len,
-                    indent,
-                    quote_depth: depth,
-                    open_range: sline.start..sline.end,
-                }));
-                let lang = if inner_lang.end > inner_lang.start {
-                    LineRange::new(
-                        inner_lang.start + q_len as u32,
-                        inner_lang.end + q_len as u32,
-                    )
-                } else {
-                    LineRange::new(0, 0)
-                };
-                let parsed = fence_marker_line(line_source, line, lang, true, depth);
+                *open_fence = Some(fence);
                 push_line!(parsed);
                 continue;
             } else if let Some((level, content)) = atx_display_content_range(inner) {
@@ -6743,6 +6988,8 @@ fn parse_lines(
                 let (_, qlw) = &mut **quote_list_walk
                     .get_or_insert_with(|| Box::new((depth, ListWalk::default())));
                 if let Some(item) = qlw.take_list(inner) {
+                    // These quote markers precede this nested list marker.
+                    inner_quote_depth = 0;
                     let checkbox_offset = item
                         .task
                         .as_ref()

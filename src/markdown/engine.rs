@@ -301,7 +301,10 @@ pub(crate) fn apply_highlights<'a>(
                     } else if idx > 0 {
                         match &items[idx - 1].0 {
                             Event::End(t) if is_inline_end(t) => Some(')'),
-                            Event::Code(_) | Event::InlineHtml(_) => Some(')'),
+                            Event::Code(_)
+                            | Event::InlineHtml(_)
+                            | Event::InlineMath(_)
+                            | Event::DisplayMath(_) => Some(')'),
                             Event::Text(prev) => prev.chars().next_back(),
                             _ => None,
                         }
@@ -314,7 +317,10 @@ pub(crate) fn apply_highlights<'a>(
                     } else if idx + 1 < items.len() {
                         match &items[idx + 1].0 {
                             Event::Start(t) if is_inline_start(t) => Some('('),
-                            Event::Code(_) | Event::InlineHtml(_) => Some('('),
+                            Event::Code(_)
+                            | Event::InlineHtml(_)
+                            | Event::InlineMath(_)
+                            | Event::DisplayMath(_) => Some('('),
                             Event::Text(next) => next.chars().next(),
                             _ => None,
                         }
@@ -388,6 +394,7 @@ pub(crate) fn apply_highlights<'a>(
 pub(crate) fn export_pulldown_options(footnotes: bool) -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_MATH);
     if footnotes {
         options.insert(Options::ENABLE_FOOTNOTES);
     }
@@ -402,16 +409,47 @@ pub(crate) fn export_pulldown_options(footnotes: bool) -> Options {
 ///
 /// Returns `(body_without_frontmatter, events)` where every event's byte range
 /// indexes into `body_without_frontmatter`.
+///
+/// Parse formulas in every format to protect their contents from Markdown.
+/// Only HTML renders the math events. Other formats keep the source text.
 pub(crate) fn parse_export_events<'a>(
     markdown: &'a str,
     footnotes: bool,
     emit_highlight_html: bool,
+    render_math: bool,
 ) -> (&'a str, Vec<(Event<'a>, Range<usize>)>) {
     let body = strip_frontmatter(markdown);
     let options = export_pulldown_options(footnotes);
     let raw = Parser::new_ext(body, options).into_offset_iter();
     let normalized = normalize_strikethrough(body, raw);
-    let events = apply_highlights(body, normalized, emit_highlight_html);
+    let mut events = apply_highlights(body, normalized, emit_highlight_html);
+    // Convert after processing markup so even `*` and `==` stay literal.
+    for (event, range) in &mut events {
+        let literal = match event {
+            Event::InlineMath(_) => {
+                !render_math
+                    || !crate::markdown::math::closes_inline_math(body.as_bytes().get(range.end))
+            }
+            Event::DisplayMath(_) => !render_math,
+            _ => false,
+        };
+        if literal {
+            let raw = &body[range.clone()];
+            // A formula over several lines inside a blockquote or list has its
+            // `> ` markers and indentation in the raw range, so rebuild it
+            // from the formula text, which has them stripped.
+            let text = if raw.contains(['\n', '\r']) {
+                match event {
+                    Event::InlineMath(tex) => CowStr::from(format!("${tex}$")),
+                    Event::DisplayMath(tex) => CowStr::from(format!("$${tex}$$")),
+                    _ => CowStr::Borrowed(raw),
+                }
+            } else {
+                CowStr::Borrowed(raw)
+            };
+            *event = Event::Text(text);
+        }
+    }
     (body, events)
 }
 
@@ -422,7 +460,7 @@ pub(crate) fn parse_text_export_events(
     footnotes: bool,
     emit_highlight_html: bool,
 ) -> (&str, Vec<(Event<'_>, Range<usize>)>) {
-    let (body, events) = parse_export_events(markdown, footnotes, emit_highlight_html);
+    let (body, events) = parse_export_events(markdown, footnotes, emit_highlight_html, false);
     if !events
         .iter()
         .any(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock)))

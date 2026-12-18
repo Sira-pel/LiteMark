@@ -1,6 +1,6 @@
 use crate::markdown::engine::{parse_export_events, parse_text_export_events};
 use crate::markdown::image::{parse_image_line, size_suffix};
-use pulldown_cmark::{html, CowStr, Event, Tag, TagEnd};
+use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, Tag, TagEnd};
 use std::ops::Range;
 use std::path::Path;
 
@@ -82,11 +82,19 @@ pub fn markdown_to_html_body_in(
     base_dir: Option<&Path>,
     scope: Option<&Path>,
 ) -> String {
-    let (body, events) = parse_export_events(markdown, true, true);
+    let (body, events) = parse_export_events(markdown, true, true, true);
     let mut budget = MAX_EMBED_TOTAL;
-    let events = events
+    let events = fold_math_fences(body, events)
         .into_iter()
         .map(|(event, range)| match (event, base_dir) {
+            (Event::InlineMath(tex), _) => (
+                Event::InlineHtml(CowStr::from(formula_html(&tex, false))),
+                range,
+            ),
+            (Event::DisplayMath(tex), _) => (
+                Event::InlineHtml(CowStr::from(formula_html(&tex, true))),
+                range,
+            ),
             (
                 Event::Start(Tag::Link {
                     link_type,
@@ -134,6 +142,79 @@ pub fn markdown_to_html_body_in(
         with_image_widths(body, events).into_iter(),
     );
     html_output
+}
+
+/// Only explicitly closed math fences become display formulas. The parser
+/// emits a CodeBlock end at EOF or the end of a container too.
+fn fold_math_fences<'a>(
+    body: &str,
+    events: Vec<(Event<'a>, Range<usize>)>,
+) -> Vec<(Event<'a>, Range<usize>)> {
+    use crate::markdown::math::is_math_fence;
+    let mut out: Vec<(Event<'a>, Range<usize>)> = Vec::with_capacity(events.len());
+    let mut math_start = None;
+    for (event, range) in events {
+        match &event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if is_math_fence(info) => {
+                math_start = Some(out.len());
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(start) = math_start.take() {
+                    // A real closer is outside the code text. This also excludes
+                    // short, mismatched or over-indented fences parsed as text.
+                    let tail = match out.last() {
+                        Some((Event::Text(_), last)) => &body[last.end..range.end],
+                        _ => body[range.clone()]
+                            .split_once('\n')
+                            .map_or("", |(_, rest)| rest),
+                    }
+                    .trim_end();
+                    if tail.ends_with("```") || tail.ends_with("~~~") {
+                        let mut tex = String::new();
+                        for (part, _) in out.drain(start..) {
+                            if let Event::Text(text) = part {
+                                tex.push_str(&text);
+                            }
+                        }
+                        let html = format!("{}\n", formula_html(&tex, true));
+                        out.push((Event::Html(CowStr::from(html)), range));
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push((event, range));
+    }
+    out
+}
+
+/// A formula as an SVG picture sized in `em`, so it scales with the page's
+/// text and needs no script or font. One that can't be drawn keeps its
+/// source, in code style.
+fn formula_html(tex: &str, display: bool) -> String {
+    use crate::markdown::math::{renderer, MathMode};
+    let (mode, class, delim) = if display {
+        (MathMode::Display, "math math-display", "$$")
+    } else {
+        (MathMode::Inline, "math math-inline", "$")
+    };
+    let label = escape_html_text(tex.trim());
+    let drawn = renderer().svg(tex, mode).ok().and_then(|svg| {
+        // Same size as in the editor: a little larger than the text.
+        const EM: f64 = 1.1;
+        let open_end = svg.svg.find('>')?;
+        let size_at = svg.svg[..open_end].find(" width=")?;
+        Some(format!(
+            "<span class=\"{class}\">{} width=\"{:.3}em\" height=\"{:.3}em\" style=\"vertical-align: {:.3}em\" role=\"img\" aria-label=\"{label}\"{}</span>",
+            &svg.svg[..size_at],
+            svg.width_em * EM,
+            (svg.height_em + svg.depth_em) * EM,
+            -svg.depth_em * EM,
+            &svg.svg[open_end..],
+        ))
+    });
+    drawn.unwrap_or_else(|| format!("<code class=\"math-error\">{delim}{label}{delim}</code>"))
 }
 
 /// The width and height of the image written at `range` of `markdown`: the
@@ -339,6 +420,7 @@ pub fn export_to_html_in(
     th, td {{ border: 1px solid #ddd; padding: 8px 12px; text-align: left; }}
     th {{ background: #f8f8f8; font-weight: 600; }}
     img {{ max-width: 100%; height: auto; }}
+    .math-display {{ display: block; text-align: center; margin: 0.6em 0; overflow-x: auto; }}
     ul.contains-task-list {{ list-style-type: none; padding-left: 0; }}
     li.task-list-item {{ display: flex; align-items: center; gap: 8px; }}
   </style>
@@ -816,5 +898,107 @@ mod tests {
             plain,
             "Normal marked, bold, inner, ==code==, a == b == c, ==esc=="
         );
+    }
+
+    #[test]
+    fn html_export_draws_formulas_as_svg() {
+        let html = markdown_to_html_body("Area $\\pi r^2$ here.\n\n$$\\frac{a}{b}$$\n");
+        assert!(
+            html.contains("<span class=\"math math-inline\"><svg "),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"math math-display\"><svg "),
+            "{html}"
+        );
+        assert!(html.contains("aria-label=\"\\pi r^2\""), "{html}");
+        assert!(!html.contains("<text"), "glyphs are paths: {html}");
+        assert!(html.contains("em\" height="), "{html}");
+    }
+
+    #[test]
+    fn html_export_keeps_a_broken_formula_as_code() {
+        let html = markdown_to_html_body("Bad $\\frac{a}$ and $x<y$\n");
+        assert!(
+            html.contains("<code class=\"math-error\">$\\frac{a}$</code>"),
+            "{html}"
+        );
+        assert!(html.contains("aria-label=\"x&lt;y\""), "{html}");
+        assert!(!html.contains("x<y"), "source is escaped: {html}");
+    }
+
+    #[test]
+    fn html_export_follows_the_dollar_rules() {
+        let html = markdown_to_html_body("It costs $5 and $10, or $x$5 each.\n");
+        assert!(!html.contains("<svg"), "{html}");
+        assert!(html.contains("$5 and $10, or $x$5 each."), "{html}");
+    }
+
+    #[test]
+    fn html_export_draws_math_code_blocks() {
+        let html = markdown_to_html_body("Before\n\n```math\n\\int_0^1 x\\,dx\n```\n\nAfter\n");
+        assert!(
+            html.contains("<span class=\"math math-display\"><svg"),
+            "{html}"
+        );
+        assert!(!html.contains("<pre"), "{html}");
+        assert!(html.contains("<p>After</p>"), "{html}");
+        // Other code blocks stay code.
+        let code = markdown_to_html_body("```rust\nlet x = 1;\n```\n");
+        assert!(code.contains("<pre"), "{code}");
+        // A broken one keeps its source.
+        let bad = markdown_to_html_body("```math\n\\frac{a}\n```\n");
+        assert!(bad.contains("math-error"), "{bad}");
+    }
+
+    #[test]
+    fn html_requires_a_closing_math_fence() {
+        for text in [
+            "```math",
+            "```math\nx^2",
+            "```math\nx^2\n",
+            "````math\nx^2\n```",
+            "```math\nx^2\n    ```",
+            "~~~math\nx^2\n```",
+            "> ```math\n> x^2\n\nafter",
+        ] {
+            let html = markdown_to_html_body(text);
+            assert!(
+                html.contains("<pre><code class=\"language-math\">"),
+                "{text:?}: {html}"
+            );
+            assert!(!html.contains("<svg"), "{html}");
+        }
+        for text in [
+            "```math\nx^2\n```",
+            "~~~math\r\nx^2\r\n~~~~  \r\n",
+            "> ```math\n> x^2\n> ```",
+        ] {
+            let html = markdown_to_html_body(text);
+            assert!(html.contains("<svg"), "{text:?}: {html}");
+        }
+    }
+
+    #[test]
+    fn text_exports_keep_formula_source() {
+        let plain = export_to_plaintext("Area $\\pi r^2$ here.");
+        assert!(plain.contains("$\\pi r^2$"), "{plain}");
+        for text in ["See $a*b*c$", "$$x==y==z$$", r"$a\*b$", "$x_{i} + y_{i}$"] {
+            assert_eq!(export_to_plaintext(text).trim(), text);
+        }
+        assert_eq!(export_to_plaintext("*See* $a*b*c$").trim(), "See $a*b*c$");
+        // A formula over lines in a quote leaves its `> ` markers out.
+        let plain = export_to_plaintext("> $$\n> x^2\n> $$\n");
+        assert!(!plain.contains("\n>"), "{plain:?}");
+        assert!(plain.contains("x^2"), "{plain:?}");
+    }
+
+    #[test]
+    fn highlights_around_formulas_close() {
+        for text in ["==$x$==", "==foo $x$==", "==$x$ foo=="] {
+            let html = markdown_to_html_body(text);
+            assert!(html.contains("<mark>"), "{text:?}: {html}");
+            assert!(!html.contains("=="), "{text:?}: {html}");
+        }
     }
 }

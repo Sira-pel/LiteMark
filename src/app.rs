@@ -235,6 +235,8 @@ pub struct LiteMarkApp {
     pub pending_after_save: Option<PendingAfterSave>,
     pub editor_paint: Rc<RefCell<EditorPaint>>,
     pub note_image_cache: Entity<crate::ui::note_images::NoteImageCache>,
+    /// Formulas drawn for the editor, shared by every tab.
+    pub math_cache: Entity<crate::ui::math_images::MathImageCache>,
     /// Tabs closed since the last frame (any path: tab strip, Ctrl+W,
     /// discard, workspace delete/move). The next render tells
     /// `note_image_cache` to release pictures no open tab references.
@@ -828,6 +830,7 @@ impl LiteMarkApp {
             pending_after_save: None,
             editor_paint: Rc::new(RefCell::new(EditorPaint::default())),
             note_image_cache: crate::ui::note_images::NoteImageCache::new(cx),
+            math_cache: crate::ui::math_images::MathImageCache::new(cx),
             closed_tab_ids: Vec::new(),
             speed_probe: None,
             speed_report: None,
@@ -1072,6 +1075,7 @@ impl LiteMarkApp {
             pending_after_save: None,
             editor_paint: Rc::new(RefCell::new(EditorPaint::default())),
             note_image_cache: crate::ui::note_images::NoteImageCache::new(cx),
+            math_cache: crate::ui::math_images::MathImageCache::new(cx),
             closed_tab_ids: Vec::new(),
             speed_probe: None,
             speed_report: None,
@@ -1345,6 +1349,10 @@ mod note_image_tests;
 #[cfg(test)]
 #[path = "note_asset_tests.rs"]
 mod note_asset_tests;
+
+#[cfg(test)]
+#[path = "math_tests.rs"]
+mod math_tests;
 
 #[cfg(test)]
 #[path = "m8_link_app_tests.rs"]

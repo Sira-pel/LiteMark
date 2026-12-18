@@ -4,6 +4,7 @@ pub mod formatting_toolbar;
 pub mod header_bar;
 pub mod line_field;
 pub mod link_editor;
+pub mod math_images;
 pub mod menu;
 pub mod menu_bar;
 pub mod modals;

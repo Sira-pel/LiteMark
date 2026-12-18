@@ -984,6 +984,13 @@ mod tests {
     }
 
     #[test]
+    fn formulas_keep_literal_operators_and_delimiters() {
+        for text in ["See $a*b*c$", "$$a*b*c$$", "$x==y==z$", r"$a\*b$"] {
+            assert_eq!(paragraph_text(text), text);
+        }
+    }
+
+    #[test]
     fn spaces_between_images_stay_in_order() {
         assert_eq!(
             paragraph_text("![a](x.png) ![b](y.png)"),
