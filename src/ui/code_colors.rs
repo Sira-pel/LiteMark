@@ -1,0 +1,1239 @@
+//! Colours for fenced code blocks in the editor.
+//!
+//! Only the lines being drawn are lexed. A line's lexer needs the state left
+//! by the lines above it in its block (an open block comment or multi-line
+//! string), so [`CodeColorCache`] keeps that state at every
+//! [`CHECKPOINT_EVERY`]-th code line, and after every long line. Drawing a
+//! line deep in a big block then costs the walk from the nearest checkpoint,
+//! not from the fence. A plain block (no fence language, or one without a
+//! lexer) keeps checkpoints too, so finding out that a line stays plain
+//! doesn't walk to the fence either. Checkpoints above an edit stay valid;
+//! the editor drops the rest.
+//!
+//! Only the first [`LINE_COLOR_MAX`] bytes of a line are lexed, and the
+//! spans of a long line are kept across frames, so a huge line (minified
+//! JSON) is lexed once, not every frame.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use gpui::{Hsla, TextRun};
+
+use crate::markdown::highlight::{highlight_line, line_end_state, Lang, LineState, Span};
+use crate::markdown::{LineKind, ParsedDocument, ParsedLine};
+use crate::model::outline::RawFence;
+
+/// Every how many code lines a lexer state is kept.
+const CHECKPOINT_EVERY: usize = 64;
+/// Most code lines lexed per frame to catch up from a far checkpoint. A
+/// line in a block that needs more is drawn plain this frame and coloured
+/// on a later one, so one huge block never stalls a frame.
+const CATCH_UP_PER_FRAME: usize = 20_000;
+/// Most checkpoints kept in one cache; the farthest from the current line
+/// are dropped to stay within this limit.
+const CHECKPOINTS_MAX: usize = 64 * 1024;
+/// Most bytes of one line that are lexed. The rest of a longer line is
+/// drawn plain, and the state after the cap is carried to the next line.
+const LINE_COLOR_MAX: usize = 16 * 1024;
+/// A line longer than this gets a checkpoint after it and keeps its spans
+/// across frames, so it is lexed once until an edit at or above it.
+const LONG_LINE: usize = 1024;
+/// Most long lines whose spans are kept, and most spans kept in all.
+const LONG_LINES_MAX: usize = 128;
+const LONG_SPANS_MAX: usize = 1 << 20;
+
+/// The part of a line that is lexed: all of it, or its first
+/// [`LINE_COLOR_MAX`] bytes.
+fn lexed(text: &str) -> &str {
+    if text.len() <= LINE_COLOR_MAX {
+        text
+    } else {
+        &text[..crate::model::text_ops::floor_char_boundary(text, LINE_COLOR_MAX)]
+    }
+}
+
+/// The spans of a long line, kept across frames.
+#[derive(Clone)]
+struct LongLine {
+    /// WYSIWYG: the line's length, a cheap check that it is the same line.
+    /// Raw: the line's end, for dropping it on an edit.
+    end: usize,
+    /// Raw: the start of the next line.
+    next: usize,
+    lang: Lang,
+    /// The lexer state after the line.
+    state: LineState,
+    spans: Vec<Span>,
+}
+
+/// Long lines' spans by line (index or start byte), bounded in count and
+/// spans.
+#[derive(Clone, Default)]
+struct LongLines {
+    lines: BTreeMap<usize, LongLine>,
+    spans: usize,
+}
+
+impl LongLines {
+    fn get(&self, key: usize) -> Option<&LongLine> {
+        self.lines.get(&key)
+    }
+
+    /// Keep `spans` for line `key`, dropping the lines farthest from it to
+    /// make room.
+    fn insert(&mut self, key: usize, line: LongLine) {
+        if line.spans.len() > LONG_SPANS_MAX {
+            return;
+        }
+        while self.lines.len() >= LONG_LINES_MAX || self.spans + line.spans.len() > LONG_SPANS_MAX {
+            let (Some((&first, _)), Some((&last, _))) =
+                (self.lines.first_key_value(), self.lines.last_key_value())
+            else {
+                break;
+            };
+            let dropped = if key.abs_diff(first) > key.abs_diff(last) {
+                self.lines.pop_first()
+            } else {
+                self.lines.pop_last()
+            };
+            if let Some((_, old)) = dropped {
+                self.spans -= old.spans.len();
+            }
+        }
+        self.spans += line.spans.len();
+        if let Some(old) = self.lines.insert(key, line) {
+            self.spans -= old.spans.len();
+        }
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&usize, &mut LongLine) -> bool) {
+        self.lines.retain(keep);
+        self.spans = self.lines.values().map(|l| l.spans.len()).sum();
+    }
+
+    fn clear(&mut self) {
+        self.lines.clear();
+        self.spans = 0;
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CodeColorCache {
+    /// Lexer state at the start of code line `idx`, with its block's
+    /// language (`None`: the block stays plain).
+    checkpoints: BTreeMap<usize, (Option<Lang>, LineState)>,
+    /// This frame: the state at the start of the line after the last one
+    /// looked at, so consecutive lines don't search again.
+    next: Option<(usize, Option<Lang>, LineState)>,
+    /// Spans of long code lines, by line index.
+    long_lines: LongLines,
+    /// This frame: lines still allowed for catching up.
+    budget: usize,
+    /// This frame: some line was drawn plain because the budget ran out.
+    pub(crate) behind: bool,
+    /// Lines stepped over looking up for a checkpoint or a fence.
+    #[cfg(test)]
+    walked_up: usize,
+}
+
+impl CodeColorCache {
+    pub(crate) fn begin_frame(&mut self) {
+        self.next = None;
+        self.budget = CATCH_UP_PER_FRAME;
+        self.behind = false;
+    }
+
+    /// Keep only what lies before line `first_changed` (an edit's first line).
+    pub(crate) fn keep_before(&mut self, first_changed: usize) {
+        self.checkpoints.split_off(&first_changed);
+        self.long_lines.retain(|&idx, _| idx < first_changed);
+        self.next = None;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.checkpoints.clear();
+        self.long_lines.clear();
+        self.next = None;
+        self.behind = false;
+    }
+
+    /// Colour code line `idx` of `doc` into `out` (cleared first). Returns
+    /// `false`, with `out` empty, for a line that stays plain: not a fenced
+    /// code line, no known language, or not reached yet this frame.
+    pub(crate) fn line_spans(
+        &mut self,
+        doc: &ParsedDocument,
+        content: &str,
+        idx: usize,
+        out: &mut Vec<Span>,
+    ) -> bool {
+        out.clear();
+        let Some(line) = doc.lines.get(idx) else {
+            return false;
+        };
+        if line.kind() != LineKind::CodeLine {
+            return false;
+        }
+        let text = code_text(line, content);
+        let long = text.len() > LONG_LINE;
+        if long {
+            if let Some(kept) = self.long_lines.get(idx).filter(|l| l.end == text.len()) {
+                out.extend_from_slice(&kept.spans);
+                self.next = Some((idx + 1, Some(kept.lang), kept.state));
+                return true;
+            }
+        }
+        let Some((lang, state)) = self.state_at(doc, content, idx) else {
+            return false;
+        };
+        let Some(lang) = lang else {
+            self.next = Some((idx + 1, None, LineState::START));
+            return false;
+        };
+        let end = highlight_line(lang, state, lexed(text), out);
+        self.next = Some((idx + 1, Some(lang), end));
+        if long {
+            if doc.lines.get(idx + 1).is_some_and(|l| {
+                l.kind() == LineKind::CodeLine && l.quote_depth == line.quote_depth
+            }) {
+                self.checkpoints.insert(idx + 1, (Some(lang), end));
+                self.trim(idx + 1);
+            }
+            self.long_lines.insert(
+                idx,
+                LongLine {
+                    end: text.len(),
+                    next: idx + 1,
+                    lang,
+                    state: end,
+                    spans: out.clone(),
+                },
+            );
+        }
+        true
+    }
+
+    /// The language (`None`: plain) and lexer state at the start of code
+    /// line `idx`; `None` if not reached this frame.
+    fn state_at(
+        &mut self,
+        doc: &ParsedDocument,
+        content: &str,
+        idx: usize,
+    ) -> Option<(Option<Lang>, LineState)> {
+        // Code lines next to each other share a block only at one quote
+        // depth: an unclosed `> ```rust` fence can sit right above an
+        // indented block outside the quote.
+        let depth = doc.lines[idx].quote_depth;
+        let same_block = |i: usize| doc.lines.get(i).is_some_and(|l| l.quote_depth == depth);
+        if let Some((at, lang, state)) = self.next {
+            // The line above was looked at and both are code lines, so they
+            // share a block.
+            if at == idx && idx > 0 && same_block(idx - 1) {
+                return Some((lang, state));
+            }
+        }
+        // Walk up to the nearest checkpoint in this block, or its first line.
+        let nearest = self
+            .checkpoints
+            .range(..=idx)
+            .next_back()
+            .map(|(&k, &v)| (k, v));
+        let mut j = idx;
+        let (mut at, lang, mut state) = loop {
+            if let Some((k, (lang, state))) = nearest.filter(|&(k, _)| k == j) {
+                break (k, lang, state);
+            }
+            let above = j
+                .checked_sub(1)
+                .filter(|&a| same_block(a))
+                .map(|a| &doc.lines[a]);
+            let lang = match above.map(ParsedLine::kind) {
+                Some(LineKind::CodeLine) => {
+                    j -= 1;
+                    #[cfg(test)]
+                    {
+                        self.walked_up += 1;
+                    }
+                    continue;
+                }
+                Some(LineKind::CodeFence { opening: true, .. }) => above
+                    .and_then(|l| l.fence_language(content))
+                    .and_then(Lang::from_fence_info),
+                // Indented code, or a block at the top: plain.
+                _ => None,
+            };
+            self.checkpoints.insert(j, (lang, LineState::START));
+            break (j, lang, LineState::START);
+        };
+        let Some(lang) = lang else {
+            // Nothing to lex; keep checkpoints down to `idx` so the next
+            // look from around here stops close by.
+            let mut k = (at / CHECKPOINT_EVERY + 1) * CHECKPOINT_EVERY;
+            while k <= idx {
+                self.checkpoints.insert(k, (None, LineState::START));
+                k += CHECKPOINT_EVERY;
+            }
+            self.trim(idx);
+            return Some((None, LineState::START));
+        };
+        // Then down to `idx`, keeping a checkpoint now and then.
+        let stop = at + (idx - at).min(self.budget);
+        self.budget -= stop - at;
+        while at < stop {
+            let text = code_text(&doc.lines[at], content);
+            state = line_end_state(lang, state, lexed(text));
+            at += 1;
+            if at.is_multiple_of(CHECKPOINT_EVERY) || text.len() > LONG_LINE {
+                self.checkpoints.insert(at, (Some(lang), state));
+            }
+        }
+        if at < idx {
+            self.checkpoints.insert(at, (Some(lang), state));
+            self.behind = true;
+            self.trim(at);
+            return None;
+        }
+        self.trim(idx);
+        Some((Some(lang), state))
+    }
+
+    fn trim(&mut self, keep_near: usize) {
+        trim_checkpoints(&mut self.checkpoints, keep_near, CHECKPOINTS_MAX);
+    }
+}
+
+/// Keep at most `max` checkpoints, dropping those farthest from `keep_near`.
+fn trim_checkpoints<T>(checkpoints: &mut BTreeMap<usize, T>, keep_near: usize, max: usize) {
+    while checkpoints.len() > max {
+        let (Some((&first, _)), Some((&last, _))) =
+            (checkpoints.first_key_value(), checkpoints.last_key_value())
+        else {
+            break;
+        };
+        if keep_near.abs_diff(first) > keep_near.abs_diff(last) {
+            checkpoints.pop_first();
+        } else {
+            checkpoints.pop_last();
+        }
+    }
+}
+
+/// Raw view: the same colours, for code between the fences found by the raw
+/// outline scan. Lines are found by byte offset; lexer states are kept at
+/// line starts, every [`CHECKPOINT_EVERY`]-th line and after long lines.
+#[derive(Clone, Default)]
+pub(crate) struct RawCodeColors {
+    checkpoints: BTreeMap<usize, (Lang, LineState)>,
+    /// This frame: the state at the start of the line after the last one
+    /// coloured.
+    next: Option<(usize, Lang, LineState)>,
+    /// This frame: the last line coloured, by its start, with its spans
+    /// (relative to the line start), for that line's other rows.
+    line: Option<usize>,
+    spans: Vec<Span>,
+    /// Spans of long lines, by line start.
+    long_lines: LongLines,
+    budget: usize,
+    pub(crate) behind: bool,
+}
+
+impl RawCodeColors {
+    pub(crate) fn begin_frame(&mut self) {
+        self.next = None;
+        self.line = None;
+        self.budget = CATCH_UP_PER_FRAME;
+        self.behind = false;
+    }
+
+    /// Keep only the states of lines that start before byte `first_changed`,
+    /// and the spans of lines that end before it.
+    pub(crate) fn keep_before(&mut self, first_changed: usize) {
+        self.checkpoints.split_off(&first_changed);
+        self.long_lines.retain(|_, l| l.end < first_changed);
+        self.next = None;
+        self.line = None;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.checkpoints.clear();
+        self.long_lines.clear();
+        self.next = None;
+        self.line = None;
+        self.behind = false;
+    }
+
+    /// Spans of the code line holding the raw row that starts at byte
+    /// `row_start`, relative to the line's start, with that start; `None`
+    /// for a row outside fenced code of a known language, past the coloured
+    /// start of a long line, or not reached yet this frame.
+    pub(crate) fn row_spans(
+        &mut self,
+        fences: &[RawFence],
+        content: &str,
+        row_start: usize,
+        at_line_start: bool,
+    ) -> Option<(usize, &[Span])> {
+        let after = fences.partition_point(|f| f.open_end as usize <= row_start);
+        let fence = fences.get(after.checked_sub(1)?)?;
+        let (body_start, body_end) = (fence.open_end as usize, fence.close_start as usize);
+        if row_start >= body_end || body_end > content.len() {
+            return None;
+        }
+        let bytes = content.as_bytes();
+        let line_start = if at_line_start {
+            row_start
+        } else {
+            // A row more than the colour cap into its line stays plain.
+            let from = body_start.max(row_start.saturating_sub(LINE_COLOR_MAX));
+            match memchr::memrchr2(b'\n', b'\r', &bytes[from..row_start]) {
+                Some(i) => from + i + 1,
+                None if from == body_start => body_start,
+                None => return None,
+            }
+        };
+        if self.line == Some(line_start) {
+            return Some((line_start, &self.spans));
+        }
+        let lang = raw_fence_lang(content, fence)?;
+        if let Some(kept) = self
+            .long_lines
+            .get(line_start)
+            .filter(|l| l.lang == lang && l.end <= body_end)
+        {
+            self.spans.clear();
+            self.spans.extend_from_slice(&kept.spans);
+            self.next = Some((kept.next, lang, kept.state));
+            self.line = Some(line_start);
+            return Some((line_start, &self.spans));
+        }
+        let mut state = self.state_at(lang, content, body_start, line_start)?;
+        let line_end = raw_line_end(bytes, line_start, body_end);
+        let text = content.get(line_start..line_end)?;
+        // The lexer appends. Only wrapped rows of the same line reuse its spans.
+        self.spans.clear();
+        state = highlight_line(lang, state, lexed(text), &mut self.spans);
+        let next = next_line(bytes, line_end, body_end);
+        if text.len() > LONG_LINE {
+            self.checkpoints.insert(next, (lang, state));
+            self.trim(next);
+            self.long_lines.insert(
+                line_start,
+                LongLine {
+                    end: line_end,
+                    next,
+                    lang,
+                    state,
+                    spans: self.spans.clone(),
+                },
+            );
+        }
+        self.next = Some((next, lang, state));
+        self.line = Some(line_start);
+        Some((line_start, &self.spans))
+    }
+
+    fn state_at(
+        &mut self,
+        lang: Lang,
+        content: &str,
+        body_start: usize,
+        line_start: usize,
+    ) -> Option<LineState> {
+        if let Some((at, l, state)) = self.next {
+            if at == line_start && l == lang {
+                return Some(state);
+            }
+        }
+        let (mut at, mut state) = self
+            .checkpoints
+            .range(body_start..=line_start)
+            .next_back()
+            .filter(|(_, &(l, _))| l == lang)
+            .map_or((body_start, LineState::START), |(&k, &(_, st))| (k, st));
+        let bytes = content.as_bytes();
+        let mut walked = 0usize;
+        while at < line_start {
+            if walked == self.budget {
+                if walked > 0 {
+                    self.checkpoints.insert(at, (lang, state));
+                    self.trim(at);
+                }
+                self.budget = 0;
+                self.behind = true;
+                return None;
+            }
+            let end = raw_line_end(bytes, at, line_start);
+            let text = content.get(at..end).unwrap_or("");
+            state = line_end_state(lang, state, lexed(text));
+            at = next_line(bytes, end, line_start);
+            walked += 1;
+            if walked.is_multiple_of(CHECKPOINT_EVERY) || text.len() > LONG_LINE {
+                self.checkpoints.insert(at, (lang, state));
+            }
+        }
+        self.budget -= walked;
+        self.trim(at);
+        Some(state)
+    }
+
+    fn trim(&mut self, keep_near: usize) {
+        trim_checkpoints(&mut self.checkpoints, keep_near, CHECKPOINTS_MAX);
+    }
+}
+
+/// End of the line starting at `start` (before `\r\n`, `\n` or a bare `\r`), at most `limit`.
+fn raw_line_end(bytes: &[u8], start: usize, limit: usize) -> usize {
+    // A bare `\r` ends a line too, as in `RawRowIndex`; for `\r\n` this
+    // stops on the `\r`.
+    memchr::memchr2(b'\n', b'\r', &bytes[start..limit]).map_or(limit, |i| start + i)
+}
+
+/// Start of the line after the one ending at `end`, at most `limit`.
+fn next_line(bytes: &[u8], end: usize, limit: usize) -> usize {
+    let mut at = end;
+    if bytes.get(at) == Some(&b'\r') {
+        at += 1;
+    }
+    if bytes.get(at) == Some(&b'\n') {
+        at += 1;
+    }
+    at.min(limit)
+}
+
+/// The language named on a raw fence's opening line.
+fn raw_fence_lang(content: &str, fence: &RawFence) -> Option<Lang> {
+    let line = content.get(fence.open_start as usize..fence.open_end as usize)?;
+    let info = line
+        .trim_start_matches([' ', '\t'])
+        .trim_start_matches(['`', '~'])
+        .trim();
+    Lang::from_fence_info(info)
+}
+
+/// `spans` of a line starting at byte `line_start`, laid over a raw row's
+/// display text through its offset map (tabs shown as spaces), into `out`.
+pub(crate) fn raw_row_spans(
+    spans: &[Span],
+    line_start: usize,
+    map: &crate::markdown::parser::RowOffsetMap,
+    out: &mut Vec<Span>,
+) {
+    out.clear();
+    for (display, source, atomic) in &map.segments {
+        let s0 = source.start.saturating_sub(line_start);
+        let s1 = source.end.saturating_sub(line_start);
+        // Only the spans that reach this segment.
+        let first = spans.partition_point(|s| (s.end as usize) <= s0);
+        for span in &spans[first..] {
+            let (a, b) = (span.start as usize, span.end as usize);
+            let piece = if *atomic {
+                // A tab shown as spaces takes the colour of its span.
+                if a > s0 {
+                    break;
+                }
+                display.clone()
+            } else {
+                if a >= s1 {
+                    break;
+                }
+                display.start + a.max(s0) - s0..display.start + b.min(s1) - s0
+            };
+            out.push(Span {
+                start: piece.start as u32,
+                end: piece.end as u32,
+                kind: span.kind,
+            });
+            if *atomic {
+                break;
+            }
+        }
+    }
+}
+
+/// The text of a code line as drawn (after any blockquote or list prefix).
+fn code_text<'a>(line: &ParsedLine, content: &'a str) -> &'a str {
+    let start = line.prefix_end().min(line.source_end());
+    content.get(start..line.source_end()).unwrap_or("")
+}
+
+/// Split `runs` (laid over display bytes `range` of a line) at the edges of
+/// `spans` (over the whole line) and give each coloured piece its colour.
+pub(crate) fn color_runs(
+    runs: Vec<TextRun>,
+    spans: &[Span],
+    range: Range<usize>,
+    palette: &[Hsla; 9],
+) -> Vec<TextRun> {
+    let first = spans.partition_point(|s| (s.end as usize) <= range.start);
+    let spans = &spans[first..];
+    if spans.first().is_none_or(|s| s.start as usize >= range.end) {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len() + spans.len() * 2);
+    let mut si = 0;
+    let mut pos = range.start;
+    for run in runs {
+        let run_end = pos + run.len;
+        let mut at = pos;
+        while at < run_end {
+            while si < spans.len() && (spans[si].end as usize) <= at {
+                si += 1;
+            }
+            let (end, color) = match spans.get(si) {
+                Some(s) if (s.start as usize) <= at => {
+                    ((s.end as usize).min(run_end), palette[s.kind.index()])
+                }
+                Some(s) => ((s.start as usize).min(run_end), run.color),
+                None => (run_end, run.color),
+            };
+            out.push(TextRun {
+                len: end - at,
+                color,
+                ..run.clone()
+            });
+            at = end;
+        }
+        pos = run_end;
+    }
+    out
+}
+
+/// Mix the spans that fall in `range` into a shaped-line cache key. Only
+/// the spans overlapping `range` are looked at, so a row of a line with
+/// many spans costs its own spans, not the line's.
+pub(crate) fn spans_key(key: u64, spans: &[Span], range: Range<usize>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = crate::fxhash::FxHasher::seeded();
+    key.hash(&mut h);
+    // Spans are in order: start at the first that reaches `range`.
+    let first = spans.partition_point(|s| (s.end as usize) <= range.start);
+    for s in &spans[first..] {
+        let (start, end) = (s.start as usize, s.end as usize);
+        if start >= range.end {
+            break;
+        }
+        (
+            start.max(range.start) - range.start,
+            end.min(range.end) - range.start,
+            s.kind,
+        )
+            .hash(&mut h);
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::highlight::TokenKind;
+    use crate::markdown::parse_document;
+    use gpui::{font, hsla};
+
+    fn spans_of(text: &str) -> Vec<(usize, Vec<String>)> {
+        let doc = parse_document(text);
+        let mut cache = CodeColorCache::default();
+        cache.begin_frame();
+        let mut out = Vec::new();
+        let mut rows = Vec::new();
+        for idx in 0..doc.lines.len() {
+            if cache.line_spans(&doc, text, idx, &mut out) {
+                let line = &doc.lines[idx];
+                let t = code_text(line, text);
+                rows.push((
+                    idx,
+                    out.iter()
+                        .map(|s| t[s.start as usize..s.end as usize].to_string())
+                        .collect(),
+                ));
+            }
+        }
+        rows
+    }
+
+    fn last_code_line(doc: &ParsedDocument) -> usize {
+        (0..doc.lines.len())
+            .rev()
+            .find(|&i| doc.lines[i].kind() == LineKind::CodeLine)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_quoted_fence_does_not_colour_indented_code_below_it() {
+        let rows = spans_of("> ```rust\n> /* open\n    let plain\n");
+        assert_eq!(rows, [(1, vec!["/* open".to_string()])]);
+    }
+
+    #[test]
+    fn colours_only_known_fences() {
+        let text = "x\n```rust\nlet a = 1;\n```\n```\nlet b = 2;\n```\n```nope\nlet c;\n```\n";
+        let rows = spans_of(text);
+        assert_eq!(rows, [(2, vec!["let".to_string(), "1".to_string()])]);
+    }
+
+    #[test]
+    fn state_carries_across_lines_and_from_checkpoints() {
+        let mut text = String::from("```rust\n/* open\n");
+        for _ in 0..200 {
+            text.push_str("still comment\n");
+        }
+        text.push_str("*/ fn x() {}\n```\n");
+        let doc = parse_document(&text);
+        let last = last_code_line(&doc);
+        // Jump straight to the last line: it must know the comment is open.
+        let mut cache = CodeColorCache::default();
+        cache.begin_frame();
+        let mut out = Vec::new();
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        assert_eq!(out[0].kind, TokenKind::Comment);
+        assert_eq!(out[1].kind, TokenKind::Keyword);
+        // A second frame starts from a checkpoint and agrees.
+        cache.begin_frame();
+        cache.next = None;
+        assert!(cache.checkpoints.len() > 1);
+        let mut again = Vec::new();
+        assert!(cache.line_spans(&doc, &text, last, &mut again));
+        assert_eq!(out, again);
+    }
+
+    #[test]
+    fn huge_block_catches_up_over_frames() {
+        let mut text = String::from("```python\n\"\"\"\n");
+        for _ in 0..(CATCH_UP_PER_FRAME + 100) {
+            text.push_str("x\n");
+        }
+        text.push_str("\"\"\" + 1\n```\n");
+        let doc = parse_document(&text);
+        let last = last_code_line(&doc);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        cache.begin_frame();
+        assert!(!cache.line_spans(&doc, &text, last, &mut out));
+        assert!(cache.behind);
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        assert_eq!(out[0].kind, TokenKind::String);
+    }
+
+    /// Typing in a 2,000-line code block: each keystroke drops the
+    /// checkpoints below the edit and colours a screenful again. Worst case,
+    /// the edit is at the block's top and the screen at its bottom.
+    #[test]
+    // Wall-clock limit: flaky on slow CI runners. CI runs it on its own (allowed to fail).
+    #[ignore = "timing"]
+    fn typing_in_a_2000_line_block_stays_within_budget() {
+        let mut text = String::from("```rust\n");
+        for i in 0..2000 {
+            text.push_str(&format!(
+                "    let value_{i} = compute(\"text\", {i}) /* note */ + other; // tail\n"
+            ));
+        }
+        text.push_str("```\n");
+        let doc = parse_document(&text);
+        let last = last_code_line(&doc);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        cache.begin_frame();
+        for idx in last - 60..=last {
+            assert!(cache.line_spans(&doc, &text, idx, &mut out));
+        }
+        let keystrokes = 50;
+        let started = std::time::Instant::now();
+        for _ in 0..keystrokes {
+            cache.keep_before(1);
+            cache.begin_frame();
+            for idx in last - 60..=last {
+                assert!(cache.line_spans(&doc, &text, idx, &mut out));
+            }
+        }
+        let per_key = started.elapsed() / keystrokes;
+        eprintln!("colouring after a keystroke: {per_key:?}");
+        // A 60 Hz frame is 16 ms. Optimised, colouring may use at most 2 ms
+        // of it; an unoptimised test build runs about ten times slower.
+        let limit_ms = if cfg!(debug_assertions) { 25 } else { 2 };
+        assert!(
+            per_key < std::time::Duration::from_millis(limit_ms),
+            "colouring took {per_key:?} per keystroke"
+        );
+    }
+
+    fn raw_kinds(text: &str, line: &str) -> Option<Vec<TokenKind>> {
+        let (_, fences) = crate::model::outline::outline_entries_and_fences_raw(text);
+        let start = text.find(line).unwrap();
+        let mut cache = RawCodeColors::default();
+        cache.begin_frame();
+        cache
+            .row_spans(&fences, text, start, true)
+            .map(|(_, spans)| spans.iter().map(|s| s.kind).collect())
+    }
+
+    use crate::model::outline::outline_entries_and_fences_raw;
+
+    #[test]
+    fn raw_colors_do_not_leak_to_next_line() {
+        let text = "```rust\n// comment\nabc\n```\n";
+        let (_, fences) = outline_entries_and_fences_raw(text);
+        let mut cache = RawCodeColors::default();
+        cache.begin_frame();
+        cache
+            .row_spans(&fences, text, text.find("//").unwrap(), true)
+            .unwrap();
+        let (_, spans) = cache
+            .row_spans(&fences, text, text.find("abc").unwrap(), true)
+            .unwrap();
+        assert!(spans.is_empty(), "unexpected spans on abc: {spans:?}");
+    }
+
+    #[test]
+    fn raw_colors_end_lines_at_a_bare_cr() {
+        let text = "```rust\r// comment\rlet x = 1;\r```\r";
+        assert_eq!(raw_kinds(text, "//"), Some(vec![TokenKind::Comment]));
+        assert_eq!(
+            raw_kinds(text, "let"),
+            Some(vec![TokenKind::Keyword, TokenKind::Number])
+        );
+    }
+
+    #[test]
+    fn raw_colors_do_not_grow_across_frames() {
+        let text = "```rust\n// comment\n```\n";
+        let (_, fences) = outline_entries_and_fences_raw(text);
+        let mut cache = RawCodeColors::default();
+        for _ in 0..100 {
+            cache.begin_frame();
+            cache
+                .row_spans(&fences, text, text.find("//").unwrap(), true)
+                .unwrap();
+        }
+        assert_eq!(cache.spans.len(), 1);
+    }
+
+    #[test]
+    fn raw_view_colours_known_fences_only() {
+        let text = "# Title\n\n```rust\n/* open\nstill comment */ let x = 1;\n```\n\nlet plain\n\n```nope\nlet y\n```\n";
+        assert_eq!(
+            raw_kinds(text, "still"),
+            Some(vec![
+                TokenKind::Comment,
+                TokenKind::Keyword,
+                TokenKind::Number
+            ])
+        );
+        assert_eq!(raw_kinds(text, "let plain"), None);
+        assert_eq!(raw_kinds(text, "let y"), None);
+        assert_eq!(raw_kinds(text, "```rust"), None);
+    }
+
+    #[test]
+    fn raw_view_colours_wrapped_rows_and_tabs() {
+        let text = "```go\n\tfunc main() {}\n```\n";
+        let (_, fences) = crate::model::outline::outline_entries_and_fences_raw(text);
+        let line_start = text.find('\t').unwrap();
+        let mut cache = RawCodeColors::default();
+        cache.begin_frame();
+        // A row that starts inside the line (after a wrap) finds its line.
+        let (found, spans) = cache
+            .row_spans(&fences, text, line_start + 6, false)
+            .unwrap();
+        assert_eq!(found, line_start);
+        let spans = spans.to_vec();
+        let row_end = line_start + "\tfunc main() {}".len();
+        let (display, map) = crate::markdown::parser::RowOffsetMap::expand_tabs(
+            &text[line_start..row_end],
+            line_start,
+            4,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        raw_row_spans(&spans, line_start, &map, &mut out);
+        let func = out.iter().find(|s| s.kind == TokenKind::Keyword).unwrap();
+        assert_eq!(&display[func.start as usize..func.end as usize], "func");
+    }
+
+    #[test]
+    fn edits_drop_checkpoints_from_the_edit_down() {
+        let mut cache = CodeColorCache::default();
+        cache
+            .checkpoints
+            .insert(5, (Some(Lang::Rust), LineState::START));
+        cache.checkpoints.insert(70, (None, LineState::START));
+        cache.keep_before(70);
+        assert_eq!(cache.checkpoints.len(), 1);
+    }
+
+    #[test]
+    fn plain_blocks_remember_they_stay_plain() {
+        for fence in ["```", "```text"] {
+            let mut text = format!("{fence}\n");
+            for _ in 0..20_000 {
+                text.push_str("let x = 1;\n");
+            }
+            text.push_str("```\n");
+            let doc = parse_document(&text);
+            let last = last_code_line(&doc);
+            let mut cache = CodeColorCache::default();
+            let mut out = Vec::new();
+            cache.begin_frame();
+            assert!(!cache.line_spans(&doc, &text, last, &mut out));
+            assert!(cache.walked_up >= 19_000, "{fence}: {}", cache.walked_up);
+            // The next frame stops at a checkpoint near the line.
+            cache.walked_up = 0;
+            cache.begin_frame();
+            assert!(!cache.line_spans(&doc, &text, last, &mut out));
+            assert!(
+                cache.walked_up < CHECKPOINT_EVERY,
+                "{fence}: {}",
+                cache.walked_up
+            );
+            // So does a line a screen higher.
+            cache.walked_up = 0;
+            cache.begin_frame();
+            assert!(!cache.line_spans(&doc, &text, last - 50, &mut out));
+            assert!(
+                cache.walked_up < CHECKPOINT_EVERY,
+                "{fence}: {}",
+                cache.walked_up
+            );
+            assert!(out.is_empty());
+        }
+    }
+
+    /// Apply an edit to `doc` and line `cache` up with it as the editor does.
+    fn edit(
+        doc: &mut ParsedDocument,
+        cache: &mut CodeColorCache,
+        text: &str,
+        old: Range<usize>,
+        new_len: usize,
+    ) {
+        doc.apply_edit(text, old, new_len);
+        match doc.meta.last_splice {
+            Some((_, start, _, _)) => cache.keep_before(start),
+            None => cache.clear(),
+        }
+    }
+
+    #[test]
+    fn editing_the_fence_language_updates_colours() {
+        let plain = "x\n```\nlet a = 1;\n```\n";
+        let rust = "x\n```rust\nlet a = 1;\n```\n";
+        let mut doc = parse_document(plain);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        cache.begin_frame();
+        assert!(!cache.line_spans(&doc, plain, 2, &mut out));
+        assert_eq!(cache.checkpoints.get(&2).map(|c| c.0), Some(None));
+        // ``` -> ```rust starts colouring.
+        edit(&mut doc, &mut cache, rust, 5..5, 4);
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, rust, 2, &mut out));
+        let kinds: Vec<_> = out.iter().map(|s| s.kind).collect();
+        assert_eq!(kinds, [TokenKind::Keyword, TokenKind::Number]);
+        // And back stops it.
+        edit(&mut doc, &mut cache, plain, 5..9, 0);
+        cache.begin_frame();
+        assert!(!cache.line_spans(&doc, plain, 2, &mut out));
+        assert!(out.is_empty());
+    }
+
+    /// A one-line JSON block of about 1 MB, with `after` short lines below.
+    fn huge_line_block(after: usize) -> String {
+        let mut text = String::from("```json\n[");
+        for _ in 0..500_000 {
+            text.push_str("1,");
+        }
+        text.push_str("1]\n");
+        for _ in 0..after {
+            text.push_str("2\n");
+        }
+        text.push_str("```\n");
+        text
+    }
+
+    #[test]
+    fn a_huge_line_is_coloured_up_to_the_cap_once() {
+        let text = huge_line_block(10);
+        let doc = parse_document(&text);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, &text, 1, &mut out));
+        let end = out.last().unwrap().end as usize;
+        assert!(end <= LINE_COLOR_MAX && end + 8 > LINE_COLOR_MAX, "{end}");
+        assert!(out.iter().all(|s| s.end as usize <= LINE_COLOR_MAX));
+        // Kept: the next frame copies the spans instead of lexing.
+        assert!(cache.long_lines.get(1).is_some());
+        assert!(cache.checkpoints.contains_key(&2));
+        let first = out.clone();
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, &text, 1, &mut out));
+        assert_eq!(out, first);
+        // An edit at the line drops it.
+        cache.keep_before(1);
+        assert!(cache.long_lines.get(1).is_none());
+    }
+
+    #[test]
+    fn walking_past_a_huge_line_keeps_a_checkpoint_after_it() {
+        let text = huge_line_block(10);
+        let doc = parse_document(&text);
+        let last = last_code_line(&doc);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        assert!(cache.checkpoints.contains_key(&2));
+    }
+
+    #[test]
+    fn raw_view_colours_a_huge_line_up_to_the_cap() {
+        let text = huge_line_block(0);
+        let (_, fences) = crate::model::outline::outline_entries_and_fences_raw(&text);
+        let line_start = text.find('[').unwrap();
+        let mut cache = RawCodeColors::default();
+        cache.begin_frame();
+        let (found, spans) = cache.row_spans(&fences, &text, line_start, true).unwrap();
+        assert_eq!(found, line_start);
+        assert!(!spans.is_empty());
+        assert!(spans.iter().all(|s| s.end as usize <= LINE_COLOR_MAX));
+        assert!(cache.long_lines.get(line_start).is_some());
+        // A row well past the cap stays plain.
+        assert!(cache
+            .row_spans(&fences, &text, line_start + 100_000, false)
+            .is_none());
+        // An edit inside the line drops its spans.
+        cache.keep_before(line_start + 500);
+        assert!(cache.long_lines.get(line_start).is_none());
+    }
+
+    #[test]
+    fn spans_key_looks_only_at_spans_in_range() {
+        let spans: Vec<Span> = (0..1000u32)
+            .map(|i| Span {
+                start: i * 2,
+                end: i * 2 + 1,
+                kind: TokenKind::Number,
+            })
+            .collect();
+        let range = 500..600;
+        let inside: Vec<Span> = spans
+            .iter()
+            .copied()
+            .filter(|s| (s.end as usize) > range.start && (s.start as usize) < range.end)
+            .collect();
+        assert_eq!(
+            spans_key(7, &spans, range.clone()),
+            spans_key(7, &inside, range)
+        );
+    }
+
+    /// A 1 MB single-line block, shown as 60 wrapped rows: colouring a
+    /// frame (spans of the line, then each row's key) stays cheap.
+    #[test]
+    // Wall-clock limit: flaky on slow CI runners. CI runs it on its own (allowed to fail).
+    #[ignore = "timing"]
+    fn a_1mb_line_is_coloured_within_budget() {
+        let text = huge_line_block(0);
+        let doc = parse_document(&text);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        let frames = 50u32;
+        let started = std::time::Instant::now();
+        let mut keys = 0u64;
+        for _ in 0..frames {
+            cache.begin_frame();
+            assert!(cache.line_spans(&doc, &text, 1, &mut out));
+            for row in 0..60 {
+                keys ^= spans_key(1, &out, row * 100..(row + 1) * 100);
+            }
+        }
+        let per_frame = started.elapsed() / frames;
+        eprintln!("colouring a 1 MB line: {per_frame:?} per frame ({keys})");
+        let limit_ms = if cfg!(debug_assertions) { 25 } else { 2 };
+        assert!(
+            per_frame < std::time::Duration::from_millis(limit_ms),
+            "colouring took {per_frame:?} per frame"
+        );
+    }
+
+    #[test]
+    fn runs_split_at_span_edges() {
+        let base = hsla(0.0, 0.0, 0.5, 1.0);
+        let run = TextRun {
+            len: 10,
+            font: font("Mono"),
+            color: base,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut palette = [base; 9];
+        palette[TokenKind::Keyword.index()] = hsla(0.5, 1.0, 0.5, 1.0);
+        let spans = [
+            Span {
+                start: 2,
+                end: 5,
+                kind: TokenKind::Keyword,
+            },
+            Span {
+                start: 9,
+                end: 14,
+                kind: TokenKind::Keyword,
+            },
+        ];
+        // The row shows display bytes 4..14 of the line.
+        let runs = color_runs(vec![run], &spans, 4..14, &palette);
+        let lens: Vec<_> = runs.iter().map(|r| (r.len, r.color == base)).collect();
+        assert_eq!(lens, [(1, false), (4, true), (5, false)]);
+        assert_ne!(spans_key(1, &spans, 4..14), spans_key(1, &spans, 0..4));
+    }
+
+    #[test]
+    fn clear_resets_behind_flag() {
+        let mut text = String::from("```python\n\"\"\"\n");
+        for _ in 0..(CATCH_UP_PER_FRAME + 10) {
+            text.push_str("x\n");
+        }
+        text.push_str("\"\"\" + 1\n```\n");
+
+        let doc = parse_document(&text);
+        let last = last_code_line(&doc);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        cache.begin_frame();
+        assert!(!cache.line_spans(&doc, &text, last, &mut out));
+        assert!(cache.behind);
+        cache.clear();
+        assert!(!cache.behind);
+        assert!(cache.checkpoints.is_empty());
+
+        let (_, fences) = outline_entries_and_fences_raw(&text);
+        let last_start = text.rfind("\"\"\" + 1").unwrap();
+        let mut raw = RawCodeColors::default();
+        raw.begin_frame();
+        assert!(raw.row_spans(&fences, &text, last_start, true).is_none());
+        assert!(raw.behind);
+        raw.clear();
+        assert!(!raw.behind);
+        assert!(raw.checkpoints.is_empty());
+    }
+
+    #[test]
+    fn trim_checkpoints_keeps_entries_nearest_to_target() {
+        let mut map: BTreeMap<usize, usize> = (0..10).map(|i| (i * 10, i)).collect();
+        // No-op when within cap.
+        trim_checkpoints(&mut map, 50, 10);
+        assert_eq!(map.len(), 10);
+
+        // Frontier at the high end: evict oldest keys from the front.
+        trim_checkpoints(&mut map, 90, 4);
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [60, 70, 80, 90]);
+
+        // Target at the low end: evict farthest keys from the back.
+        let mut map: BTreeMap<usize, usize> = (0..10).map(|i| (i * 10, i)).collect();
+        trim_checkpoints(&mut map, 0, 4);
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [0, 10, 20, 30]);
+
+        // Target in the middle: survives even when trimmed down to 1.
+        let mut map: BTreeMap<usize, usize> = (0..10).map(|i| (i * 10, i)).collect();
+        trim_checkpoints(&mut map, 40, 1);
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [40]);
+    }
+
+    #[test]
+    fn wysiwyg_catch_up_converges_when_checkpoints_exceed_cap() {
+        let mut text = String::with_capacity(CHECKPOINTS_MAX + (CATCH_UP_PER_FRAME + 200) * 2);
+        for _ in 0..CHECKPOINTS_MAX {
+            text.push('\n');
+        }
+        text.push_str("```python\n\"\"\"\n");
+        for _ in 0..(CATCH_UP_PER_FRAME + 100) {
+            text.push_str("x\n");
+        }
+        text.push_str("\"\"\" + 1\n```\n");
+
+        let doc = parse_document(&text);
+        let first_code = CHECKPOINTS_MAX + 1;
+        let last = last_code_line(&doc);
+        let mut cache = CodeColorCache::default();
+        for i in 0..CHECKPOINTS_MAX {
+            cache.checkpoints.insert(i, (None, LineState::START));
+        }
+
+        let mut out = Vec::new();
+        // Frame 1: exceeds CHECKPOINTS_MAX while behind, must keep frontier.
+        cache.begin_frame();
+        assert!(!cache.line_spans(&doc, &text, last, &mut out));
+        assert!(cache.behind);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+        assert!(cache
+            .checkpoints
+            .contains_key(&(first_code + CATCH_UP_PER_FRAME)));
+
+        // Frame 2: resumes from frontier and finishes monotonically.
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        assert!(!cache.behind);
+        assert_eq!(out[0].kind, TokenKind::String);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+
+        // Frame 3: checkpoints near `last` survived completion trim.
+        cache.begin_frame();
+        cache.budget = CHECKPOINT_EVERY;
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        assert!(!cache.behind);
+        assert_eq!(out[0].kind, TokenKind::String);
+    }
+
+    #[test]
+    fn raw_catch_up_converges_when_checkpoints_exceed_cap() {
+        let mut text = String::with_capacity(CHECKPOINTS_MAX + (CATCH_UP_PER_FRAME + 200) * 2);
+        for _ in 0..CHECKPOINTS_MAX {
+            text.push('\n');
+        }
+        text.push_str("```python\n\"\"\"\n");
+        for _ in 0..(CATCH_UP_PER_FRAME + 100) {
+            text.push_str("x\n");
+        }
+        text.push_str("\"\"\" + 1\n```\n");
+
+        let (_, fences) = outline_entries_and_fences_raw(&text);
+        let body_start = fences[0].open_end as usize;
+        let last_start = text.rfind("\"\"\" + 1").unwrap();
+        let mut cache = RawCodeColors::default();
+        for i in 0..CHECKPOINTS_MAX {
+            cache
+                .checkpoints
+                .insert(i, (Lang::Python, LineState::START));
+        }
+
+        // Frame 1: trims while behind and preserves catch-up frontier.
+        cache.begin_frame();
+        assert!(cache.row_spans(&fences, &text, last_start, true).is_none());
+        assert!(cache.behind);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+        assert!(
+            cache
+                .checkpoints
+                .range((body_start + 1)..last_start)
+                .next_back()
+                .is_some(),
+            "expected frontier checkpoint to survive trim"
+        );
+
+        // Frame 2: resumes from frontier and finishes monotonically.
+        cache.begin_frame();
+        let (_, spans) = cache.row_spans(&fences, &text, last_start, true).unwrap();
+        assert_eq!(spans[0].kind, TokenKind::String);
+        assert!(!cache.behind);
+        assert!(cache.checkpoints.len() <= CHECKPOINTS_MAX);
+
+        // Frame 3: checkpoints near `last_start` survived completion trim so
+        // repainting doesn't restart from byte 0.
+        cache.begin_frame();
+        cache.budget = CHECKPOINT_EVERY;
+        let (_, spans) = cache.row_spans(&fences, &text, last_start, true).unwrap();
+        assert_eq!(spans[0].kind, TokenKind::String);
+        assert!(!cache.behind);
+    }
+}

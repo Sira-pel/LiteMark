@@ -139,7 +139,21 @@ pub struct Theme {
     pub menu_hint: Rgba,
     /// Table grid, code fence, rule and gutter lines in the editor.
     pub border_block: Rgba,
+    /// Code block colours, one per `markdown::highlight::TokenKind`, in its
+    /// order (keyword, type, function, string, number, comment, constant,
+    /// property, tag).
+    pub syntax: [Rgba; 9],
 }
+
+/// Code colours on the dark theme's code background, in `TokenKind` order:
+/// keyword, type, function, string, number, comment, constant, property, tag.
+pub const SYNTAX_DARK: [u32; 9] = [
+    0xc586c0, 0x4ec9b0, 0xdcdcaa, 0xce9178, 0xb5cea8, 0x6a9955, 0x569cd6, 0x9cdcfe, 0x569cd6,
+];
+/// The same for the light theme's code background.
+pub const SYNTAX_LIGHT: [u32; 9] = [
+    0xaf00db, 0x267f99, 0x795e26, 0xa31515, 0x098658, 0x008000, 0x0000ff, 0x001080, 0x800000,
+];
 
 impl Theme {
     pub fn resolve(mode: ThemeMode, appearance: WindowAppearance) -> Self {
@@ -193,6 +207,7 @@ impl Theme {
                 header_hover: rgb(0x2a2a2a),
                 menu_hint: rgb(0x6e6e6e),
                 border_block: rgb(0x4a4a4a),
+                syntax: SYNTAX_DARK.map(rgb),
             }
         } else {
             Self {
@@ -244,6 +259,7 @@ impl Theme {
                 header_hover: rgb(0xcbcbc9),
                 menu_hint: rgb(0x707070),
                 border_block: rgb(0xb0b0b0),
+                syntax: SYNTAX_LIGHT.map(rgb),
             }
         }
     }
