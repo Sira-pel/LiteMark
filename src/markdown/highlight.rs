@@ -2136,6 +2136,9 @@ impl Lexer<'_, '_> {
         }
         // A here-document opened on this line starts on the next one.
         let mut heredoc: Option<LineState> = None;
+        // How many `((` arithmetic groups are open on this line: in them,
+        // `a << b` is a shift, not a here-document.
+        let mut arith: u32 = 0;
         match state.mode {
             M_STR_DQ | M_STR_SQ => {
                 let start = self.i;
@@ -2208,7 +2211,9 @@ impl Lexer<'_, '_> {
                 }
                 b'<' if self.peek(1) == Some(b'<') => {
                     self.i += 2;
-                    if self.peek(0) == Some(b'<') {
+                    if arith > 0 {
+                        // A shift, as in `$(( a << b ))`.
+                    } else if self.peek(0) == Some(b'<') {
                         // `<<<` is a here-string, on this line.
                         self.i += 1;
                     } else {
@@ -2221,6 +2226,17 @@ impl Lexer<'_, '_> {
                             heredoc.get_or_insert(LineState::heredoc(strip_tabs, tag));
                         }
                     }
+                    command = false;
+                }
+                b'(' if self.peek(1) == Some(b'(') => {
+                    // `((` or `$((`: arithmetic up to the matching `))`.
+                    self.i += 2;
+                    arith += 1;
+                    command = false;
+                }
+                b')' if arith > 0 && self.peek(1) == Some(b')') => {
+                    self.i += 2;
+                    arith -= 1;
                     command = false;
                 }
                 b'|' | b';' | b'&' | b'(' | b'`' | b'{' => {
@@ -2881,6 +2897,22 @@ mod tests {
         // A here-string and a shift open nothing.
         let shown = show(Lang::Bash, &["read x <<< \"$y\"; echo $((1 << 2))", "ls"]);
         assert_eq!(shown.last().map(String::as_str), Some("fn:ls"));
+        // Nor does a shift by a name inside `$(( ))` or `(( ))`, while a
+        // here-document after the arithmetic still opens.
+        for line in [
+            "echo $((a << b))",
+            "(( mask = 1 << bit ))",
+            "x=$(( (y << z) + 1 ))",
+        ] {
+            let shown = show(Lang::Bash, &[line, "ls"]);
+            assert_eq!(shown.last().map(String::as_str), Some("fn:ls"), "{line}");
+        }
+        let shown = show(
+            Lang::Bash,
+            &["n=$((a << b)); cat <<EOF", "it's", "EOF", "ls"],
+        );
+        assert!(shown.contains(&"str:it's".to_string()), "{shown:?}");
+        assert_eq!(shown.last().map(String::as_str), Some("fn:ls"), "{shown:?}");
     }
 
     #[test]
