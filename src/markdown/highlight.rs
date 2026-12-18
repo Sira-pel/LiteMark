@@ -714,6 +714,8 @@ struct Spec {
     case_insensitive: bool,
     /// A string followed by `:` is a key (JSON).
     string_keys: bool,
+    /// `/re/flags` regular expression literals (JavaScript).
+    regex_literals: bool,
 }
 
 const fn spec() -> Spec {
@@ -738,6 +740,7 @@ const fn spec() -> Spec {
         dollar_names: false,
         case_insensitive: false,
         string_keys: false,
+        regex_literals: false,
     }
 }
 
@@ -786,6 +789,7 @@ static JAVASCRIPT: Spec = Spec {
     backtick: Backtick::Template,
     at_names: true,
     dollar_names: true,
+    regex_literals: true,
     ..spec()
 };
 
@@ -940,6 +944,48 @@ fn is_rust_raw_prefix(b: &[u8], floor: usize, pos: usize) -> bool {
     prefix_start == floor || !is_name_char(b[prefix_start - 1])
 }
 
+/// Words after which a JavaScript `/` starts a regular expression rather
+/// than dividing.
+const JS_REGEX_AFTER: &[&str] = &[
+    "await",
+    "case",
+    "delete",
+    "do",
+    "else",
+    "in",
+    "instanceof",
+    "new",
+    "of",
+    "return",
+    "throw",
+    "typeof",
+    "void",
+    "yield",
+];
+
+/// Whether a JavaScript `/` at `i` may start a regular expression, judged
+/// from the bytes before it alone (so the full lexer and the end-state
+/// scanner judge it the same way): at the start of the line, after an
+/// operator or opening bracket, or after a word like `return`; not after a
+/// name, a number, a closing bracket or a string, where it divides.
+fn js_regex_may_start(b: &[u8], i: usize) -> bool {
+    let mut j = i;
+    while j > 0 && is_space(b[j - 1]) {
+        j -= 1;
+    }
+    let Some(&prev) = j.checked_sub(1).and_then(|p| b.get(p)) else {
+        return true;
+    };
+    if is_name_char(prev) || prev == b'$' {
+        let mut start = j;
+        while start > 0 && (is_name_char(b[start - 1]) || b[start - 1] == b'$') {
+            start -= 1;
+        }
+        return std::str::from_utf8(&b[start..j]).is_ok_and(|word| in_list(JS_REGEX_AFTER, word));
+    }
+    !matches!(prev, b')' | b']' | b'"' | b'\'' | b'`' | b'.')
+}
+
 impl Lexer<'_, '_> {
     #[inline]
     fn peek(&self, ahead: usize) -> Option<u8> {
@@ -969,6 +1015,36 @@ impl Lexer<'_, '_> {
                 kind,
             });
         }
+    }
+
+    /// At a `/`: skip a regular expression literal (`/a[/]b\/c/gi`) that
+    /// ends on this line and return `true`, else stay put and return
+    /// `false`.
+    fn regex_literal(&mut self) -> bool {
+        let mut j = self.i + 1;
+        let mut in_class = false;
+        loop {
+            match self.b.get(j) {
+                None => return false,
+                Some(b'\\') => j += 2,
+                Some(b'[') => {
+                    in_class = true;
+                    j += 1;
+                }
+                Some(b']') => {
+                    in_class = false;
+                    j += 1;
+                }
+                Some(b'/') if !in_class => break,
+                Some(_) => j += 1,
+            }
+        }
+        j += 1;
+        while self.b.get(j).is_some_and(u8::is_ascii_alphabetic) {
+            j += 1;
+        }
+        self.i = j;
+        true
     }
 
     fn skip_space(&mut self) {
@@ -1295,6 +1371,13 @@ impl Lexer<'_, '_> {
                             token_floor = self.i;
                             continue;
                         }
+                    }
+                    if spec.regex_literals
+                        && js_regex_may_start(self.b, self.i)
+                        && self.regex_literal()
+                    {
+                        token_floor = self.i;
+                        continue;
                     }
                     self.i += 1;
                     token_floor = self.i;
@@ -1657,6 +1740,15 @@ impl Lexer<'_, '_> {
                     }
                     continue;
                 }
+            }
+            if spec.regex_literals
+                && c == b'/'
+                && js_regex_may_start(self.b, start)
+                && self.regex_literal()
+            {
+                self.emit(start, self.i, TokenKind::String);
+                next_name = None;
+                continue;
             }
             if spec.preprocessor && first && c == b'#' {
                 self.preprocessor_line();
@@ -2599,6 +2691,28 @@ mod tests {
     }
 
     #[test]
+    fn js_regex_literals_hide_comment_and_quote_openers() {
+        for lang in [Lang::JavaScript, Lang::TypeScript] {
+            // `/*` inside a regex opens no comment, so the next line is code.
+            let shown = show(lang, &["const re = /\\/*/g;", "let x = 1;"]);
+            assert!(shown.contains(&"str:/\\/*/g".to_string()), "{shown:?}");
+            assert!(shown.contains(&"kw:let".to_string()), "{shown:?}");
+            assert!(!shown.iter().any(|s| s.starts_with("com:")), "{shown:?}");
+            // Quotes, backticks and `/` inside a class stay in the regex.
+            let shown = show(lang, &["if (/[/'`\"]/.test(s)) return /a/i;", "f(1);"]);
+            assert_eq!(shown[1], "str:/[/'`\"]/", "{shown:?}");
+            assert!(shown.contains(&"str:/a/i".to_string()), "{shown:?}");
+            assert!(shown.contains(&"num:1".to_string()), "{shown:?}");
+            // After a name, a number or `)`, `/` divides.
+            let shown = show(lang, &["a = b / c / d; e = (f) / 2 / g;"]);
+            assert!(!shown.iter().any(|s| s.starts_with("str:")), "{shown:?}");
+            // A `/` with no closing one on the line is no regex either.
+            let shown = show(lang, &["x = / 2", "/* c */ y"]);
+            assert!(shown.contains(&"com:/* c */".to_string()), "{shown:?}");
+        }
+    }
+
+    #[test]
     fn escaped_quote_char_literal_closes_on_its_own_quote() {
         assert_eq!(
             show(Lang::Rust, &[r#"match c { '\''|'"' => {} }"#, "let x = 1;"]),
@@ -2639,9 +2753,35 @@ mod tests {
     #[test]
     fn word_lists_are_sorted() {
         for list in [
-            RUST_KW, RUST_TY, RUST_CONST, PY_KW, PY_TY, PY_CONST, JS_KW, JS_CONST, TS_KW, TS_TY,
-            C_KW, C_TY, C_CONST, CPP_KW, CPP_TY, CPP_CONST, JAVA_KW, JAVA_TY, JAVA_CONST, GO_KW,
-            GO_TY, GO_CONST, SQL_KW, SQL_TY, SQL_CONST, SH_KW, SH_BUILTIN, JSON_CONST,
+            RUST_KW,
+            RUST_TY,
+            RUST_CONST,
+            PY_KW,
+            PY_TY,
+            PY_CONST,
+            JS_KW,
+            JS_CONST,
+            TS_KW,
+            TS_TY,
+            C_KW,
+            C_TY,
+            C_CONST,
+            CPP_KW,
+            CPP_TY,
+            CPP_CONST,
+            JAVA_KW,
+            JAVA_TY,
+            JAVA_CONST,
+            GO_KW,
+            GO_TY,
+            GO_CONST,
+            SQL_KW,
+            SQL_TY,
+            SQL_CONST,
+            SH_KW,
+            SH_BUILTIN,
+            JSON_CONST,
+            JS_REGEX_AFTER,
         ] {
             assert!(list.windows(2).all(|w| w[0] < w[1]), "unsorted: {list:?}");
         }
