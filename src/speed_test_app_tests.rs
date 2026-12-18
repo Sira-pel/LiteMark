@@ -302,3 +302,69 @@ fn results_card_takes_the_keyboard() {
         assert!(!tab.is_modified);
     });
 }
+
+#[std_test]
+fn saving_the_test_note_asks_for_a_name_and_saves_into_the_workspace() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| test_app("# Mine\n", 200_000, "save", cx));
+    let mut cx = cx.clone();
+    let workspace = test_base("save-workspace");
+    view.update(&mut cx, |app, _| {
+        app.workspace.folder_path = workspace.clone()
+    });
+    redraw(&mut cx);
+    view.update(&mut cx, |app, cx| app.start_speed_test(false, cx));
+    let note = wait_for_note(&view, &mut cx);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| app.handle_close_modal(window, cx));
+    });
+    redraw(&mut cx);
+    let generated = std::fs::read_to_string(&note).expect("test note");
+    let id = view.update(&mut cx, |app, _| {
+        assert!(app.speed_probe.is_none(), "the tour kept running");
+        let tab = app.active_tab_mut().expect("tab");
+        tab.edit(0..0, "my edit\n");
+        tab.id.clone()
+    });
+
+    // Ctrl+S asks for a name, as Save As does, and leaves the temporary note alone.
+    view.update(&mut cx, |app, cx| app.handle_save(cx));
+    view.read_with(&cx, |app, _| {
+        assert_eq!(app.save_as_tab.as_deref(), Some(id.as_str()));
+        assert!(app.active_tab().expect("tab").is_modified);
+    });
+    assert_eq!(
+        std::fs::read_to_string(&note).expect("test note"),
+        generated
+    );
+
+    // Naming it saves into the workspace, and the run folder goes.
+    view.update(&mut cx, |app, cx| {
+        app.commit_save_naming(Some("Kept speed note".into()), cx)
+    });
+    redraw(&mut cx);
+    let saved = view.read_with(&cx, |app, _| {
+        let tab = app.active_tab().expect("tab");
+        assert!(!tab.is_modified);
+        tab.file_path.clone().expect("saved path")
+    });
+    assert!(saved.starts_with(&workspace), "{saved:?}");
+    assert!(!crate::speed_test::is_test_note(&saved));
+    assert!(std::fs::read_to_string(&saved)
+        .expect("saved note")
+        .starts_with("my edit\n"));
+    for _ in 0..200 {
+        if !note.parent().expect("run folder").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        !note.parent().expect("run folder").exists(),
+        "the run folder stayed"
+    );
+
+    let base = view.read_with(&cx, |app, _| app.speed_note_base.clone());
+    let _ = std::fs::remove_dir_all(base);
+    let _ = std::fs::remove_dir_all(workspace);
+}

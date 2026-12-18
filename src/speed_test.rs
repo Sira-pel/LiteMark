@@ -97,6 +97,136 @@ pub fn remove_note_dir(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
+/// A run folder made longer ago than this belongs to a run that never
+/// finished (the app was killed or crashed mid-test): a run takes a few
+/// minutes at most, so a run still going is never this old.
+const STALE_RUN: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Which process made run folder `name`, and when, read from its name
+/// (`{DIR_PREFIX}{pid}-{nanos}-{n}`). `None` for any other name.
+fn run_dir_origin(name: &str) -> Option<(u32, std::time::SystemTime)> {
+    let mut parts = name.strip_prefix(DIR_PREFIX)?.split('-');
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let nanos: u64 = parts.next()?.parse().ok()?;
+    let _n: u64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let created = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(nanos))?;
+    Some((pid, created))
+}
+
+/// Whether process `pid` may still be running. A run folder whose process
+/// is still running may hold a note that is open in a tab (this window's or
+/// another LiteMark's), however old it is. When it can't tell, it says yes,
+/// so the folder is kept.
+pub fn process_alive(pid: u32) -> bool {
+    pid == std::process::id() || os_process_alive(pid)
+}
+
+#[cfg(unix)]
+fn os_process_alive(pid: u32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // 0 and negative pids name process groups: no run folder has one.
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 sends nothing; it only checks that the process exists.
+    if unsafe { kill(pid, 0) } == 0 {
+        return true;
+    }
+    // EPERM (1 on Linux and macOS): it exists, run by another user.
+    std::io::Error::last_os_error().raw_os_error() == Some(1)
+}
+
+#[cfg(windows)]
+fn os_process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: the handle is checked before use and closed after.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        !ok || code == STILL_ACTIVE
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_process_alive(_pid: u32) -> bool {
+    true
+}
+
+/// Removes the run folders under `base` that runs which never finished left
+/// behind: only folders named as [`create_run_dir`] names them, made more
+/// than [`STALE_RUN`] before `now` by a process that is no longer running,
+/// never through a link, and, as [`remove_note_dir`] does, only the
+/// generated note and then the folder if nothing else is in it. Returns how
+/// many folders went.
+pub fn remove_stale_run_dirs(base: &Path, now: std::time::SystemTime) -> usize {
+    remove_stale_run_dirs_with(base, now, process_alive)
+}
+
+/// [`remove_stale_run_dirs`] with `alive` telling which processes still run.
+fn remove_stale_run_dirs_with(
+    base: &Path,
+    now: std::time::SystemTime,
+    alive: impl Fn(u32) -> bool,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Some((pid, created)) = entry.file_name().to_str().and_then(run_dir_origin) else {
+            continue;
+        };
+        // A folder from the future (a clock change) is left alone too.
+        if now
+            .duration_since(created)
+            .map_or(true, |age| age < STALE_RUN)
+        {
+            continue;
+        }
+        // Its process still runs: its note may be open in a tab, however
+        // long ago the test ran.
+        if alive(pid) {
+            continue;
+        }
+        // `file_type` does not follow links.
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        remove_note_dir(&dir);
+        if std::fs::symlink_metadata(&dir).is_err() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// [`remove_stale_run_dirs`] off the UI thread, at launch.
+pub fn remove_stale_run_dirs_in_background(base: PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("speed-test-sweep".into())
+        .spawn(move || {
+            remove_stale_run_dirs(&base, std::time::SystemTime::now());
+        });
+}
+
 // ---------------------------------------------------------------------------
 // Note generator
 
@@ -978,5 +1108,103 @@ Whole test: 14.2 s
             let mem = memory().expect("memory");
             assert!(mem.resident > 0 && mem.peak >= mem.resident);
         }
+    }
+
+    #[test]
+    fn launch_sweep_removes_only_stale_run_folders_and_only_their_note() {
+        let base = std::env::temp_dir().join(format!("litemark-st-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let now = std::time::SystemTime::now();
+        let nanos = |age: std::time::Duration| {
+            (now - age)
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        };
+        let make = |name: String, with_note: bool| {
+            let dir = base.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            if with_note {
+                write_new_note(&note_path_in(&dir), b"# note\n").unwrap();
+            }
+            dir
+        };
+        let hours = |h: u64| std::time::Duration::from_secs(h * 3600);
+        let stale = make(format!("{DIR_PREFIX}42-{}-0", nanos(hours(3))), true);
+        let fresh = make(
+            format!(
+                "{DIR_PREFIX}42-{}-1",
+                nanos(std::time::Duration::from_secs(60))
+            ),
+            true,
+        );
+        let kept_copy = make(format!("{DIR_PREFIX}43-{}-0", nanos(hours(5))), true);
+        std::fs::write(kept_copy.join("my copy.md"), "mine").unwrap();
+        let other = make("litemark-speed-test-notes".into(), true);
+        // A test from 2 hours ago whose LiteMark still runs, its note
+        // perhaps still open in a tab.
+        let live = make(format!("{DIR_PREFIX}7-{}-0", nanos(hours(2))), true);
+        let alive = |pid: u32| pid == 7;
+        let removed = remove_stale_run_dirs_with(&base, now, alive);
+        assert_eq!(removed, 1);
+        assert!(
+            note_path_in(&live).exists(),
+            "a running LiteMark's note went"
+        );
+        assert!(!stale.exists(), "a stale run folder stayed");
+        assert!(
+            note_path_in(&fresh).exists(),
+            "a run in progress lost its note"
+        );
+        assert!(!note_path_in(&kept_copy).exists(), "the stale note stayed");
+        assert!(kept_copy.join("my copy.md").exists(), "a user's file went");
+        assert!(
+            note_path_in(&other).exists(),
+            "a folder of another name was touched"
+        );
+        #[cfg(unix)]
+        {
+            let target = make("elsewhere".into(), true);
+            let link = base.join(format!("{DIR_PREFIX}44-{}-0", nanos(hours(9))));
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(remove_stale_run_dirs_with(&base, now, alive), 0);
+            assert!(note_path_in(&target).exists(), "the sweep followed a link");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn launch_sweep_keeps_a_stale_folder_of_a_process_that_still_runs() {
+        assert!(process_alive(std::process::id()));
+        // A process that has exited is not running.
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+        assert!(!process_alive(gone));
+
+        let base = std::env::temp_dir().join(format!("litemark-st-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let now = std::time::SystemTime::now();
+        let made = (now - std::time::Duration::from_secs(3 * 3600))
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let mine = base.join(format!("{DIR_PREFIX}{}-{made}-0", std::process::id()));
+        std::fs::create_dir(&mine).unwrap();
+        write_new_note(&note_path_in(&mine), b"# open in a tab\n").unwrap();
+        let theirs = base.join(format!("{DIR_PREFIX}{gone}-{made}-1"));
+        std::fs::create_dir(&theirs).unwrap();
+        write_new_note(&note_path_in(&theirs), b"# left behind\n").unwrap();
+        assert_eq!(remove_stale_run_dirs(&base, now), 1);
+        assert!(note_path_in(&mine).exists(), "this window's test note went");
+        assert!(!theirs.exists(), "a finished process's folder stayed");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

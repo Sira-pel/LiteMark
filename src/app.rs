@@ -387,6 +387,8 @@ impl LiteMarkApp {
     /// the user's settings for the look but never writes them, and leaves
     /// their drafts, saved tabs and notes folder alone.
     pub fn new(initial_file: Option<PathBuf>, ephemeral: bool, cx: &mut Context<Self>) -> Self {
+        // A speed test the app crashed or was killed in left its note behind.
+        crate::speed_test::remove_stale_run_dirs_in_background(crate::speed_test::note_base());
         let mut settings = EditorSettings::load();
         // A file opened from the file manager is for a quick read: no sidebar,
         // whatever the saved preference (which stays untouched).

@@ -169,7 +169,13 @@ fn fold_math_fences<'a>(
                             .map_or("", |(_, rest)| rest),
                     }
                     .trim_end();
-                    if tail.ends_with("```") || tail.ends_with("~~~") {
+                    // An empty block stays an empty code block, as in the
+                    // editor, which draws no formula for it.
+                    let blank = out[start..].iter().all(|(part, _)| match part {
+                        Event::Text(text) => text.trim().is_empty(),
+                        _ => true,
+                    });
+                    if !blank && (tail.ends_with("```") || tail.ends_with("~~~")) {
                         let mut tex = String::new();
                         for (part, _) in out.drain(start..) {
                             if let Event::Text(text) = part {
@@ -193,7 +199,7 @@ fn fold_math_fences<'a>(
 /// same `<pre><code>` the parser writes, with a `<span class="hl-…">` around
 /// each token. Other code blocks pass through as is.
 fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
-    use crate::markdown::highlight::{highlight_line, Lang, LineState};
+    use crate::markdown::highlight::{colored_part, highlight_line, Lang, LineState};
     use pulldown_cmark::CodeBlockKind;
     let mut out = Vec::with_capacity(events.len());
     let mut events = events.into_iter();
@@ -232,7 +238,8 @@ fn with_code_colors(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
         for line in code.split_inclusive('\n') {
             let body = line.strip_suffix('\n').unwrap_or(line);
             spans.clear();
-            state = highlight_line(lang, state, body, &mut spans);
+            // As in the editor: a long line's tail stays plain.
+            state = highlight_line(lang, state, colored_part(body), &mut spans);
             let mut at = 0;
             for s in &spans {
                 let (start, end) = (s.start as usize, s.end as usize);
@@ -1056,6 +1063,24 @@ mod tests {
     }
 
     #[test]
+    fn html_export_keeps_a_formula_over_a_line_break_as_text_like_the_editor() {
+        for md in [
+            "Price $a +\nb$ total\n",
+            "Bad $\\frac{a}\nb$ here\n",
+            "> quote $a\n> b$ end\n",
+        ] {
+            let html = markdown_to_html_body(md);
+            assert!(!html.contains("class=\"math"), "{md:?} became math: {html}");
+            assert!(html.contains('$'), "{md:?} lost its dollars: {html}");
+        }
+        let html = markdown_to_html_body("> quote $a\n> b$ end\n");
+        assert!(
+            html.contains("$a\nb$"),
+            "the quote marker stays out: {html}"
+        );
+    }
+
+    #[test]
     fn html_export_follows_the_dollar_rules() {
         let html = markdown_to_html_body("It costs $5 and $10, or $x$5 each.\n");
         assert!(!html.contains("<svg"), "{html}");
@@ -1077,6 +1102,34 @@ mod tests {
         // A broken one keeps its source.
         let bad = markdown_to_html_body("```math\n\\frac{a}\n```\n");
         assert!(bad.contains("math-error"), "{bad}");
+    }
+
+    #[test]
+    fn html_code_colours_stop_at_the_editors_line_cap() {
+        let long = format!("let s = 1; {} \"open", "x".repeat(17_000));
+        let html = markdown_to_html_body(&format!("```rust\n{long}\nlet y = 1;\n```\n"));
+        let tail = &html[html.rfind("let").unwrap() - 30..];
+        assert!(
+            tail.contains("<span class=\"hl-kw\">let</span>"),
+            "the line after a long one is code, as in the editor: {tail}"
+        );
+    }
+
+    #[test]
+    fn html_keeps_an_empty_math_block_as_an_empty_code_block() {
+        for md in [
+            "```math\n```\n",
+            "```math\n   \n\n```\n",
+            "~~~math\n\t\n~~~\n",
+        ] {
+            let html = markdown_to_html_body(md);
+            assert!(!html.contains("math-error"), "{md:?}: {html}");
+            assert!(!html.contains("class=\"math"), "{md:?}: {html}");
+            assert!(
+                html.contains("<pre><code class=\"language-math\">"),
+                "{md:?}: {html}"
+            );
+        }
     }
 
     #[test]

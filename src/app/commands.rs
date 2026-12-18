@@ -443,12 +443,9 @@ impl LiteMarkApp {
         if self.tabs.iter().any(|t| t.id == id && t.deferred_load) {
             return;
         }
-        // Untitled quick notes (Ctrl+T) are named at save time.
-        if self
-            .tabs
-            .iter()
-            .any(|t| t.id == id && t.file_path.is_none())
-        {
+        // Untitled quick notes (Ctrl+T) and the speed test's note are named
+        // at save time.
+        if self.saves_by_naming(&id) {
             self.begin_save_naming(&id, cx);
             return;
         }
@@ -1177,12 +1174,13 @@ impl LiteMarkApp {
             self.show_error("That path is already open in another tab.");
             return;
         }
-        let content = self
-            .active_tab()
-            .map(|tab| tab.file_text())
-            .unwrap_or_default();
+        let id = self.active_tab_id.clone();
+        // Links written in an untitled note point from the workspace folder.
+        let relinks = self.relinks_for_save(&id, &path);
+        let content = self.file_text_with(&id, &relinks);
         match atomic_save(&path, &content) {
             Ok(()) => {
+                self.take_relinks(&id, &relinks);
                 self.links.note_saved(&path);
                 let mut type_changed = false;
                 if let Some(tab) = self.active_tab_mut() {

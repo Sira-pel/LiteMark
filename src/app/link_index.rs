@@ -259,6 +259,38 @@ impl LiteMarkApp {
         self.refresh_link_picker(cx);
     }
 
+    /// Closes the `[[` picker and writes what was typed in it into the note
+    /// after the `[[`, as if it had been typed there, with the caret after
+    /// it, so `[[` in plain text costs nothing.
+    pub(super) fn hand_link_picker_back(&mut self, cx: &mut Context<Self>) {
+        let Some((link, query)) = self
+            .quick_open
+            .as_mut()
+            .and_then(|open| Some((open.link.take()?, std::mem::take(&mut open.query))))
+        else {
+            return;
+        };
+        self.close_quick_open(cx);
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == link.tab_id) else {
+            return;
+        };
+        // The note changed since `[[` was typed: leave it as it is.
+        let Some(old) = tab.content.get(link.range.clone()) else {
+            return;
+        };
+        if tab.revision != link.revision || !old.starts_with("[[") {
+            return;
+        }
+        let (text, caret) = typed_after_brackets(&old[2..], &query);
+        tab.edit(link.range.clone(), &text);
+        tab.caret.move_to(link.range.start + caret);
+        tab.refresh_cursor();
+        self.active_tab_id = link.tab_id;
+        self.refresh_find();
+        self.scroll_selection_into_view();
+        cx.notify();
+    }
+
     /// The `[[` picker lists Markdown notes only, without the note itself.
     pub(super) fn refresh_link_picker(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.quick_open.as_mut() else {
@@ -388,6 +420,26 @@ impl LiteMarkApp {
     }
 }
 
+/// `[[` with `typed` typed after it, before `closing` (the `]]` that
+/// auto-pairing added, or nothing): a typed `]` steps over a closing one, as
+/// the editor's typing does. Returns the text and the caret offset in it.
+fn typed_after_brackets(closing: &str, typed: &str) -> (String, usize) {
+    let mut text = String::with_capacity(2 + typed.len() + closing.len());
+    text.push_str("[[");
+    let mut closing = closing;
+    for ch in typed.chars() {
+        text.push(ch);
+        if ch == ']' {
+            if let Some(rest) = closing.strip_prefix(']') {
+                closing = rest;
+            }
+        }
+    }
+    let caret = text.len();
+    text.push_str(closing);
+    (text, caret)
+}
+
 /// The `[[` before an empty caret, with the `]]` the auto-pairing added
 /// after it: the range a picked link replaces. `None` for `[[[`, an
 /// escaped `\[[` or a selection.
@@ -413,7 +465,16 @@ pub(crate) fn note_link_trigger(content: &str, caret: Range<usize>) -> Option<Ra
 
 #[cfg(test)]
 mod tests {
-    use super::note_link_trigger;
+    use super::{note_link_trigger, typed_after_brackets};
+
+    #[test]
+    fn typing_after_the_brackets_steps_over_the_paired_closers() {
+        assert_eq!(typed_after_brackets("]]", "ab"), ("[[ab]]".into(), 4));
+        assert_eq!(typed_after_brackets("]]", "1, 2]"), ("[[1, 2]]".into(), 7));
+        assert_eq!(typed_after_brackets("]]", "a]]"), ("[[a]]".into(), 5));
+        assert_eq!(typed_after_brackets("]]", "a]]]"), ("[[a]]]".into(), 6));
+        assert_eq!(typed_after_brackets("", "x]"), ("[[x]".into(), 4));
+    }
 
     #[test]
     fn trigger_takes_the_auto_paired_brackets() {

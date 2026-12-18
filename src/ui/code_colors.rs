@@ -20,7 +20,9 @@ use std::sync::Arc;
 
 use gpui::{Hsla, TextRun};
 
-use crate::markdown::highlight::{highlight_line, line_end_state, Lang, LineState, Span};
+use crate::markdown::highlight::{
+    colored_part, highlight_line, line_end_state, Lang, LineState, Span, LINE_COLOR_MAX,
+};
 use crate::markdown::{LineKind, ParsedDocument, ParsedLine};
 use crate::model::outline::RawFence;
 
@@ -30,13 +32,15 @@ const CHECKPOINT_EVERY: usize = 64;
 /// line in a block that needs more is drawn plain this frame and coloured
 /// on a later one, so one huge block never stalls a frame.
 const CATCH_UP_PER_FRAME: usize = 20_000;
+/// Most bytes lexed per frame to catch up, as well: lines can be up to
+/// [`LINE_COLOR_MAX`] long, so the line count alone could let one frame
+/// lex hundreds of megabytes. About as much as 20,000 typical lines: a
+/// few milliseconds for the slowest lexer in a release build.
+const CATCH_UP_BYTES_PER_FRAME: usize = 1024 * 1024;
 /// Most checkpoints kept in one cache; the farthest from the current line
 /// are dropped to stay within this limit. 4,096 checkpoints cover >260k code
 /// lines simultaneously at `CHECKPOINT_EVERY = 64`.
 const CHECKPOINTS_MAX: usize = 4096;
-/// Most bytes of one line that are lexed. The rest of a longer line is
-/// drawn plain, and the state after the cap is carried to the next line.
-const LINE_COLOR_MAX: usize = 16 * 1024;
 /// A line longer than this gets a checkpoint after it and keeps its spans
 /// across frames, so it is lexed once until an edit at or above it.
 const LONG_LINE: usize = 1024;
@@ -46,14 +50,9 @@ const LONG_LINE: usize = 1024;
 const LONG_LINES_MAX: usize = 128;
 const LONG_SPANS_MAX: usize = 128 * 1024;
 
-/// The part of a line that is lexed: all of it, or its first
-/// [`LINE_COLOR_MAX`] bytes.
+/// The part of a line that is lexed (see [`colored_part`]).
 fn lexed(text: &str) -> &str {
-    if text.len() <= LINE_COLOR_MAX {
-        text
-    } else {
-        &text[..crate::model::text_ops::floor_char_boundary(text, LINE_COLOR_MAX)]
-    }
+    colored_part(text)
 }
 
 /// The spans of a long line, kept across frames.
@@ -133,6 +132,8 @@ pub(crate) struct CodeColorCache {
     long_lines: LongLines,
     /// This frame: lines still allowed for catching up.
     budget: usize,
+    /// This frame: bytes still allowed for catching up.
+    bytes_left: usize,
     /// This frame: some line was drawn plain because the budget ran out.
     pub(crate) behind: bool,
     /// Lines stepped over looking up for a checkpoint or a fence.
@@ -144,6 +145,7 @@ impl CodeColorCache {
     pub(crate) fn begin_frame(&mut self) {
         self.next = None;
         self.budget = CATCH_UP_PER_FRAME;
+        self.bytes_left = CATCH_UP_BYTES_PER_FRAME;
         self.behind = false;
     }
 
@@ -410,12 +412,14 @@ impl CodeColorCache {
             self.trim(idx);
             return Some((None, LineState::START));
         };
-        // Then down to `idx`, keeping a checkpoint now and then.
-        let stop = at + (idx - at).min(self.budget);
-        self.budget -= stop - at;
-        while at < stop {
+        // Then down to `idx`, keeping a checkpoint now and then, within this
+        // frame's lines and bytes.
+        while at < idx && self.budget > 0 && self.bytes_left > 0 {
             let text = code_text(&doc.lines[at], content);
-            state = line_end_state(lang, state, lexed(text));
+            let lexed = lexed(text);
+            self.budget -= 1;
+            self.bytes_left = self.bytes_left.saturating_sub(lexed.len() + 1);
+            state = line_end_state(lang, state, lexed);
             at += 1;
             if at.is_multiple_of(CHECKPOINT_EVERY) || text.len() > LONG_LINE {
                 self.checkpoints.insert(at, (Some(lang), state));
@@ -470,6 +474,7 @@ pub(crate) struct RawCodeColors {
     /// Spans of long lines, by line start.
     long_lines: LongLines,
     budget: usize,
+    bytes_left: usize,
     pub(crate) behind: bool,
 }
 
@@ -479,6 +484,7 @@ impl RawCodeColors {
         self.last_fence = None;
         self.line = None;
         self.budget = CATCH_UP_PER_FRAME;
+        self.bytes_left = CATCH_UP_BYTES_PER_FRAME;
         self.behind = false;
     }
 
@@ -599,7 +605,7 @@ impl RawCodeColors {
         let bytes = content.as_bytes();
         let mut walked = 0usize;
         while at < line_start {
-            if walked == self.budget {
+            if walked == self.budget || self.bytes_left == 0 {
                 if walked > 0 {
                     self.checkpoints.insert(at, (lang, state));
                     self.trim(at);
@@ -610,7 +616,9 @@ impl RawCodeColors {
             }
             let end = raw_line_end(bytes, at, line_start);
             let text = content.get(at..end).unwrap_or("");
-            state = line_end_state(lang, state, lexed(text));
+            let lexed = lexed(text);
+            self.bytes_left = self.bytes_left.saturating_sub(lexed.len() + 1);
+            state = line_end_state(lang, state, lexed);
             at = next_line(bytes, end, line_start);
             walked += 1;
             if walked.is_multiple_of(CHECKPOINT_EVERY) || text.len() > LONG_LINE {
@@ -1199,6 +1207,48 @@ mod tests {
             per_frame < std::time::Duration::from_millis(limit_ms),
             "colouring took {per_frame:?} per frame"
         );
+    }
+
+    /// 3,000 lines of 16 KB are well under the line budget, but lexing all
+    /// 49 MB in one frame stalled it: the bytes count too.
+    #[test]
+    fn catching_up_over_long_lines_stays_within_the_byte_budget() {
+        let line = "\"ab\", ".repeat(LINE_COLOR_MAX / 6);
+        let mut text = String::from("```js\n");
+        for _ in 0..3000 {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        text.push_str("```\n");
+        let doc = parse_document(&text);
+        let last = 3000;
+        assert_eq!(doc.lines[last].kind(), LineKind::CodeLine);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        let per_frame_lines = CATCH_UP_BYTES_PER_FRAME.div_ceil(line.len() + 1);
+        let mut frames = 0;
+        loop {
+            cache.begin_frame();
+            frames += 1;
+            let coloured = cache.line_spans(&doc, &text, last, &mut out);
+            if coloured {
+                break;
+            }
+            assert!(cache.behind);
+            assert!(frames < 100, "never caught up");
+        }
+        assert!(frames > 1, "all 49 MB were lexed in one frame");
+        assert_eq!(frames, 3000usize.div_ceil(per_frame_lines));
+        assert_eq!(out[0].kind, TokenKind::String);
+
+        // The raw view keeps to the same budget.
+        let fences = crate::model::outline::outline_entries_and_fences_raw(&text).1;
+        let mut raw = RawCodeColors::default();
+        let line_start = text.len() - line.len() - 1 - "```\n".len();
+        raw.begin_frame();
+        let state = raw.state_at(Lang::JavaScript, &text, "```js\n".len(), line_start);
+        assert!(state.is_none() && raw.behind);
+        assert!(!fences.is_empty());
     }
 
     #[test]

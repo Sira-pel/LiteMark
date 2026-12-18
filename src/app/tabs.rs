@@ -20,6 +20,87 @@ pub(super) enum AsyncSave {
 }
 
 impl LiteMarkApp {
+    /// Whether saving tab `id` first asks for a name, as Save As does: an
+    /// untitled note, or the speed test's note (which lives in a temporary
+    /// folder that is deleted when its tab closes).
+    pub(super) fn saves_by_naming(&self, id: &str) -> bool {
+        self.tabs.iter().any(|tab| {
+            tab.id == id
+                && tab
+                    .file_path
+                    .as_deref()
+                    .is_none_or(crate::speed_test::is_test_note)
+        })
+    }
+
+    /// For the first save of a note that is saved by naming (see
+    /// [`Self::saves_by_naming`]) at `new_path`: the edits that keep the
+    /// links written in it, from the workspace folder as the `[[` picker
+    /// writes them in an untitled note, pointing at the same notes.
+    pub(super) fn relinks_for_save(
+        &self,
+        id: &str,
+        new_path: &Path,
+    ) -> Vec<(std::ops::Range<usize>, String)> {
+        if !self.saves_by_naming(id) {
+            return Vec::new();
+        }
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return Vec::new();
+        };
+        if !tab.file_type.supports_markdown_features() {
+            return Vec::new();
+        }
+        let old = tab
+            .file_path
+            .clone()
+            .unwrap_or_else(|| self.workspace.folder_path.join("untitled.md"));
+        crate::model::note_links::relink_edits(&tab.content, &old, new_path, self.links.names())
+    }
+
+    /// Tab `id`'s file text with `edits` (from [`Self::relinks_for_save`])
+    /// made, for writing before the tab itself takes them.
+    pub(super) fn file_text_with(
+        &self,
+        id: &str,
+        edits: &[(std::ops::Range<usize>, String)],
+    ) -> String {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return String::new();
+        };
+        let text = tab.file_text();
+        let shift = text.len() - tab.content.len();
+        let mut out = String::with_capacity(text.len() + 64);
+        let mut at = 0;
+        for (range, new) in edits {
+            out.push_str(&text[at..range.start + shift]);
+            out.push_str(new);
+            at = range.end + shift;
+        }
+        out.push_str(&text[at..]);
+        out
+    }
+
+    /// Makes `edits` in tab `id` once the text holding them is saved.
+    pub(super) fn take_relinks(&mut self, id: &str, edits: &[(std::ops::Range<usize>, String)]) {
+        if edits.is_empty() {
+            return;
+        }
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        let caret = tab.caret.range.end;
+        let mut moved = caret;
+        for (range, new) in edits.iter().rev() {
+            tab.edit(range.clone(), new);
+            if range.end <= caret {
+                moved = moved + new.len() - range.len();
+            }
+        }
+        tab.caret.move_to(moved);
+        tab.refresh_cursor();
+    }
+
     /// Save a tab. Refuses, with an error, when another program changed or
     /// deleted the file since the tab last read or wrote it; `handle_save`
     /// checks first and asks instead.
@@ -174,6 +255,9 @@ impl LiteMarkApp {
         let Some(path) = tab.file_path.clone() else {
             return false;
         };
+        if crate::speed_test::is_test_note(&path) {
+            return false;
+        }
         let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let same_file = plan_save(
             tab.file_type,
@@ -323,20 +407,24 @@ impl LiteMarkApp {
         if tab.deferred_load {
             return Err("This note is still loading.".to_string());
         }
-        let folder = tab
+        // The speed test's note lives in a temporary folder that is deleted
+        // once its tab closes: it is saved into the workspace like an
+        // untitled note, never back into that folder.
+        let test_note = tab
             .file_path
-            .as_ref()
+            .as_deref()
+            .is_some_and(crate::speed_test::is_test_note);
+        let current = tab.file_path.as_deref().filter(|_| !test_note);
+        let folder = current
             .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
             .unwrap_or_else(|| self.workspace.folder_path.clone());
-        let planned = plan_save(
-            tab.file_type,
-            tab.file_path.as_deref(),
-            &tab.title,
-            &folder,
-            |name| folder.join(name).exists(),
-        )?;
-        let content = tab.file_text();
+        let planned = plan_save(tab.file_type, current, &tab.title, &folder, |name| {
+            folder.join(name).exists()
+        })?;
         let previous_path = tab.file_path.clone();
+        // Links written in an untitled note point from the workspace folder.
+        let relinks = self.relinks_for_save(id, &planned.path);
+        let content = self.file_text_with(id, &relinks);
         let saved_path = if planned.path.exists() {
             atomic_save(&planned.path, &content)
                 .map_err(|err| format!("Couldn't save {}: {err}", planned.path.display()))?;
@@ -359,6 +447,7 @@ impl LiteMarkApp {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or(planned.title);
+        self.take_relinks(id, &relinks);
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.file_path = Some(saved_path.clone());
             tab.title = saved_title;
@@ -369,6 +458,10 @@ impl LiteMarkApp {
             }
         }
         self.record_disk_version(id);
+        if test_note {
+            // The note is in the workspace now: its run folder can go.
+            self.sweep_speed_note();
+        }
         // Saving on close or overwriting a conflict can change backlinks
         // even when the workspace tree itself hasn't changed.
         self.links.note_saved(&saved_path);

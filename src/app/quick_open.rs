@@ -140,6 +140,21 @@ impl LiteMarkApp {
         open.query = text;
         open.selected = 0;
         self.refresh_quick_open(cx);
+        // The `[[` picker gives the keys back to the note once what is typed
+        // can't be a note name: a `]` (as in `[[1, 2], [3, 4]]`) or a query
+        // that matches no note. The field is mid-update here, and closing the
+        // picker clears it: wait until the update is over.
+        if self.quick_open.as_ref().is_some_and(|open| {
+            open.link.is_some()
+                && (open.query.contains(']')
+                    || (!open.query.trim().is_empty() && open.notes.is_empty()))
+        }) {
+            let this = cx.entity().downgrade();
+            cx.defer(move |app| {
+                this.update(app, |this, cx| this.hand_link_picker_back(cx))
+                    .ok();
+            });
+        }
     }
 
     /// Recompute the list for the current mode and query. Notes are matched

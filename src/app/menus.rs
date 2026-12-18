@@ -308,12 +308,9 @@ impl LiteMarkApp {
         match prompt {
             Prompt::CloseTab { id } => match choice {
                 "Save" => {
-                    // Untitled quick notes get a name before the close continues.
-                    if self
-                        .tabs
-                        .iter()
-                        .any(|t| t.id == id && t.file_path.is_none())
-                    {
+                    // Untitled quick notes and the speed test's note get a
+                    // name before the close continues.
+                    if self.saves_by_naming(&id) {
                         self.begin_save_naming(&id, cx);
                         self.pending_after_save = Some(PendingAfterSave::CloseTab(id));
                     } else {

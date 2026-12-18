@@ -237,6 +237,86 @@ fn an_edit_while_the_picker_is_open_cancels_the_link() {
 }
 
 #[std_test]
+fn the_picker_gives_the_keys_back_on_a_closing_bracket_or_no_match() {
+    let fixture = Fixture::new("handback");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("inbox.md"), cx);
+    // `[[1, 2], [3, 4]]` in prose: the `]` closes the picker, and what was
+    // typed in it lands in the note with the caret after it.
+    view.update(cx, |app, cx| {
+        type_at_end(app, "m = [[]]", 2);
+        app.maybe_start_note_link(cx);
+        assert!(app.quick_open.is_some());
+        app.quick_open_query_changed("1, 2]".into(), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        assert!(app.quick_open.is_none(), "the picker stayed open");
+        assert_eq!(app.field_focus, TextInput::Editor);
+        let tab = app.active_tab().unwrap();
+        assert!(tab.content.ends_with("m = [[1, 2]]"), "{}", tab.content);
+        let caret = tab.content.len() - 1;
+        assert_eq!(tab.caret.range, caret..caret);
+
+        // A query no note matches gives the keys back too.
+        type_at_end(app, "\nsee [[]]", 2);
+        app.maybe_start_note_link(cx);
+        assert!(app.quick_open.is_some());
+        app.quick_open_query_changed("zzqx".into(), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, _cx| {
+        assert!(app.quick_open.is_none(), "the picker stayed open");
+        let tab = app.active_tab().unwrap();
+        assert!(tab.content.ends_with("see [[zzqx]]"), "{}", tab.content);
+        let caret = tab.content.len() - 2;
+        assert_eq!(tab.caret.range, caret..caret);
+    });
+}
+
+#[std_test]
+fn a_link_picked_in_an_untitled_note_still_works_once_saved_in_a_subfolder() {
+    let fixture = Fixture::new("untitled");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    view.update(cx, |app, cx| {
+        app.handle_new_tab();
+        let id = app.active_tab_id.clone();
+        assert!(app.active_tab().unwrap().file_path.is_none());
+        type_at_end(app, "See [[]]", 2);
+        app.maybe_start_note_link(cx);
+        app.quick_open_query_changed("bplan".into(), cx);
+        app.quick_open_activate(None, cx);
+        assert_eq!(
+            app.active_tab().unwrap().content,
+            "See [beta plan](projects/beta%20plan.md)"
+        );
+
+        // Save As into `projects/`: what is written, and the note after it,
+        // link from there.
+        let new_path = fixture.path("projects/today.md");
+        let relinks = app.relinks_for_save(&id, &new_path);
+        assert_eq!(
+            app.file_text_with(&id, &relinks),
+            "See [beta plan](beta%20plan.md)"
+        );
+        app.take_relinks(&id, &relinks);
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.content, "See [beta plan](beta%20plan.md)");
+        assert_eq!(tab.caret.range.end, tab.content.len());
+    });
+    // A note with a name keeps its links as written.
+    open(&view, fixture.path("inbox.md"), cx);
+    view.update(cx, |app, _cx| {
+        let id = app.active_tab_id.clone();
+        assert!(app
+            .relinks_for_save(&id, &fixture.path("projects/copy.md"))
+            .is_empty());
+    });
+}
+
+#[std_test]
 fn brackets_in_code_do_not_open_the_picker() {
     let fixture = Fixture::new("code");
     let mut cx = TestAppContext::single();

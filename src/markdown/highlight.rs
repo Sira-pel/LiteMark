@@ -140,24 +140,85 @@ const M_TEMPLATE: u8 = 6;
 const M_RAW: u8 = 7;
 const M_RAW_BACKTICK: u8 = 8;
 const M_HTML_TAG: u8 = 9;
+/// Inside a Bash here-document: `depth` is 1 for `<<-` (leading tabs
+/// before the end marker are allowed), and `tag` is the marker's
+/// [`heredoc_tag`].
+const M_HEREDOC: u8 = 10;
 
 /// Lexer state carried from the end of one line to the start of the next.
-/// Two bytes, `Copy`: what is still open, and a depth (nested comments,
-/// raw-string hashes or CSS brace depth).
+/// Four bytes, `Copy`: what is still open, a depth (nested comments,
+/// raw-string hashes or CSS brace depth) and, in a Bash here-document, its
+/// end marker's hash.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LineState {
     mode: u8,
     depth: u8,
+    tag: u16,
 }
 
 impl LineState {
     pub const START: LineState = LineState {
         mode: M_NORMAL,
         depth: 0,
+        tag: 0,
     };
 
     const fn new(mode: u8, depth: u8) -> Self {
-        LineState { mode, depth }
+        LineState {
+            mode,
+            depth,
+            tag: 0,
+        }
+    }
+
+    const fn heredoc(strip_tabs: bool, tag: u16) -> Self {
+        LineState {
+            mode: M_HEREDOC,
+            depth: strip_tabs as u8,
+            tag,
+        }
+    }
+}
+
+/// A 16-bit hash of a here-document's end marker: the state can't hold the
+/// marker itself, and a line that only matches the hash by chance is one in
+/// 65,536.
+fn heredoc_tag(marker: &[u8]) -> u16 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &c in marker {
+        h = (h ^ u32::from(c)).wrapping_mul(0x0100_0193);
+    }
+    (h ^ (h >> 16)) as u16
+}
+
+/// Whether `line` ends the here-document of `state`: it holds just the end
+/// marker (after leading tabs, for `<<-`).
+fn heredoc_ends(line: &[u8], state: LineState) -> bool {
+    let mut l = line;
+    if state.depth == 1 {
+        while let [b'\t', rest @ ..] = l {
+            l = rest;
+        }
+    }
+    if let [rest @ .., b'\r'] = l {
+        l = rest;
+    }
+    !l.is_empty() && heredoc_tag(l) == state.tag
+}
+
+/// Most bytes of one line that are coloured, in the editor and in the
+/// exports alike: the rest of a longer line is drawn plain, and the state
+/// after the cap is carried to the next line, so all of them colour the
+/// lines after it the same way.
+pub const LINE_COLOR_MAX: usize = 16 * 1024;
+
+/// The part of `line` that is coloured: all of it, or its first
+/// [`LINE_COLOR_MAX`] bytes.
+pub fn colored_part(line: &str) -> &str {
+    if line.len() <= LINE_COLOR_MAX {
+        line
+    } else {
+        &line[..crate::model::text_ops::floor_char_boundary(line, LINE_COLOR_MAX)]
     }
 }
 
@@ -197,7 +258,7 @@ fn may_change_state(lang: Lang, b: &[u8]) -> bool {
         Lang::Json => memchr::memchr(b'/', b).is_some(),
         Lang::Html => memchr::memchr(b'<', b).is_some(),
         Lang::Css => memchr::memchr3(b'/', b'{', b'}', b).is_some(),
-        Lang::Bash => memchr::memchr2(b'"', b'\'', b).is_some(),
+        Lang::Bash => memchr::memchr3(b'"', b'\'', b'<', b).is_some(),
         Lang::Python => memchr::memchr2(b'"', b'\'', b).is_some(),
         Lang::JavaScript | Lang::TypeScript => memchr::memchr2(b'/', b'`', b).is_some(),
         Lang::Go => memchr::memchr2(b'/', b'`', b).is_some(),
@@ -714,6 +775,8 @@ struct Spec {
     case_insensitive: bool,
     /// A string followed by `:` is a key (JSON).
     string_keys: bool,
+    /// `/re/flags` regular expression literals (JavaScript).
+    regex_literals: bool,
 }
 
 const fn spec() -> Spec {
@@ -738,6 +801,7 @@ const fn spec() -> Spec {
         dollar_names: false,
         case_insensitive: false,
         string_keys: false,
+        regex_literals: false,
     }
 }
 
@@ -786,6 +850,7 @@ static JAVASCRIPT: Spec = Spec {
     backtick: Backtick::Template,
     at_names: true,
     dollar_names: true,
+    regex_literals: true,
     ..spec()
 };
 
@@ -940,6 +1005,51 @@ fn is_rust_raw_prefix(b: &[u8], floor: usize, pos: usize) -> bool {
     prefix_start == floor || !is_name_char(b[prefix_start - 1])
 }
 
+/// Words after which a JavaScript `/` starts a regular expression rather
+/// than dividing.
+const JS_REGEX_AFTER: &[&str] = &[
+    "await",
+    "case",
+    "delete",
+    "do",
+    "else",
+    "in",
+    "instanceof",
+    "new",
+    "of",
+    "return",
+    "throw",
+    "typeof",
+    "void",
+    "yield",
+];
+
+/// Whether a JavaScript `/` at `i` may start a regular expression, judged
+/// from the bytes before it alone (so the full lexer and the end-state
+/// scanner judge it the same way): at the start of the line, after an
+/// operator or opening bracket, or after a word like `return`; not after a
+/// name, a number, a closing bracket or a string, where it divides.
+fn js_regex_may_start(b: &[u8], i: usize) -> bool {
+    let mut j = i;
+    while j > 0 && is_space(b[j - 1]) {
+        j -= 1;
+    }
+    let Some(&prev) = j.checked_sub(1).and_then(|p| b.get(p)) else {
+        // First on the line: `/ b` continues a division from the line
+        // before (a regex rarely starts with a space), while `/re/` is a
+        // regex.
+        return !b.get(i + 1).copied().is_some_and(is_space);
+    };
+    if is_name_char(prev) || prev == b'$' {
+        let mut start = j;
+        while start > 0 && (is_name_char(b[start - 1]) || b[start - 1] == b'$') {
+            start -= 1;
+        }
+        return std::str::from_utf8(&b[start..j]).is_ok_and(|word| in_list(JS_REGEX_AFTER, word));
+    }
+    !matches!(prev, b')' | b']' | b'"' | b'\'' | b'`' | b'.')
+}
+
 impl Lexer<'_, '_> {
     #[inline]
     fn peek(&self, ahead: usize) -> Option<u8> {
@@ -969,6 +1079,36 @@ impl Lexer<'_, '_> {
                 kind,
             });
         }
+    }
+
+    /// At a `/`: skip a regular expression literal (`/a[/]b\/c/gi`) that
+    /// ends on this line and return `true`, else stay put and return
+    /// `false`.
+    fn regex_literal(&mut self) -> bool {
+        let mut j = self.i + 1;
+        let mut in_class = false;
+        loop {
+            match self.b.get(j) {
+                None => return false,
+                Some(b'\\') => j += 2,
+                Some(b'[') => {
+                    in_class = true;
+                    j += 1;
+                }
+                Some(b']') => {
+                    in_class = false;
+                    j += 1;
+                }
+                Some(b'/') if !in_class => break,
+                Some(_) => j += 1,
+            }
+        }
+        j += 1;
+        while self.b.get(j).is_some_and(u8::is_ascii_alphabetic) {
+            j += 1;
+        }
+        self.i = j;
+        true
     }
 
     fn skip_space(&mut self) {
@@ -1296,6 +1436,13 @@ impl Lexer<'_, '_> {
                             continue;
                         }
                     }
+                    if spec.regex_literals
+                        && js_regex_may_start(self.b, self.i)
+                        && self.regex_literal()
+                    {
+                        token_floor = self.i;
+                        continue;
+                    }
                     self.i += 1;
                     token_floor = self.i;
                 }
@@ -1420,6 +1567,13 @@ impl Lexer<'_, '_> {
     }
 
     fn bash_end_state(&mut self, state: LineState) -> LineState {
+        if state.mode == M_HEREDOC {
+            return if heredoc_ends(self.b, state) {
+                LineState::START
+            } else {
+                state
+            };
+        }
         match state.mode {
             M_STR_DQ | M_STR_SQ => {
                 let closed = if state.mode == M_STR_DQ {
@@ -1432,6 +1586,10 @@ impl Lexer<'_, '_> {
                 }
             }
             _ => {}
+        }
+        // A `<<` may open a here-document: take the full lexer.
+        if memchr::memchr(b'<', &self.b[self.i..]).is_some() {
+            return self.bash(LineState::START);
         }
         if memchr::memchr2(b'"', b'\'', &self.b[self.i..]).is_none() {
             return LineState::START;
@@ -1657,6 +1815,15 @@ impl Lexer<'_, '_> {
                     }
                     continue;
                 }
+            }
+            if spec.regex_literals
+                && c == b'/'
+                && js_regex_may_start(self.b, start)
+                && self.regex_literal()
+            {
+                self.emit(start, self.i, TokenKind::String);
+                next_name = None;
+                continue;
             }
             if spec.preprocessor && first && c == b'#' {
                 self.preprocessor_line();
@@ -1960,6 +2127,21 @@ impl Lexer<'_, '_> {
 impl Lexer<'_, '_> {
     fn bash(&mut self, state: LineState) -> LineState {
         let n = self.b.len();
+        if state.mode == M_HEREDOC {
+            // The body is text, whatever quotes it holds, up to the marker.
+            if heredoc_ends(self.b, state) {
+                let start = self.b.iter().take_while(|&&c| c == b'\t').count();
+                self.emit(start, n, TokenKind::Keyword);
+                return LineState::START;
+            }
+            self.emit(0, n, TokenKind::String);
+            return state;
+        }
+        // A here-document opened on this line starts on the next one.
+        let mut heredoc: Option<LineState> = None;
+        // How many `((` arithmetic groups are open on this line: in them,
+        // `a << b` is a shift, not a here-document.
+        let mut arith: u32 = 0;
         match state.mode {
             M_STR_DQ | M_STR_SQ => {
                 let start = self.i;
@@ -2030,6 +2212,36 @@ impl Lexer<'_, '_> {
                     }
                     command = false;
                 }
+                b'<' if self.peek(1) == Some(b'<') => {
+                    self.i += 2;
+                    if arith > 0 {
+                        // A shift, as in `$(( a << b ))`.
+                    } else if self.peek(0) == Some(b'<') {
+                        // `<<<` is a here-string, on this line.
+                        self.i += 1;
+                    } else {
+                        let strip_tabs = self.peek(0) == Some(b'-');
+                        if strip_tabs {
+                            self.i += 1;
+                        }
+                        self.skip_space();
+                        if let Some(tag) = self.heredoc_marker() {
+                            heredoc.get_or_insert(LineState::heredoc(strip_tabs, tag));
+                        }
+                    }
+                    command = false;
+                }
+                b'(' if self.peek(1) == Some(b'(') => {
+                    // `((` or `$((`: arithmetic up to the matching `))`.
+                    self.i += 2;
+                    arith += 1;
+                    command = false;
+                }
+                b')' if arith > 0 && self.peek(1) == Some(b')') => {
+                    self.i += 2;
+                    arith -= 1;
+                    command = false;
+                }
                 b'|' | b';' | b'&' | b'(' | b'`' | b'{' => {
                     self.i += 1;
                     command = true;
@@ -2077,7 +2289,45 @@ impl Lexer<'_, '_> {
                 }
             }
         }
-        LineState::START
+        heredoc.unwrap_or(LineState::START)
+    }
+
+    /// After `<<`: a here-document's end marker (`EOF`, `\EOF`, `'EOF'`
+    /// or `"EOF"`), coloured as a string, and its [`heredoc_tag`]. `None`,
+    /// and nothing taken, when none follows (as in `1 << 2`).
+    fn heredoc_marker(&mut self) -> Option<u16> {
+        let start = self.i;
+        let n = self.b.len();
+        let marker = match self.peek(0)? {
+            q @ (b'\'' | b'"') => {
+                let len = memchr::memchr(q, &self.b[start + 1..])?;
+                self.i = start + len + 2;
+                &self.b[start + 1..start + 1 + len]
+            }
+            c if is_name_start(c) || c == b'\\' => {
+                let from = start + usize::from(c == b'\\');
+                let mut j = from;
+                while j < n
+                    && !is_space(self.b[j])
+                    && !matches!(
+                        self.b[j],
+                        b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')' | b'"' | b'\''
+                    )
+                {
+                    j += 1;
+                }
+                self.i = j;
+                &self.b[from..j]
+            }
+            _ => return None,
+        };
+        if marker.is_empty() {
+            self.i = start;
+            return None;
+        }
+        let tag = heredoc_tag(marker);
+        self.emit(start, self.i, TokenKind::String);
+        Some(tag)
     }
 
     fn html(&mut self, state: LineState) -> LineState {
@@ -2599,6 +2849,93 @@ mod tests {
     }
 
     #[test]
+    fn js_regex_literals_hide_comment_and_quote_openers() {
+        for lang in [Lang::JavaScript, Lang::TypeScript] {
+            // `/*` inside a regex opens no comment, so the next line is code.
+            let shown = show(lang, &["const re = /\\/*/g;", "let x = 1;"]);
+            assert!(shown.contains(&"str:/\\/*/g".to_string()), "{shown:?}");
+            assert!(shown.contains(&"kw:let".to_string()), "{shown:?}");
+            assert!(!shown.iter().any(|s| s.starts_with("com:")), "{shown:?}");
+            // Quotes, backticks and `/` inside a class stay in the regex.
+            let shown = show(lang, &["if (/[/'`\"]/.test(s)) return /a/i;", "f(1);"]);
+            assert_eq!(shown[1], "str:/[/'`\"]/", "{shown:?}");
+            assert!(shown.contains(&"str:/a/i".to_string()), "{shown:?}");
+            assert!(shown.contains(&"num:1".to_string()), "{shown:?}");
+            // After a name, a number or `)`, `/` divides.
+            let shown = show(lang, &["a = b / c / d; e = (f) / 2 / g;"]);
+            assert!(!shown.iter().any(|s| s.starts_with("str:")), "{shown:?}");
+            // A `/` with no closing one on the line is no regex either.
+            let shown = show(lang, &["x = / 2", "/* c */ y"]);
+            assert!(shown.contains(&"com:/* c */".to_string()), "{shown:?}");
+            // A line that goes on dividing, `/ b`, opens no regex either, so
+            // a block comment after it still opens.
+            let shown = show(
+                lang,
+                &[
+                    "const avg = total",
+                    "  / count /* per item",
+                    "  */ ;",
+                    "let z = 1;",
+                ],
+            );
+            assert!(shown.contains(&"com:/* per item".to_string()), "{shown:?}");
+            assert!(shown.contains(&"kw:let".to_string()), "{shown:?}");
+            assert!(!shown.iter().any(|s| s.starts_with("str:")), "{shown:?}");
+            // A regex first on the line still is one.
+            let shown = show(lang, &["/ab/.test(s) && f();"]);
+            assert_eq!(shown[0], "str:/ab/", "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn bash_heredoc_bodies_are_text_up_to_their_marker() {
+        let shown = show(
+            Lang::Bash,
+            &["cat <<EOF > out.txt", "it's here", "EOF", "echo ok"],
+        );
+        assert_eq!(
+            shown,
+            ["fn:cat", "str:EOF", "str:it's here", "kw:EOF", "kw:echo",],
+        );
+        // `<<-` allows tabs before the marker; a quoted marker works too,
+        // and a line that only starts with the marker doesn't end it.
+        let shown = show(
+            Lang::Bash,
+            &["  cat <<- 'END'", "don't", "END of it", "\tEND", "ls"],
+        );
+        assert_eq!(
+            shown,
+            [
+                "fn:cat",
+                "str:'END'",
+                "str:don't",
+                "str:END of it",
+                "kw:END",
+                "fn:ls",
+            ],
+        );
+        // A here-string and a shift open nothing.
+        let shown = show(Lang::Bash, &["read x <<< \"$y\"; echo $((1 << 2))", "ls"]);
+        assert_eq!(shown.last().map(String::as_str), Some("fn:ls"));
+        // Nor does a shift by a name inside `$(( ))` or `(( ))`, while a
+        // here-document after the arithmetic still opens.
+        for line in [
+            "echo $((a << b))",
+            "(( mask = 1 << bit ))",
+            "x=$(( (y << z) + 1 ))",
+        ] {
+            let shown = show(Lang::Bash, &[line, "ls"]);
+            assert_eq!(shown.last().map(String::as_str), Some("fn:ls"), "{line}");
+        }
+        let shown = show(
+            Lang::Bash,
+            &["n=$((a << b)); cat <<EOF", "it's", "EOF", "ls"],
+        );
+        assert!(shown.contains(&"str:it's".to_string()), "{shown:?}");
+        assert_eq!(shown.last().map(String::as_str), Some("fn:ls"), "{shown:?}");
+    }
+
+    #[test]
     fn escaped_quote_char_literal_closes_on_its_own_quote() {
         assert_eq!(
             show(Lang::Rust, &[r#"match c { '\''|'"' => {} }"#, "let x = 1;"]),
@@ -2639,9 +2976,35 @@ mod tests {
     #[test]
     fn word_lists_are_sorted() {
         for list in [
-            RUST_KW, RUST_TY, RUST_CONST, PY_KW, PY_TY, PY_CONST, JS_KW, JS_CONST, TS_KW, TS_TY,
-            C_KW, C_TY, C_CONST, CPP_KW, CPP_TY, CPP_CONST, JAVA_KW, JAVA_TY, JAVA_CONST, GO_KW,
-            GO_TY, GO_CONST, SQL_KW, SQL_TY, SQL_CONST, SH_KW, SH_BUILTIN, JSON_CONST,
+            RUST_KW,
+            RUST_TY,
+            RUST_CONST,
+            PY_KW,
+            PY_TY,
+            PY_CONST,
+            JS_KW,
+            JS_CONST,
+            TS_KW,
+            TS_TY,
+            C_KW,
+            C_TY,
+            C_CONST,
+            CPP_KW,
+            CPP_TY,
+            CPP_CONST,
+            JAVA_KW,
+            JAVA_TY,
+            JAVA_CONST,
+            GO_KW,
+            GO_TY,
+            GO_CONST,
+            SQL_KW,
+            SQL_TY,
+            SQL_CONST,
+            SH_KW,
+            SH_BUILTIN,
+            JSON_CONST,
+            JS_REGEX_AFTER,
         ] {
             assert!(list.windows(2).all(|w| w[0] < w[1]), "unsorted: {list:?}");
         }

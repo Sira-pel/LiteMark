@@ -1340,13 +1340,83 @@ pub fn markdown_link_to(source_dir: &Path, target: &Path) -> String {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
+    format!(
+        "[{}]({})",
+        escape_label(&title),
+        markdown_destination_to(source_dir, target)
+    )
+}
+
+/// The encoded link destination for `target` from a note in `source_dir`.
+fn markdown_destination_to(source_dir: &Path, target: &Path) -> String {
     let mut dest = relative_path(source_dir, target);
     // `Notes: Q4.md` would read as a `Notes:` URL (or `a:b.md` as a drive
     // path), which isn't indexed and won't open: `./` keeps it a file.
     if !Path::new(&dest).is_absolute() && dest.split('/').next().is_some_and(|s| s.contains(':')) {
         dest.insert_str(0, "./");
     }
-    format!("[{}]({})", escape_label(&title), encode_destination(&dest))
+    encode_destination(&dest)
+}
+
+/// The edits that keep the relative Markdown links in `text`, written for a
+/// note at `old_source`, pointing at the same notes once the note is saved
+/// at `new_source`: an untitled note's links are written from the
+/// workspace folder, and saving it into a subfolder would break them.
+/// Links that already resolve the same from both places, that point at no
+/// known note, or whose destination can't be found exactly are left as
+/// they are. Edits come in text order and don't overlap.
+pub fn relink_edits(
+    text: &str,
+    old_source: &Path,
+    new_source: &Path,
+    names: &NoteNames,
+) -> Vec<(Range<usize>, String)> {
+    let Some(new_dir) = new_source.parent() else {
+        return Vec::new();
+    };
+    if old_source.parent() == Some(new_dir) {
+        return Vec::new();
+    }
+    let mut edits = Vec::new();
+    for link in note_links(text) {
+        let LinkTarget::Path(dest) = &link.target else {
+            continue;
+        };
+        let Some(target) = names.resolve(old_source, &link.target) else {
+            continue;
+        };
+        if names.resolve(new_source, &link.target) == Some(target) {
+            continue;
+        }
+        let Some(written) = text.get(link.range.clone()) else {
+            continue;
+        };
+        // The destination is the first copy of it after the label (a title
+        // after it may repeat it), between `(`, `<` or a space and `)`,
+        // `>` or a space.
+        let Some(label) = label_end(written, 0) else {
+            continue;
+        };
+        let Some(at) = written[label + 1..]
+            .match_indices(dest.as_str())
+            .map(|(i, _)| label + 1 + i)
+            .find(|&at| {
+                let before = written[..at].chars().next_back();
+                let after = written[at + dest.len()..].chars().next();
+                matches!(before, Some('(' | '<' | ' ' | '\t'))
+                    && matches!(after, None | Some(')' | '>' | ' ' | '\t'))
+            })
+        else {
+            continue;
+        };
+        let fragment = dest.find('#').map_or("", |i| &dest[i..]);
+        let start = link.range.start + at;
+        edits.push((
+            start..start + dest.len(),
+            format!("{}{fragment}", markdown_destination_to(new_dir, target)),
+        ));
+    }
+    edits
 }
 
 /// The wiki link text the `[[` picker writes for `target` in the note at
@@ -1535,6 +1605,45 @@ mod tests {
     fn names(paths: &[&str]) -> NoteNames {
         let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
         NoteNames::new(paths.iter().map(PathBuf::as_path))
+    }
+
+    #[test]
+    fn relinking_keeps_links_pointing_at_the_same_notes_from_the_new_place() {
+        let names = names(&["/w/a.md", "/w/sub/My Note.md", "/w/up/b.md"]);
+        let text = "[a](a.md) and [n](sub/My%20Note.md#x) and [up/b.md](<up/b.md> \"up/b.md\")\n\
+                    [gone](nowhere.md) [web](https://x.y/a.md)\n\
+                    ```\n[a](a.md)\n```\n[ref]: up/b.md\n";
+        let edits = relink_edits(
+            text,
+            Path::new("/w/untitled.md"),
+            Path::new("/w/sub/new.md"),
+            &names,
+        );
+        let mut out = text.to_string();
+        for (range, new) in edits.iter().rev() {
+            out.replace_range(range.clone(), new);
+        }
+        assert_eq!(
+            out,
+            "[a](../a.md) and [n](My%20Note.md#x) and [up/b.md](<../up/b.md> \"up/b.md\")\n\
+             [gone](nowhere.md) [web](https://x.y/a.md)\n\
+             ```\n[a](a.md)\n```\n[ref]: ../up/b.md\n"
+        );
+        // Every link still names the note it named before.
+        for (old, new) in note_links(text).iter().zip(note_links(&out).iter()) {
+            assert_eq!(
+                names.resolve(Path::new("/w/untitled.md"), &old.target),
+                names.resolve(Path::new("/w/sub/new.md"), &new.target),
+            );
+        }
+        // Saving into the same folder changes nothing.
+        assert!(relink_edits(
+            text,
+            Path::new("/w/untitled.md"),
+            Path::new("/w/n.md"),
+            &names
+        )
+        .is_empty());
     }
 
     #[test]
