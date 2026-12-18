@@ -1436,18 +1436,14 @@ impl Lexer<'_, '_> {
         if memchr::memchr2(b'"', b'\'', &self.b[self.i..]).is_none() {
             return LineState::START;
         }
-        let has_dollar = memchr::memchr(b'$', &self.b[self.i..]).is_some();
+        // The full lexer lets an `-option` word run over `${` up to a quote,
+        // and reads `$$` as one token, so a `$` can decide whether a quote
+        // opens a string. Lines with `$` take the full lexer to stay exact.
+        if memchr::memchr(b'$', &self.b[self.i..]).is_some() {
+            return self.bash(LineState::START);
+        }
         while self.i < self.b.len() {
-            let tail = &self.b[self.i..];
-            let found = if has_dollar {
-                match memchr::memchr3(b'"', b'\'', b'#', tail) {
-                    Some(a) => Some(memchr::memchr(b'$', &tail[..a]).unwrap_or(a)),
-                    None => memchr::memchr(b'$', tail),
-                }
-            } else {
-                memchr::memchr3(b'"', b'\'', b'#', tail)
-            };
-            let Some(p) = found else {
+            let Some(p) = memchr::memchr3(b'"', b'\'', b'#', &self.b[self.i..]) else {
                 break;
             };
             self.i += p;
@@ -1463,12 +1459,6 @@ impl Lexer<'_, '_> {
                     self.i += 1;
                     if !self.quoted(q, q == b'"') {
                         return LineState::new(if q == b'"' { M_STR_DQ } else { M_STR_SQ }, 0);
-                    }
-                }
-                b'$' => {
-                    self.i += 1;
-                    if self.peek(0) == Some(b'{') {
-                        self.quoted(b'}', false);
                     }
                 }
                 _ => self.i += 1,
@@ -3084,6 +3074,10 @@ mod tests {
             "echo ${foo\"bar} 'open",
             "echo foo#bar \"open",
             "echo foo # \"not open",
+            "./configure --prefix=${PREFIX:-\"/usr/local",
+            "curl -d${BODY:-'{\"a\": 1",
+            "git commit -m${MSG:-\"wip",
+            "echo $${x} \"open",
             "<div data=\"a>b\" title='c>d'",
             "<!-- comment",
             "--> <span",
