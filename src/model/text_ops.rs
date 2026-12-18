@@ -1187,32 +1187,31 @@ pub fn find_matches_lowered(content: &str, needle: &str) -> Vec<Range<usize>> {
             };
             let pos = start + rel;
             if needle_ascii && bytes[pos] < 0x80 {
-                let mut j = 1usize;
-                let mut saw_non_ascii = false;
-                let mut mismatch = false;
-                while j < nb.len() {
-                    let Some(&b) = bytes.get(pos + j) else {
-                        mismatch = true;
-                        break;
-                    };
-                    if b >= 0x80 {
-                        saw_non_ascii = true;
-                        break;
+                let end = pos + nb.len();
+                if end <= bytes.len() {
+                    let mut saw_non_ascii = false;
+                    let mut mismatch = false;
+                    for (&b, &n) in bytes[pos + 1..end].iter().zip(&nb[1..]) {
+                        if b >= 0x80 {
+                            saw_non_ascii = true;
+                            break;
+                        }
+                        if b.to_ascii_lowercase() != n {
+                            mismatch = true;
+                            break;
+                        }
                     }
-                    if b.to_ascii_lowercase() != nb[j] {
-                        mismatch = true;
-                        break;
+                    if !saw_non_ascii {
+                        if !mismatch {
+                            hits.push(pos..end);
+                            start = end;
+                        } else {
+                            start = pos + 1;
+                        }
+                        continue;
                     }
-                    j += 1;
-                }
-                if !saw_non_ascii {
-                    if !mismatch {
-                        hits.push(pos..pos + nb.len());
-                        start = pos + nb.len();
-                    } else {
-                        start = pos + 1;
-                    }
-                    continue;
+                } else if bytes[pos + 1..].is_ascii() {
+                    break;
                 }
             }
             let rest = &content[pos..];
@@ -2732,8 +2731,14 @@ fn fits_one_row(
     tab_width: usize,
     widths: &CharWidths,
 ) -> bool {
-    (end - start).saturating_mul(widths.max) <= wrap_cols
-        && (tab_width == 0 || memchr::memchr(b'\t', &content.as_bytes()[start..end]).is_none())
+    let len = end - start;
+    let slice = &content.as_bytes()[start..end];
+    if len.saturating_mul(widths.max) <= wrap_cols {
+        return tab_width == 0 || memchr::memchr(b'\t', slice).is_none();
+    }
+    len.saturating_mul(widths.ascii_max) <= wrap_cols
+        && slice.is_ascii()
+        && (tab_width == 0 || memchr::memchr(b'\t', slice).is_none())
 }
 
 /// Width of each char in the units of a wrap budget. `uniform` is one unit
@@ -2744,7 +2749,9 @@ pub struct CharWidths {
     other: u16,
     /// A typical Khmer letter, which is wider than a Latin one.
     khmer: u16,
-    /// Width of the widest char, for the one-row fast path.
+    /// Width of the widest ASCII char, for the pure-ASCII one-row fast path.
+    ascii_max: usize,
+    /// Width of the widest char (including CJK/Khmer), for the general fast path.
     max: usize,
     /// Width of a `0`, the unit a tab stop is counted in.
     unit: usize,
@@ -2768,16 +2775,13 @@ impl CharWidths {
             *w = (*w).max(1);
         }
         let other = other.max(1);
-        let widest = ascii
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(1)
-            .max(other.saturating_mul(2));
+        let ascii_widest = ascii.iter().copied().max().unwrap_or(1);
+        let widest = ascii_widest.max(other.saturating_mul(2));
         Self {
             ascii,
             other,
             khmer: other,
+            ascii_max: usize::from(ascii_widest),
             max: usize::from(widest),
             unit: usize::from(unit.max(1)),
         }

@@ -8,8 +8,8 @@
 use super::*;
 use crate::markdown::{InlineTagKind, LineKind};
 use crate::model::note_links::{
-    build_link_index, is_indexed_note, markdown_link_to, normalize_path, wiki_link_to, Backlink,
-    LinkIndex, NoteNames,
+    build_link_index_with_names, is_indexed_note, markdown_link_to, normalize_path, wiki_link_to,
+    Backlink, LinkIndex, NoteNames,
 };
 use std::collections::HashSet;
 use std::time::Instant;
@@ -24,8 +24,12 @@ pub(crate) struct LinkState {
     /// The workspace's notes as of the last scan, kept in step with the
     /// file list rather than the background build, so following a
     /// `[[link]]` or writing one never resolves against another workspace
-    /// or misses a note just created or renamed.
-    names: NoteNames,
+    /// or misses a note just created or renamed. Shared with [`LinkIndex`]
+    /// via `Arc` so the workspace note table is never stored twice.
+    names: Arc<NoteNames>,
+    /// Whether `names` already reflects `workspace.files` (set by
+    /// `invalidate` or the initial startup build, cleared by `reset`).
+    names_ready: bool,
     /// The workspace changed (scan, save): build again at the next frame.
     wanted: bool,
     running: bool,
@@ -39,7 +43,8 @@ impl Default for LinkState {
     fn default() -> Self {
         Self {
             index: Arc::default(),
-            names: NoteNames::default(),
+            names: Arc::default(),
+            names_ready: false,
             // Build once at startup.
             wanted: true,
             running: false,
@@ -53,12 +58,13 @@ impl LinkState {
     /// The workspace's files changed: take its notes' names now and
     /// rebuild the backlinks in the background.
     pub fn invalidate(&mut self, files: &[crate::model::WorkspaceFile]) {
-        self.names = NoteNames::new(
+        self.names = Arc::new(NoteNames::new(
             files
                 .iter()
                 .filter(|file| is_indexed_note(file.file_type))
                 .map(|file| file.path.as_path()),
-        );
+        ));
+        self.names_ready = true;
         self.wanted = true;
     }
 
@@ -70,6 +76,8 @@ impl LinkState {
     /// Another workspace was opened: the old backlinks don't apply to it.
     pub fn reset(&mut self) {
         self.index = Arc::default();
+        self.names = Arc::default();
+        self.names_ready = false;
         self.force.clear();
     }
 
@@ -115,10 +123,14 @@ impl LiteMarkApp {
             .filter(|file| is_indexed_note(file.file_type))
             .map(|file| file.path.clone())
             .collect();
-        // Take the names here too: the first build at startup comes before
-        // any rescan, and without names wiki links don't resolve and the
-        // `[[` picker can't write wiki style.
-        self.links.names = NoteNames::new(notes.iter().map(PathBuf::as_path));
+        // Take the names here only when `invalidate` hasn't already built them
+        // (e.g. first build at startup before any rescan), so saving a note
+        // doesn't stall the UI thread rebuilding the entire note table.
+        if !self.links.names_ready {
+            self.links.names = Arc::new(NoteNames::new(notes.iter().map(PathBuf::as_path)));
+            self.links.names_ready = true;
+        }
+        let names = Arc::clone(&self.links.names);
         let previous = self.links.index.clone();
         if notes.is_empty() && previous.sources.is_empty() {
             self.links.running = false;
@@ -130,7 +142,7 @@ impl LiteMarkApp {
             let index = cx
                 .background_executor()
                 .spawn(async move {
-                    build_link_index(&notes, &previous.sources, &force, |path| {
+                    build_link_index_with_names(&notes, &previous, names, &force, |path| {
                         crate::services::fs_service::read_note_with_limit(path, MAX_INDEXED_BYTES)
                             .ok()
                     })

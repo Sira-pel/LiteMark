@@ -965,8 +965,20 @@ impl LayoutCache {
                         }
                     }
                 }
+                if !self.math_lines.is_empty() && removed != inserted {
+                    let end = start + removed;
+                    let delta = inserted as isize - removed as isize;
+                    let prev = std::mem::take(&mut self.math_lines);
+                    for (idx, val) in prev {
+                        if idx < start {
+                            self.math_lines.insert(idx, val);
+                        } else if idx >= end {
+                            self.math_lines.insert((idx as isize + delta) as usize, val);
+                        }
+                    }
+                }
                 self.estimate.splice(start, removed, inserted);
-                self.code.keep_before(start);
+                self.code.splice_for_edit(doc, start, removed, inserted);
             }
             _ => {
                 self.code.clear();
@@ -2649,6 +2661,9 @@ impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
         window: &mut Window,
         cx: &mut App,
     ) -> (Vec<Range<usize>>, Vec<MathFence>) {
+        if !self.parsed.meta.has_dollar_lines && !self.parsed.meta.has_math_fences {
+            return (intervals, Vec::new());
+        }
         let blocks = &self.parsed.code_blocks;
         let lines = &self.parsed.lines;
         let line_of = |offset: usize| lines.partition_point(|l| l.source_start() < offset);
@@ -2657,73 +2672,78 @@ impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
             let content = self.entity.read(cx).editor_content();
             // `$$` on a line of its own, the formula, and `$$` again: drawn
             // like a ```math block, as the exports draw it.
-            for iv in &intervals {
-                for (block_lines, latex) in self.parsed.display_math_blocks(iv.clone(), content) {
-                    let (Some(open), Some(close)) =
-                        (lines.get(block_lines.start), lines.get(block_lines.end - 1))
-                    else {
-                        continue;
-                    };
-                    let touched = self.selection.start <= close.source_end()
-                        && self.selection.end >= open.source_start();
-                    if touched || found.iter().any(|(l, _)| l.start == block_lines.start) {
-                        continue;
+            if self.parsed.meta.has_dollar_lines {
+                for iv in &intervals {
+                    for (block_lines, latex) in self.parsed.display_math_blocks(iv.clone(), content)
+                    {
+                        let (Some(open), Some(close)) =
+                            (lines.get(block_lines.start), lines.get(block_lines.end - 1))
+                        else {
+                            continue;
+                        };
+                        let touched = self.selection.start <= close.source_end()
+                            && self.selection.end >= open.source_start();
+                        if touched || found.iter().any(|(l, _)| l.start == block_lines.start) {
+                            continue;
+                        }
+                        found.push((block_lines, latex));
                     }
-                    found.push((block_lines, latex));
                 }
             }
-            for iv in &intervals {
-                let (Some(first), Some(last)) =
-                    (lines.get(iv.start), lines.get(iv.end.saturating_sub(1)))
-                else {
-                    continue;
-                };
-                let (lo, hi) = (first.source_start(), last.source_end());
-                let from = blocks.partition_point(|(_, close)| (close.end as usize) < lo);
-                for (open, close) in &blocks[from..] {
-                    let (open, close) = (open.to_abs(0), close.to_abs(0));
-                    if open.start > hi {
-                        break;
-                    }
-                    let open_idx = line_of(open.start);
-                    let close_idx = line_of(close.start);
-                    if found.iter().any(|(l, _)| l.start == open_idx) {
-                        continue;
-                    }
-                    let (Some(open_line), Some(close_line)) =
-                        (lines.get(open_idx), lines.get(close_idx))
+            if self.parsed.meta.has_math_fences && !blocks.is_empty() {
+                for iv in &intervals {
+                    let (Some(first), Some(last)) =
+                        (lines.get(iv.start), lines.get(iv.end.saturating_sub(1)))
                     else {
                         continue;
                     };
-                    let is_math =
-                        matches!(open_line.kind(), LineKind::CodeFence { opening: true, .. })
-                            && open_line.fence_language(content).is_some_and(is_math_fence);
-                    // An unclosed fence runs to the end of the note: not a formula.
-                    let closed = close_idx > open_idx
-                        && matches!(
-                            close_line.kind(),
-                            LineKind::CodeFence { opening: false, .. }
-                        );
-                    // `close.end` includes the line ending (it is the next
-                    // line's start), so use the closing line's own end: a caret
-                    // on the line below the fence must not expand it.
-                    let touched = self.selection.start <= close_line.source_end()
-                        && self.selection.end >= open_line.source_start();
-                    if !is_math || !closed || touched {
-                        continue;
+                    let (lo, hi) = (first.source_start(), last.source_end());
+                    let from = blocks.partition_point(|(_, close)| (close.end as usize) < lo);
+                    for (open, close) in &blocks[from..] {
+                        let (open, close) = (open.to_abs(0), close.to_abs(0));
+                        if open.start > hi {
+                            break;
+                        }
+                        let open_idx = line_of(open.start);
+                        let close_idx = line_of(close.start);
+                        if found.iter().any(|(l, _)| l.start == open_idx) {
+                            continue;
+                        }
+                        let (Some(open_line), Some(close_line)) =
+                            (lines.get(open_idx), lines.get(close_idx))
+                        else {
+                            continue;
+                        };
+                        let is_math =
+                            matches!(open_line.kind(), LineKind::CodeFence { opening: true, .. })
+                                && open_line.fence_language(content).is_some_and(is_math_fence);
+                        // An unclosed fence runs to the end of the note: not a formula.
+                        let closed = close_idx > open_idx
+                            && matches!(
+                                close_line.kind(),
+                                LineKind::CodeFence { opening: false, .. }
+                            );
+                        // `close.end` includes the line ending (it is the next
+                        // line's start), so use the closing line's own end: a caret
+                        // on the line below the fence must not expand it.
+                        let touched = self.selection.start <= close_line.source_end()
+                            && self.selection.end >= open_line.source_start();
+                        if !is_math || !closed || touched {
+                            continue;
+                        }
+                        let latex = if open_line.quote_depth == 0 {
+                            content.get(open.end..close.start).map(str::to_owned)
+                        } else {
+                            quoted_fence_latex(&lines[open_idx..=close_idx], content)
+                        };
+                        let Some(latex) = latex else {
+                            continue;
+                        };
+                        if latex.trim().is_empty() {
+                            continue;
+                        }
+                        found.push((open_idx..close_idx + 1, latex));
                     }
-                    let latex = if open_line.quote_depth == 0 {
-                        content.get(open.end..close.start).map(str::to_owned)
-                    } else {
-                        quoted_fence_latex(&lines[open_idx..=close_idx], content)
-                    };
-                    let Some(latex) = latex else {
-                        continue;
-                    };
-                    if latex.trim().is_empty() {
-                        continue;
-                    }
-                    found.push((open_idx..close_idx + 1, latex));
                 }
             }
         }
@@ -5229,18 +5249,22 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                     // reused, rows included, until one of them changes.
                     let mut line_math: Option<LineMath> = None;
                     let mut new_math_line: Option<MathLine> = None;
-                    if !matches!(
-                        line_kind,
-                        LineKind::CodeLine
-                            | LineKind::CodeFence { .. }
-                            | LineKind::Frontmatter { .. }
-                            | LineKind::HorizontalRule
-                    ) && {
-                        let content = self.entity.read(cx).editor_content();
-                        content
-                            .get(parsed_line.source())
-                            .is_some_and(|t| memchr::memchr(b'$', t.as_bytes()).is_some())
-                    } {
+                    if self.parsed.meta.has_dollar_lines
+                        && parsed_line.has_inline_triggers()
+                        && !matches!(
+                            line_kind,
+                            LineKind::CodeLine
+                                | LineKind::CodeFence { .. }
+                                | LineKind::Frontmatter { .. }
+                                | LineKind::HorizontalRule
+                        )
+                        && {
+                            let content = self.entity.read(cx).editor_content();
+                            content
+                                .get(parsed_line.source())
+                                .is_some_and(|t| memchr::memchr(b'$', t.as_bytes()).is_some())
+                        }
+                    {
                         let near_anchor = anchor_lines
                             .iter()
                             .any(|&a| a + 2 >= line_idx && a <= line_idx + 2);
@@ -5510,15 +5534,9 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         None => &single_span,
                     };
                     let single_row = row_slices.len() == 1;
-                    let has_code_spans = parsed_line.kind() == LineKind::CodeLine && {
-                        let content = self.entity.read(cx).editor_content();
-                        layout_cache.code.line_spans(
-                            &self.parsed,
-                            content,
-                            line_idx,
-                            &mut code_spans,
-                        )
-                    };
+                    let mut code_spans_loaded = false;
+                    let mut code_spans_shared: Option<Arc<[crate::markdown::highlight::Span]>> =
+                        None;
 
                     let mut prev_byte_end = parsed_line.source_start();
                     for (sub_idx, &(d_start, d_end)) in row_slices.iter().enumerate() {
@@ -5842,26 +5860,45 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         let has_marked = self.marked.as_ref().is_some_and(|m| {
                             m.end > sub_map.line_start && m.start < sub_map.line_end
                         });
-                        let code_spans: &[crate::markdown::highlight::Span] =
-                            if has_code_spans { &code_spans } else { &[] };
+                        let line_code_spans: &[crate::markdown::highlight::Span] =
+                            if parsed_line.kind() == LineKind::CodeLine {
+                                if !code_spans_loaded {
+                                    code_spans_loaded = true;
+                                    code_spans_shared = layout_cache.code.load_line_spans(
+                                        &self.parsed,
+                                        content,
+                                        line_idx,
+                                        &mut code_spans,
+                                    );
+                                }
+                                match code_spans_shared.as_deref() {
+                                    Some(shared) => shared,
+                                    None => &code_spans,
+                                }
+                            } else {
+                                &[]
+                            };
                         let shaped = if has_marked {
                             let slice: SharedString = slice_str.to_string().into();
-                            let runs = super::code_colors::color_runs(
-                                wysiwyg_slice_runs(
-                                    res,
-                                    content,
-                                    d_start..d_end,
-                                    slice.len(),
-                                    &sub_map,
-                                    self.marked.as_ref(),
-                                    &base_font,
-                                    &mono_font,
-                                    &colors,
-                                ),
-                                code_spans,
+                            let mut runs = wysiwyg_slice_runs(
+                                res,
+                                content,
                                 d_start..d_end,
-                                &self.syntax_colors,
+                                slice.len(),
+                                &sub_map,
+                                self.marked.as_ref(),
+                                &base_font,
+                                &mono_font,
+                                &colors,
                             );
+                            if !line_code_spans.is_empty() {
+                                runs = super::code_colors::color_runs(
+                                    runs,
+                                    line_code_spans,
+                                    d_start..d_end,
+                                    &self.syntax_colors,
+                                );
+                            }
                             Rc::new(window.text_system().shape_line(
                                 slice,
                                 row_font_size,
@@ -5869,29 +5906,36 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 None,
                             ))
                         } else {
-                            let key = super::code_colors::spans_key(
-                                wysiwyg_shaped_key(res, slice_str, d_start..d_end, row_font_size),
-                                code_spans,
-                                d_start..d_end,
-                            );
+                            let mut key =
+                                wysiwyg_shaped_key(res, slice_str, d_start..d_end, row_font_size);
+                            if !line_code_spans.is_empty() {
+                                key = super::code_colors::spans_key(
+                                    key,
+                                    line_code_spans,
+                                    d_start..d_end,
+                                );
+                            }
                             layout_cache.shaped_lines.get_or_shape(key, slice_str, || {
                                 let slice: SharedString = slice_str.to_string().into();
-                                let runs = super::code_colors::color_runs(
-                                    wysiwyg_slice_runs(
-                                        res,
-                                        content,
-                                        d_start..d_end,
-                                        slice.len(),
-                                        &sub_map,
-                                        None,
-                                        &base_font,
-                                        &mono_font,
-                                        &colors,
-                                    ),
-                                    code_spans,
+                                let mut runs = wysiwyg_slice_runs(
+                                    res,
+                                    content,
                                     d_start..d_end,
-                                    &self.syntax_colors,
+                                    slice.len(),
+                                    &sub_map,
+                                    None,
+                                    &base_font,
+                                    &mono_font,
+                                    &colors,
                                 );
+                                if !line_code_spans.is_empty() {
+                                    runs = super::code_colors::color_runs(
+                                        runs,
+                                        line_code_spans,
+                                        d_start..d_end,
+                                        &self.syntax_colors,
+                                    );
+                                }
                                 window
                                     .text_system()
                                     .shape_line(slice, row_font_size, &runs, None)

@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{Hsla, TextRun};
 
@@ -30,17 +31,18 @@ const CHECKPOINT_EVERY: usize = 64;
 /// on a later one, so one huge block never stalls a frame.
 const CATCH_UP_PER_FRAME: usize = 20_000;
 /// Most checkpoints kept in one cache; the farthest from the current line
-/// are dropped to stay within this limit.
-const CHECKPOINTS_MAX: usize = 64 * 1024;
+/// are dropped to stay within this limit. 4,096 checkpoints cover >260k code
+/// lines simultaneously at `CHECKPOINT_EVERY = 64`.
+const CHECKPOINTS_MAX: usize = 4096;
 /// Most bytes of one line that are lexed. The rest of a longer line is
 /// drawn plain, and the state after the cap is carried to the next line.
 const LINE_COLOR_MAX: usize = 16 * 1024;
 /// A line longer than this gets a checkpoint after it and keeps its spans
 /// across frames, so it is lexed once until an edit at or above it.
 const LONG_LINE: usize = 1024;
-/// Most long lines whose spans are kept, and most spans kept in all.
-const LONG_LINES_MAX: usize = 128;
-const LONG_SPANS_MAX: usize = 1 << 20;
+/// Most long lines whose spans are kept, and most spans kept in all (~1.5 MiB max).
+const LONG_LINES_MAX: usize = 32;
+const LONG_SPANS_MAX: usize = 128 * 1024;
 
 /// The part of a line that is lexed: all of it, or its first
 /// [`LINE_COLOR_MAX`] bytes.
@@ -63,7 +65,7 @@ struct LongLine {
     lang: Lang,
     /// The lexer state after the line.
     state: LineState,
-    spans: Vec<Span>,
+    spans: Arc<[Span]>,
 }
 
 /// Long lines' spans by line (index or start byte), bounded in count and
@@ -144,10 +146,84 @@ impl CodeColorCache {
     }
 
     /// Keep only what lies before line `first_changed` (an edit's first line).
+    #[cfg(test)]
     pub(crate) fn keep_before(&mut self, first_changed: usize) {
         self.checkpoints.split_off(&first_changed);
         self.long_lines.retain(|&idx, _| idx < first_changed);
         self.next = None;
+    }
+
+    /// Update checkpoints and cached long lines across an incremental
+    /// document splice (`start..start + removed` replaced by `inserted` lines).
+    /// Only the spliced range and the remainder of any code block it ended in
+    /// are invalidated; later code blocks survive and shift by `inserted - removed`.
+    pub(crate) fn splice_for_edit(
+        &mut self,
+        doc: &ParsedDocument,
+        start: usize,
+        removed: usize,
+        inserted: usize,
+    ) {
+        self.next = None;
+        if self.checkpoints.is_empty() && self.long_lines.lines.is_empty() {
+            return;
+        }
+        let mut new_end = start + inserted;
+        if let Some(first_after) = doc.lines.get(new_end) {
+            if first_after.kind() == LineKind::CodeLine {
+                let depth = first_after.quote_depth;
+                while doc
+                    .lines
+                    .get(new_end)
+                    .is_some_and(|l| l.kind() == LineKind::CodeLine && l.quote_depth == depth)
+                {
+                    new_end += 1;
+                }
+            }
+        }
+        let delta = inserted as isize - removed as isize;
+        let old_end = (new_end as isize - delta) as usize;
+        if removed == inserted {
+            if old_end.saturating_sub(start) <= 8 {
+                for idx in start..old_end {
+                    self.checkpoints.remove(&idx);
+                }
+            } else {
+                self.checkpoints
+                    .retain(|&idx, _| idx < start || idx >= old_end);
+            }
+            if !self.long_lines.lines.is_empty() {
+                self.long_lines
+                    .retain(|&idx, _| idx < start || idx >= old_end);
+            }
+        } else {
+            let mut next_cp = BTreeMap::new();
+            for (idx, val) in std::mem::take(&mut self.checkpoints) {
+                if idx < start {
+                    next_cp.insert(idx, val);
+                } else if idx >= old_end {
+                    next_cp.insert((idx as isize + delta) as usize, val);
+                }
+            }
+            self.checkpoints = next_cp;
+            if !self.long_lines.lines.is_empty() {
+                let mut next_ll = BTreeMap::new();
+                let mut spans = 0usize;
+                for (idx, mut val) in std::mem::take(&mut self.long_lines.lines) {
+                    if idx < start {
+                        spans += val.spans.len();
+                        next_ll.insert(idx, val);
+                    } else if idx >= old_end {
+                        let shifted = (idx as isize + delta) as usize;
+                        val.next = shifted + 1;
+                        spans += val.spans.len();
+                        next_ll.insert(shifted, val);
+                    }
+                }
+                self.long_lines.lines = next_ll;
+                self.long_lines.spans = spans;
+            }
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -157,9 +233,64 @@ impl CodeColorCache {
         self.behind = false;
     }
 
+    /// Colour code line `idx` of `doc`. For cached long lines returns
+    /// `Some(shared)` without copying into `scratch`; otherwise writes any
+    /// spans into `scratch` (cleared first) and returns `None`.
+    pub(crate) fn load_line_spans(
+        &mut self,
+        doc: &ParsedDocument,
+        content: &str,
+        idx: usize,
+        scratch: &mut Vec<Span>,
+    ) -> Option<Arc<[Span]>> {
+        scratch.clear();
+        let line = doc.lines.get(idx)?;
+        if line.kind() != LineKind::CodeLine {
+            return None;
+        }
+        let text = code_text(line, content);
+        let long = text.len() > LONG_LINE;
+        if long {
+            if let Some(kept) = self.long_lines.get(idx).filter(|l| l.end == text.len()) {
+                let spans = Arc::clone(&kept.spans);
+                self.next = Some((idx + 1, Some(kept.lang), kept.state));
+                return Some(spans);
+            }
+        }
+        let (lang, state) = self.state_at(doc, content, idx)?;
+        let Some(lang) = lang else {
+            self.next = Some((idx + 1, None, LineState::START));
+            return None;
+        };
+        let end = highlight_line(lang, state, lexed(text), scratch);
+        self.next = Some((idx + 1, Some(lang), end));
+        if long {
+            if doc.lines.get(idx + 1).is_some_and(|l| {
+                l.kind() == LineKind::CodeLine && l.quote_depth == line.quote_depth
+            }) {
+                self.checkpoints.insert(idx + 1, (Some(lang), end));
+                self.trim(idx + 1);
+            }
+            let shared: Arc<[Span]> = Arc::from(scratch.as_slice());
+            self.long_lines.insert(
+                idx,
+                LongLine {
+                    end: text.len(),
+                    next: idx + 1,
+                    lang,
+                    state: end,
+                    spans: Arc::clone(&shared),
+                },
+            );
+            return Some(shared);
+        }
+        None
+    }
+
     /// Colour code line `idx` of `doc` into `out` (cleared first). Returns
     /// `false`, with `out` empty, for a line that stays plain: not a fenced
     /// code line, no known language, or not reached yet this frame.
+    #[cfg(test)]
     pub(crate) fn line_spans(
         &mut self,
         doc: &ParsedDocument,
@@ -206,7 +337,7 @@ impl CodeColorCache {
                     next: idx + 1,
                     lang,
                     state: end,
-                    spans: out.clone(),
+                    spans: Arc::from(out.as_slice()),
                 },
             );
         }
@@ -328,6 +459,8 @@ pub(crate) struct RawCodeColors {
     /// This frame: the state at the start of the line after the last one
     /// coloured.
     next: Option<(usize, Lang, LineState)>,
+    /// This frame: cached language for the most recently queried fence.
+    last_fence: Option<(u32, Option<Lang>)>,
     /// This frame: the last line coloured, by its start, with its spans
     /// (relative to the line start), for that line's other rows.
     line: Option<usize>,
@@ -341,6 +474,7 @@ pub(crate) struct RawCodeColors {
 impl RawCodeColors {
     pub(crate) fn begin_frame(&mut self) {
         self.next = None;
+        self.last_fence = None;
         self.line = None;
         self.budget = CATCH_UP_PER_FRAME;
         self.behind = false;
@@ -352,6 +486,7 @@ impl RawCodeColors {
         self.checkpoints.split_off(&first_changed);
         self.long_lines.retain(|_, l| l.end < first_changed);
         self.next = None;
+        self.last_fence = None;
         self.line = None;
     }
 
@@ -359,6 +494,7 @@ impl RawCodeColors {
         self.checkpoints.clear();
         self.long_lines.clear();
         self.next = None;
+        self.last_fence = None;
         self.line = None;
         self.behind = false;
     }
@@ -395,17 +531,24 @@ impl RawCodeColors {
         if self.line == Some(line_start) {
             return Some((line_start, &self.spans));
         }
-        let lang = raw_fence_lang(content, fence)?;
-        if let Some(kept) = self
+        let lang = match self.last_fence {
+            Some((open, cached)) if open == fence.open_start => cached?,
+            _ => {
+                let parsed = raw_fence_lang(content, fence);
+                self.last_fence = Some((fence.open_start, parsed));
+                parsed?
+            }
+        };
+        if let Some((next, state)) = self
             .long_lines
             .get(line_start)
             .filter(|l| l.lang == lang && l.end <= body_end)
+            .map(|l| (l.next, l.state))
         {
-            self.spans.clear();
-            self.spans.extend_from_slice(&kept.spans);
-            self.next = Some((kept.next, lang, kept.state));
-            self.line = Some(line_start);
-            return Some((line_start, &self.spans));
+            self.next = Some((next, lang, state));
+            self.line = None;
+            let spans = &self.long_lines.get(line_start)?.spans;
+            return Some((line_start, spans));
         }
         let mut state = self.state_at(lang, content, body_start, line_start)?;
         let line_end = raw_line_end(bytes, line_start, body_end);
@@ -424,7 +567,7 @@ impl RawCodeColors {
                     next,
                     lang,
                     state,
-                    spans: self.spans.clone(),
+                    spans: Arc::from(self.spans.as_slice()),
                 },
             );
         }
@@ -520,7 +663,7 @@ pub(crate) fn raw_row_spans(
     out: &mut Vec<Span>,
 ) {
     out.clear();
-    for (display, source, atomic) in &map.segments {
+    for (display, source, atomic) in map.segments() {
         let s0 = source.start.saturating_sub(line_start);
         let s1 = source.end.saturating_sub(line_start);
         // Only the spans that reach this segment.
@@ -1235,5 +1378,52 @@ mod tests {
         let (_, spans) = cache.row_spans(&fences, &text, last_start, true).unwrap();
         assert_eq!(spans[0].kind, TokenKind::String);
         assert!(!cache.behind);
+    }
+
+    #[test]
+    fn splice_for_edit_preserves_later_blocks_and_invalidates_edited_block() {
+        let mut text = String::from("intro\n```rust\nlet a = 1;\n```\n");
+        for i in 0..40 {
+            text.push_str(&format!("prose line {i}\n\n"));
+        }
+        text.push_str("```rust\n");
+        for _ in 0..100 {
+            text.push_str("let b = 2;\n");
+        }
+        text.push_str("```\n");
+        let mut doc = parse_document(&text);
+        let mut cache = CodeColorCache::default();
+        let mut out = Vec::new();
+        let last = last_code_line(&doc);
+        cache.begin_frame();
+        assert!(cache.line_spans(&doc, &text, last, &mut out));
+        let second_block_cp = *cache.checkpoints.keys().next_back().unwrap();
+        assert!(second_block_cp > 85);
+
+        // Insert a new line in prose above both blocks: second block's checkpoint shifts by +1.
+        let mut edited = String::from("intro\nextra\n");
+        edited.push_str(&text["intro\n".len()..]);
+        doc.apply_edit(&edited, 6..6, "extra\n".len());
+        let (_, start, removed, inserted) = doc.meta.last_splice.unwrap();
+        cache.splice_for_edit(&doc, start, removed, inserted);
+        assert!(cache.checkpoints.contains_key(&(second_block_cp + 1)));
+
+        // Edit inside the first code block: second block's checkpoint still survives.
+        let pos = edited.find("let a = 1;").unwrap();
+        let mut edited2 = edited.clone();
+        edited2.replace_range(pos..pos + 10, "let a = 9;");
+        doc.apply_edit(&edited2, pos..pos + 10, 10);
+        let (_, start, removed, inserted) = doc.meta.last_splice.unwrap();
+        cache.splice_for_edit(&doc, start, removed, inserted);
+        assert!(cache.checkpoints.contains_key(&(second_block_cp + 1)));
+
+        // Editing the second block's opening fence invalidates its checkpoints.
+        let fence_pos = edited2.rfind("```rust").unwrap();
+        let mut edited3 = edited2.clone();
+        edited3.replace_range(fence_pos..fence_pos + 7, "```");
+        doc.apply_edit(&edited3, fence_pos..fence_pos + 7, 3);
+        let (_, start, removed, inserted) = doc.meta.last_splice.unwrap();
+        cache.splice_for_edit(&doc, start, removed, inserted);
+        assert!(!cache.checkpoints.contains_key(&(second_block_cp + 1)));
     }
 }

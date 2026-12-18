@@ -10,12 +10,14 @@
 //! Pure functions and data only: the app reads the files on a background
 //! thread and keeps the index.
 
+use crate::fxhash::FxHashMap;
 use crate::markdown::image::{has_url_scheme, percent_decode};
 use crate::model::FileType;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 /// Characters of the line shown around a link in the backlinks list.
@@ -57,7 +59,12 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
     // An opened note drops its byte order mark, so offsets and columns are
     // taken without it too; it would also hide a fence on the first line.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // Every link kind (wiki, inline, reference definition) contains `[`.
+    if memchr::memchr(b'[', text.as_bytes()).is_none() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
+    let mut ats = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
     let mut line_start = 0usize;
     for (line_ix, line) in text.split_inclusive('\n').enumerate() {
@@ -86,10 +93,8 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
             // The plain line is made once for all of its links, and each
             // snippet only walks a short window of it, so a long line with
             // many links stays linear.
-            let ats: Vec<usize> = out[before..]
-                .iter()
-                .map(|link| link.range.start - start)
-                .collect();
+            ats.clear();
+            ats.extend(out[before..].iter().map(|link| link.range.start - start));
             let (plain, plain_ats) = plain_line(body, &ats);
             let plain = plain.trim_end();
             for (link, at) in out[before..].iter_mut().zip(plain_ats) {
@@ -104,11 +109,15 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
 
 /// A fence opener or closer: its character and run length.
 fn fence_marker(line: &str) -> Option<(u8, usize)> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return None;
+    let bytes = line.as_bytes();
+    let mut indent = 0usize;
+    while indent < bytes.len() && bytes[indent] == b' ' {
+        indent += 1;
+        if indent > 3 {
+            return None;
+        }
     }
-    let rest = &line.as_bytes()[indent..];
+    let rest = &bytes[indent..];
     let ch = *rest.first()?;
     if ch != b'`' && ch != b'~' {
         return None;
@@ -118,7 +127,7 @@ fn fence_marker(line: &str) -> Option<(u8, usize)> {
         return None;
     }
     // A backtick fence's info string can't hold a backtick.
-    if ch == b'`' && rest[len..].contains(&b'`') {
+    if ch == b'`' && memchr::memchr(b'`', &rest[len..]).is_some() {
         return None;
     }
     Some((ch, len))
@@ -151,13 +160,24 @@ fn is_indented_code(line: &str) -> bool {
 /// Collect the links of one line (no line ending) that starts at byte `base`.
 fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>) {
     let b = line.as_bytes();
-    // A reference definition: `[label]: target`.
-    if let Some(link) = reference_definition(line, base) {
-        out.push(link);
+    // Most lines in a workspace contain no `[` at all; skip them in one SIMD scan.
+    let Some(first_bracket) = memchr::memchr(b'[', b) else {
         return;
+    };
+    // A reference definition: `[label]: target`. Only possible if `[` is within
+    // the first 4 bytes (at most 3 leading spaces).
+    if first_bracket <= 3 {
+        if let Some(link) = reference_definition(line, base) {
+            out.push(link);
+            return;
+        }
     }
     let mut i = 0;
     while i < b.len() {
+        let Some(rel) = memchr::memchr3(b'[', b'\\', b'`', &b[i..]) else {
+            break;
+        };
+        i += rel;
         match b[i] {
             b'\\' => {
                 i += 2;
@@ -212,15 +232,13 @@ fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>) {
 fn find_run(b: &[u8], run: usize) -> Option<usize> {
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'`' {
-            let len = b[i..].iter().take_while(|&&c| c == b'`').count();
-            if len == run {
-                return Some(i);
-            }
-            i += len;
-        } else {
-            i += 1;
+        let rel = memchr::memchr(b'`', &b[i..])?;
+        i += rel;
+        let len = b[i..].iter().take_while(|&&c| c == b'`').count();
+        if len == run {
+            return Some(i);
         }
+        i += len;
     }
     None
 }
@@ -315,20 +333,26 @@ fn label_end(line: &str, start: usize) -> Option<usize> {
     let b = line.as_bytes();
     let mut depth = 0usize;
     let mut i = start;
-    loop {
-        match b.get(i)? {
-            b'\\' => i += 1,
-            b'[' => depth += 1,
+    while i < b.len() {
+        let rel = memchr::memchr3(b']', b'[', b'\\', &b[i..])?;
+        i += rel;
+        match b[i] {
+            b'\\' => i += 2,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
             b']' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
                     return Some(i);
                 }
+                i += 1;
             }
-            _ => {}
+            _ => i += 1,
         }
-        i += 1;
     }
+    None
 }
 
 /// `[label]: destination` reference definition, as a link. As in
@@ -497,25 +521,25 @@ fn snippet(line: &str, at: usize) -> String {
     let indent = line.len() - line.trim_start().len();
     let first = if indent <= at { indent } else { 0 };
     // Keep at most `SNIPPET_LEAD_CHARS` characters before the link.
-    let back: Vec<usize> = line[first..at]
-        .char_indices()
-        .rev()
-        .take(SNIPPET_LEAD_CHARS + 1)
-        .map(|(byte, _)| first + byte)
-        .collect();
-    let (lead, cut_before) = if back.len() > SNIPPET_LEAD_CHARS {
-        (back[SNIPPET_LEAD_CHARS - 1], true)
-    } else {
-        (first, false)
-    };
+    let mut lead = first;
+    let mut cut_before = false;
+    let mut count = 0usize;
+    for (byte, _) in line[first..at].char_indices().rev() {
+        count += 1;
+        if count == SNIPPET_LEAD_CHARS {
+            lead = first + byte;
+        } else if count > SNIPPET_LEAD_CHARS {
+            cut_before = true;
+            break;
+        }
+    }
     let mut rest = line[lead..].chars();
-    let mut shown: String = rest
-        .by_ref()
-        .take(SNIPPET_CHARS)
-        .map(|c| if c == '\t' { ' ' } else { c })
-        .collect();
+    let mut shown = String::with_capacity(SNIPPET_CHARS.min(line.len() - lead) + 6);
     if cut_before {
-        shown.insert(0, '…');
+        shown.push('…');
+    }
+    for c in rest.by_ref().take(SNIPPET_CHARS) {
+        shown.push(if c == '\t' { ' ' } else { c });
     }
     if rest.next().is_some() {
         shown.push('…');
@@ -613,9 +637,55 @@ fn plain_line(line: &str, ats: &[usize]) -> (String, Vec<usize>) {
     (out, new_ats)
 }
 
+#[cfg(unix)]
+fn is_already_normalized(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let b = path.as_os_str().as_bytes();
+    if b.is_empty() {
+        return false;
+    }
+    if b == b"/" {
+        return true;
+    }
+    if b.last() == Some(&b'/') {
+        return false;
+    }
+    let mut start = 0usize;
+    while start <= b.len() {
+        let end = memchr::memchr(b'/', &b[start..]).map_or(b.len(), |i| start + i);
+        let seg = &b[start..end];
+        if (seg.is_empty() && start > 0) || seg == b"." || seg == b".." {
+            return false;
+        }
+        if end == b.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    true
+}
+
+#[cfg(not(unix))]
+fn is_already_normalized(_path: &Path) -> bool {
+    false
+}
+
 /// `path` with `.` and `..` folded away, without touching the disk.
 pub fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
+    if is_already_normalized(path) {
+        return path.to_path_buf();
+    }
+    let mut out = PathBuf::with_capacity(path.as_os_str().len());
+    normalize_path_into(path, &mut out);
+    out
+}
+
+fn normalize_path_into(path: &Path, out: &mut PathBuf) {
+    out.clear();
+    if is_already_normalized(path) {
+        out.push(path);
+        return;
+    }
     for part in path.components() {
         match part {
             Component::CurDir => {}
@@ -634,8 +704,9 @@ pub fn normalize_path(path: &Path) -> PathBuf {
             Component::Normal(name) => {
                 let ends_with_separator = out
                     .as_os_str()
-                    .to_string_lossy()
-                    .ends_with(std::path::is_separator);
+                    .as_encoded_bytes()
+                    .last()
+                    .is_some_and(|&b| b == b'/' || b == b'\\');
                 if !out.as_os_str().is_empty() && !ends_with_separator {
                     out.as_mut_os_string().push(std::path::MAIN_SEPARATOR_STR);
                 }
@@ -644,48 +715,141 @@ pub fn normalize_path(path: &Path) -> PathBuf {
             other => out.push(other.as_os_str()),
         }
     }
-    out
 }
 
-/// Case-folded form of a path or name, for matching on file systems that
-/// ignore case and for wiki links, which ignore it everywhere.
-fn fold(text: &str) -> String {
-    text.replace('\\', "/").to_lowercase()
+/// Case-folded form of a path or name, borrowing when already lowercase ASCII
+/// with `/` separators so lookups avoid allocating.
+fn fold_cow(text: &str) -> Cow<'_, str> {
+    if text
+        .bytes()
+        .all(|b| b < 0x80 && b != b'\\' && !b.is_ascii_uppercase())
+    {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    if text.is_ascii() {
+        for b in text.bytes() {
+            out.push(if b == b'\\' {
+                '/'
+            } else {
+                b.to_ascii_lowercase() as char
+            });
+        }
+    } else {
+        for ch in text.chars() {
+            if ch == '\\' {
+                out.push('/');
+            } else {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+#[inline]
+fn ends_with_folder(dir: &str, folder: &str) -> bool {
+    dir == folder
+        || (dir.len() > folder.len()
+            && dir.ends_with(folder)
+            && dir.as_bytes()[dir.len() - folder.len() - 1] == b'/')
+}
+
+/// Strip `.md` or `.markdown` case-insensitively without allocating.
+fn strip_md_extension(name: &str) -> Option<&str> {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".md") {
+        Some(&name[..bytes.len() - 3])
+    } else if bytes.len() >= 9 && bytes[bytes.len() - 9..].eq_ignore_ascii_case(b".markdown") {
+        Some(&name[..bytes.len() - 9])
+    } else {
+        None
+    }
 }
 
 /// A note name without its Markdown extension, case-folded.
-fn folded_stem(path: &Path) -> Option<String> {
+fn folded_stem(path: &Path) -> Option<Box<str>> {
     let name = path.file_name()?.to_str()?;
-    let lower = name.to_lowercase();
-    let stem = lower
-        .strip_suffix(".md")
-        .or_else(|| lower.strip_suffix(".markdown"))?;
-    Some(stem.to_string())
+    let stem = strip_md_extension(name)?;
+    Some(Box::from(fold_cow(stem).as_ref()))
+}
+
+/// Inline single-path storage for [`NoteNames`], avoiding a `Vec` allocation
+/// for the >99% of paths and stems that are unique.
+#[derive(Debug, Clone)]
+enum PathSlot {
+    One(Arc<Path>),
+    Many(Vec<Arc<Path>>),
+}
+
+impl PathSlot {
+    fn push(&mut self, path: Arc<Path>) {
+        match self {
+            PathSlot::One(first) => {
+                let prev = Arc::clone(first);
+                *self = PathSlot::Many(vec![prev, path]);
+            }
+            PathSlot::Many(list) => list.push(path),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[Arc<Path>] {
+        match self {
+            PathSlot::One(one) => std::slice::from_ref(one),
+            PathSlot::Many(list) => list.as_slice(),
+        }
+    }
 }
 
 /// The workspace's notes, by path and by name, for resolving link targets.
 #[derive(Debug, Default, Clone)]
 pub struct NoteNames {
     /// Case-insensitive lookup is a fallback. Different files can share a key.
-    by_path: HashMap<String, Vec<PathBuf>>,
+    by_path: FxHashMap<Box<str>, PathSlot>,
     /// Notes keyed by case-folded name without extension. Several notes
     /// can share a name in different folders.
-    by_name: HashMap<String, Vec<PathBuf>>,
+    by_name: FxHashMap<Box<str>, PathSlot>,
+    /// True if any two notes share a case-folded full path (e.g. `Plan.md` and `plan.md`).
+    has_case_collisions: bool,
 }
 
 impl NoteNames {
     pub fn new<'a>(notes: impl IntoIterator<Item = &'a Path>) -> Self {
-        let mut names = Self::default();
-        for path in notes {
-            let path = normalize_path(path);
-            if let Some(stem) = folded_stem(&path) {
-                names.by_name.entry(stem).or_default().push(path.clone());
+        let iter = notes.into_iter();
+        let cap = iter.size_hint().0;
+        let mut names = Self {
+            by_path: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
+            by_name: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
+            has_case_collisions: false,
+        };
+        let mut norm_buf = PathBuf::new();
+        for path in iter {
+            let shared: Arc<Path> = if is_already_normalized(path) {
+                Arc::from(path)
+            } else {
+                normalize_path_into(path, &mut norm_buf);
+                Arc::from(norm_buf.as_path())
+            };
+            if let Some(stem) = folded_stem(&shared) {
+                names
+                    .by_name
+                    .entry(stem)
+                    .and_modify(|slot| slot.push(Arc::clone(&shared)))
+                    .or_insert_with(|| PathSlot::One(Arc::clone(&shared)));
             }
-            names
-                .by_path
-                .entry(fold(&path.to_string_lossy()))
-                .or_default()
-                .push(path);
+            let folded_path: Box<str> = Box::from(fold_cow(&shared.to_string_lossy()).as_ref());
+            match names.by_path.entry(folded_path) {
+                std::collections::hash_map::Entry::Occupied(mut occ) => {
+                    occ.get_mut().push(shared);
+                    names.has_case_collisions = true;
+                }
+                std::collections::hash_map::Entry::Vacant(vac) => {
+                    vac.insert(PathSlot::One(shared));
+                }
+            }
         }
         names
     }
@@ -693,96 +857,207 @@ impl NoteNames {
     /// The note `target`, written in the note at `source`, points at, as
     /// the workspace spells its path. `None` when it is not a workspace note.
     pub fn resolve(&self, source: &Path, target: &LinkTarget) -> Option<&Path> {
+        self.resolve_arc(source, target).map(Arc::as_ref)
+    }
+
+    fn resolve_arc(&self, source: &Path, target: &LinkTarget) -> Option<&Arc<Path>> {
+        let mut scratch = PathBuf::new();
+        let mut norm_scratch = PathBuf::new();
+        self.resolve_arc_with_scratch(
+            source,
+            source.parent(),
+            target,
+            &mut scratch,
+            &mut norm_scratch,
+        )
+    }
+
+    fn resolve_arc_with_scratch(
+        &self,
+        source: &Path,
+        source_parent: Option<&Path>,
+        target: &LinkTarget,
+        join_buf: &mut PathBuf,
+        norm_buf: &mut PathBuf,
+    ) -> Option<&Arc<Path>> {
         match target {
             LinkTarget::Path(dest) => {
                 let path_part = dest.split('#').next().unwrap_or("");
                 if path_part.is_empty() {
                     return None;
                 }
-                let decoded = percent_decode(path_part);
-                let dir = source.parent()?;
-                let joined = if Path::new(&decoded).is_absolute() {
-                    PathBuf::from(&decoded)
+                let dir = source_parent?;
+                let has_pct = memchr::memchr(b'%', path_part.as_bytes()).is_some();
+                let decoded: Cow<'_, str> = if has_pct {
+                    Cow::Owned(percent_decode(path_part))
                 } else {
-                    dir.join(&decoded)
+                    Cow::Borrowed(path_part)
                 };
-                self.lookup(&normalize_path(&joined)).or_else(|| {
-                    // A name that really contains `%20`.
-                    (decoded != path_part)
-                        .then(|| self.lookup(&normalize_path(&dir.join(path_part))))
-                        .flatten()
-                })
+                self.lookup_joined(dir, &decoded, join_buf, norm_buf)
+                    .or_else(|| {
+                        // A name that really contains `%20`.
+                        (has_pct && decoded.as_ref() != path_part)
+                            .then(|| self.lookup_joined(dir, path_part, join_buf, norm_buf))
+                            .flatten()
+                    })
             }
-            LinkTarget::Wiki(name) => self.resolve_wiki(source, name),
+            LinkTarget::Wiki(name) => self.resolve_wiki_arc(source, source_parent, name),
         }
     }
 
-    fn lookup(&self, path: &Path) -> Option<&Path> {
-        let matches = self.by_path.get(&fold(&path.to_string_lossy()))?;
-        match matches.as_slice() {
-            [only] => Some(only),
-            _ => matches.iter().find(|p| *p == path).map(PathBuf::as_path),
+    fn lookup_joined(
+        &self,
+        dir: &Path,
+        rel: &str,
+        join_buf: &mut PathBuf,
+        norm_buf: &mut PathBuf,
+    ) -> Option<&Arc<Path>> {
+        join_buf.clear();
+        if Path::new(rel).is_absolute() {
+            join_buf.push(rel);
+        } else {
+            // Fast path: peel leading `../` against `dir` directly to avoid
+            // copying segments only to pop them during normalization.
+            #[cfg(unix)]
+            {
+                let mut cur_dir = dir;
+                let mut tail = rel;
+                while let Some(rest) = tail.strip_prefix("../") {
+                    if let Some(parent) = cur_dir.parent() {
+                        cur_dir = parent;
+                        tail = rest;
+                    } else {
+                        break;
+                    }
+                }
+                join_buf.push(cur_dir);
+                if !tail.is_empty() {
+                    join_buf.push(tail);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                join_buf.push(dir);
+                join_buf.push(rel);
+            }
+        }
+        if is_already_normalized(join_buf) {
+            self.lookup_arc(join_buf)
+        } else {
+            normalize_path_into(join_buf, norm_buf);
+            self.lookup_arc(norm_buf)
+        }
+    }
+
+    fn lookup_arc(&self, path: &Path) -> Option<&Arc<Path>> {
+        let s = path.to_string_lossy();
+        let folded = fold_cow(&s);
+        let slot = self.by_path.get(folded.as_ref())?;
+        match slot {
+            PathSlot::One(only) => Some(only),
+            PathSlot::Many(list) => list.iter().find(|p| p.as_ref() == path),
         }
     }
 
     /// `[[Name]]` or `[[folder/Name]]`: the note of that name, preferring
     /// one in the linking note's own folder, then the nearest by path.
-    fn resolve_wiki(&self, source: &Path, name: &str) -> Option<&Path> {
+    fn resolve_wiki_arc(
+        &self,
+        source: &Path,
+        source_parent: Option<&Path>,
+        name: &str,
+    ) -> Option<&Arc<Path>> {
         // Never a name `wiki_link` would read back: it splits there.
         if name.contains(WIKI_SPECIAL) {
             return None;
         }
         let name = name.trim();
-        let folded = fold(name);
+        let folded = fold_cow(name);
         // `[[plan.md]]` names that file even beside a `plan.markdown`.
-        let (folded, ext) = match folded.strip_suffix(".md") {
+        let (folded_no_ext, ext) = match folded.strip_suffix(".md") {
             Some(stem) => (stem, Some("md")),
             None => match folded.strip_suffix(".markdown") {
                 Some(stem) => (stem, Some("markdown")),
-                None => (folded.as_str(), None),
+                None => (folded.as_ref(), None),
             },
         };
-        let (folder, stem) = match folded.rsplit_once('/') {
+        let (folder, stem) = match folded_no_ext.rsplit_once('/') {
             Some((folder, stem)) => (Some(folder), stem),
-            None => (None, folded),
+            None => (None, folded_no_ext),
         };
-        let candidates = self.by_name.get(stem)?;
-        let source_dir = fold(&source.parent()?.to_string_lossy());
-        let source_dir = Path::new(&source_dir);
-        let source_depth = source_dir.components().count();
-        let best = candidates
-            .iter()
-            .filter(|path| match folder {
-                Some(folder) => path.parent().is_some_and(|dir| {
-                    let dir = fold(&dir.to_string_lossy());
-                    dir == folder || dir.ends_with(&format!("/{folder}"))
-                }),
-                None => true,
-            })
-            .filter(|path| {
-                ext.is_none_or(|ext| {
-                    path.extension()
+        let slot = self.by_name.get(stem)?;
+        let best: &Arc<Path> = match slot {
+            PathSlot::One(only) => {
+                // Fast path: unique note name (>99% of wiki links).
+                if let Some(folder) = folder {
+                    let dir = only.parent()?;
+                    let dir_s = dir.to_string_lossy();
+                    let dir_f = fold_cow(&dir_s);
+                    if !ends_with_folder(&dir_f, folder) {
+                        return None;
+                    }
+                }
+                if let Some(ext) = ext {
+                    if !only
+                        .extension()
                         .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
-                })
-            })
-            .min_by_key(|path| {
-                // Count the steps up to the common ancestor and back down.
-                // Prefer shallower paths, then alphabetical order, on ties.
-                let key = fold(&path.to_string_lossy());
-                let dir = Path::new(&key).parent().unwrap_or(Path::new(""));
-                let depth = dir.components().count();
-                let shared = source_dir
-                    .components()
-                    .zip(dir.components())
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                (source_depth + depth - 2 * shared, depth, key)
-            })
-            .map(PathBuf::as_path)?;
+                    {
+                        return None;
+                    }
+                }
+                // Preserve original behavior: if `source` has no parent, return None.
+                source_parent?;
+                if !self.has_case_collisions {
+                    return Some(only);
+                }
+                only
+            }
+            PathSlot::Many(candidates) => {
+                let source_dir_s = source_parent?.to_string_lossy();
+                let source_dir_f = fold_cow(&source_dir_s);
+                let source_dir = Path::new(source_dir_f.as_ref());
+                let source_depth = source_dir.components().count();
+                candidates
+                    .iter()
+                    .filter(|path| match folder {
+                        Some(folder) => path.parent().is_some_and(|dir| {
+                            let dir_s = dir.to_string_lossy();
+                            let dir_f = fold_cow(&dir_s);
+                            ends_with_folder(&dir_f, folder)
+                        }),
+                        None => true,
+                    })
+                    .filter(|path| {
+                        ext.is_none_or(|ext| {
+                            path.extension()
+                                .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+                        })
+                    })
+                    .min_by_key(|path| {
+                        // Count the steps up to the common ancestor and back down.
+                        // Prefer shallower paths, then alphabetical order, on ties.
+                        let key = fold_cow(&path.to_string_lossy()).into_owned();
+                        let dir = Path::new(&key).parent().unwrap_or(Path::new(""));
+                        let depth = dir.components().count();
+                        let shared = source_dir
+                            .components()
+                            .zip(dir.components())
+                            .take_while(|(a, b)| a == b)
+                            .count();
+                        (source_depth + depth - 2 * shared, depth, key)
+                    })?
+            }
+        };
+        if !self.has_case_collisions {
+            return Some(best);
+        }
         // A folded path can name multiple real files. Accept a unique exact
         // spelling, including any folder the author specified, or let the
         // picker fall back to a Markdown path.
-        let variants = self.by_path.get(&fold(&best.to_string_lossy()))?;
+        let _ = source;
+        let best_s = best.to_string_lossy();
+        let best_f = fold_cow(&best_s);
+        let variants = self.by_path.get(best_f.as_ref())?.as_slice();
         if variants.len() == 1 {
             return Some(best);
         }
@@ -790,8 +1065,14 @@ impl NoteNames {
             .iter()
             .filter(|path| path.ends_with(name) || path.with_extension("").ends_with(name));
         let found = exact.next()?;
-        exact.next().is_none().then_some(found.as_path())
+        exact.next().is_none().then_some(found)
     }
+}
+
+/// Shared empty link list for notes with no outgoing links.
+fn empty_links() -> Arc<Vec<NoteLink>> {
+    static EMPTY: OnceLock<Arc<Vec<NoteLink>>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Vec::new())))
 }
 
 /// A note that links to the note being shown.
@@ -836,18 +1117,26 @@ pub struct LinkIndex {
     /// Every indexed note's own links, by its path.
     pub sources: HashMap<PathBuf, SourceLinks>,
     /// Backlinks by the exact workspace path of the resolved note.
-    by_target: HashMap<PathBuf, Vec<Backlink>>,
-    /// The workspace notes the links were resolved against.
-    names: NoteNames,
+    by_target: FxHashMap<Arc<Path>, Vec<Backlink>>,
+    /// The workspace notes the links were resolved against (shared with `LinkState`).
+    names: Arc<NoteNames>,
 }
 
 impl LinkIndex {
     /// Build the backlinks from `sources` (each note's own links), with
     /// targets resolved against the workspace's notes.
     pub fn from_sources(sources: HashMap<PathBuf, SourceLinks>, names: NoteNames) -> Self {
+        Self::from_sources_shared(sources, Arc::new(names))
+    }
+
+    /// Build the backlinks using a shared [`NoteNames`] table.
+    pub fn from_sources_shared(
+        sources: HashMap<PathBuf, SourceLinks>,
+        names: Arc<NoteNames>,
+    ) -> Self {
         let mut index = Self {
             sources,
-            by_target: HashMap::new(),
+            by_target: FxHashMap::default(),
             names,
         };
         index.relink();
@@ -857,41 +1146,78 @@ impl LinkIndex {
     /// Recompute every backlink from the stored links.
     pub fn relink(&mut self) {
         let names = &self.names;
-        let mut by_target: HashMap<PathBuf, Vec<Backlink>> = HashMap::new();
-        // Visit sources in a fixed order, so the list doesn't reshuffle
-        // between builds.
-        let mut sources: Vec<(&PathBuf, &SourceLinks)> = self.sources.iter().collect();
+        let mut by_target: FxHashMap<Arc<Path>, Vec<Backlink>> = FxHashMap::default();
+        // Visit only notes that actually contain links, in a fixed order so
+        // the list doesn't reshuffle between builds.
+        let mut sources: Vec<(&PathBuf, &SourceLinks)> = self
+            .sources
+            .iter()
+            .filter(|(_, entry)| !entry.links.is_empty())
+            .collect();
         sources.sort_by(|a, b| a.0.cmp(b.0));
+        let mut join_buf = PathBuf::new();
+        let mut norm_buf = PathBuf::new();
         for (source, entry) in sources {
-            add_backlinks(&mut by_target, source, &entry.links, names);
+            add_backlinks(
+                &mut by_target,
+                source,
+                &entry.links,
+                names,
+                &mut join_buf,
+                &mut norm_buf,
+            );
         }
         self.by_target = by_target;
     }
 
     /// Notes that link to `target`, ordered by note path then line.
     pub fn backlinks(&self, target: &Path) -> &[Backlink] {
+        // Fast path: exact workspace path (zero allocations).
+        if let Some(list) = self.by_target.get(target) {
+            return list.as_slice();
+        }
+        // If `target` is an exact known source path with no entry in `by_target`,
+        // it has zero backlinks; avoid normalizing and case-folding on every frame.
+        if self.sources.contains_key(target) {
+            return &[];
+        }
+        let norm: Cow<'_, Path> = if is_already_normalized(target) {
+            Cow::Borrowed(target)
+        } else {
+            Cow::Owned(normalize_path(target))
+        };
         self.names
-            .lookup(&normalize_path(target))
-            .and_then(|path| self.by_target.get(path))
+            .lookup_arc(&norm)
+            .and_then(|path| self.by_target.get(path.as_ref()))
             .map_or(&[], Vec::as_slice)
     }
 }
 
 fn add_backlinks(
-    by_target: &mut HashMap<PathBuf, Vec<Backlink>>,
+    by_target: &mut FxHashMap<Arc<Path>, Vec<Backlink>>,
     source: &Path,
     links: &[NoteLink],
     names: &NoteNames,
+    join_buf: &mut PathBuf,
+    norm_buf: &mut PathBuf,
 ) {
+    let source_parent = source.parent();
     for link in links {
-        let Some(target) = names.resolve(source, &link.target) else {
+        let Some(target) =
+            names.resolve_arc_with_scratch(source, source_parent, &link.target, join_buf, norm_buf)
+        else {
             continue;
         };
         // A note's links to itself aren't backlinks.
-        if target == source {
+        if target.as_ref() == source {
             continue;
         }
-        let list = by_target.entry(target.to_path_buf()).or_default();
+        let list = match by_target.get_mut(target.as_ref()) {
+            Some(list) => list,
+            None => by_target
+                .entry(Arc::clone(target))
+                .or_insert_with(|| Vec::with_capacity(1)),
+        };
         // One line that links to the same note more than once is listed
         // once, even with other links between. A source's links are added
         // together, so its earlier row for the line is the last one.
@@ -926,38 +1252,76 @@ pub fn build_link_index(
     force: &HashSet<PathBuf>,
     read: impl Fn(&Path) -> Option<String> + Sync,
 ) -> LinkIndex {
-    let names = NoteNames::new(notes.iter().map(PathBuf::as_path));
+    let names = Arc::new(NoteNames::new(notes.iter().map(PathBuf::as_path)));
+    let (sources, _) = scan_sources(notes, previous, force, &read);
+    LinkIndex::from_sources_shared(sources, names)
+}
+
+/// Incremental app-facing build that reuses a pre-built shared [`NoteNames`]
+/// and skips `relink()` completely when the note set and every note's links
+/// are unchanged.
+pub fn build_link_index_with_names(
+    notes: &[PathBuf],
+    previous: &LinkIndex,
+    names: Arc<NoteNames>,
+    force: &HashSet<PathBuf>,
+    read: impl Fn(&Path) -> Option<String> + Sync,
+) -> LinkIndex {
+    let (sources, any_reread) = scan_sources(notes, &previous.sources, force, &read);
+    if !any_reread
+        && Arc::ptr_eq(&previous.names, &names)
+        && sources.len() == previous.sources.len()
+    {
+        return previous.clone();
+    }
+    LinkIndex::from_sources_shared(sources, names)
+}
+
+fn scan_sources(
+    notes: &[PathBuf],
+    previous: &HashMap<PathBuf, SourceLinks>,
+    force: &HashSet<PathBuf>,
+    read: &(impl Fn(&Path) -> Option<String> + Sync),
+) -> (HashMap<PathBuf, SourceLinks>, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let any_changed = AtomicBool::new(false);
     let index_one = |path: &PathBuf| -> (PathBuf, SourceLinks) {
-        let key = normalize_path(path);
+        let key_cow: Cow<'_, Path> = if is_already_normalized(path) {
+            Cow::Borrowed(path.as_path())
+        } else {
+            Cow::Owned(normalize_path(path))
+        };
         let stamp = FileStamp::of(path);
-        if let Some(old) = previous.get(&key) {
-            if stamp.is_some() && old.stamp == stamp && !force.contains(&key) {
-                return (key, old.clone());
+        if let Some(old) = previous.get(key_cow.as_ref()) {
+            if stamp.is_some() && old.stamp == stamp && !force.contains(key_cow.as_ref()) {
+                return (key_cow.into_owned(), old.clone());
             }
         }
+        any_changed.store(true, Ordering::Relaxed);
         let links = read(path).map(|text| note_links(&text)).unwrap_or_default();
-        (
-            key,
-            SourceLinks {
-                stamp,
-                links: Arc::new(links),
-            },
-        )
+        let links = if links.is_empty() {
+            empty_links()
+        } else {
+            Arc::new(links)
+        };
+        (key_cow.into_owned(), SourceLinks { stamp, links })
     };
     let threads = INDEX_THREADS.min(notes.len().max(1));
     let chunk = notes.len().div_ceil(threads).max(1);
     let index_one = &index_one;
-    let sources: HashMap<PathBuf, SourceLinks> = std::thread::scope(|scope| {
+    let mut sources = HashMap::with_capacity(notes.len());
+    std::thread::scope(|scope| {
         let handles: Vec<_> = notes
             .chunks(chunk)
             .map(|part| scope.spawn(move || part.iter().map(index_one).collect::<Vec<_>>()))
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().unwrap_or_default())
-            .collect()
+        for handle in handles {
+            for (k, v) in handle.join().unwrap_or_default() {
+                sources.insert(k, v);
+            }
+        }
     });
-    LinkIndex::from_sources(sources, names)
+    (sources, any_changed.load(Ordering::Relaxed))
 }
 
 /// Whether a workspace file is a note whose links are indexed.
@@ -1736,10 +2100,55 @@ mod tests {
     fn one_line_linking_a_note_twice_is_one_backlink() {
         let names = names(&["/w/alpha.md", "/w/beta.md", "/w/a.md"]);
         let source = PathBuf::from("/w/a.md");
-        let mut by_target = HashMap::new();
+        let mut by_target = FxHashMap::default();
+        let mut join_buf = PathBuf::new();
+        let mut norm_buf = PathBuf::new();
         let links = note_links("Compare [[alpha]] with [[beta]], then update [[alpha]].\n");
-        add_backlinks(&mut by_target, &source, &links, &names);
+        add_backlinks(
+            &mut by_target,
+            &source,
+            &links,
+            &names,
+            &mut join_buf,
+            &mut norm_buf,
+        );
         assert_eq!(by_target[Path::new("/w/alpha.md")].len(), 1);
         assert_eq!(by_target[Path::new("/w/beta.md")].len(), 1);
+    }
+
+    #[test]
+    fn build_link_index_with_names_skips_relink_when_unchanged() {
+        let dir = std::env::temp_dir().join(format!("litemark-links-inc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.md");
+        let b = dir.join("b.md");
+        std::fs::write(&a, "[[b]]").unwrap();
+        std::fs::write(&b, "plain").unwrap();
+        let notes = vec![a.clone(), b.clone()];
+        let shared_names = Arc::new(NoteNames::new(notes.iter().map(PathBuf::as_path)));
+        let read = |p: &Path| std::fs::read_to_string(p).ok();
+
+        let first = build_link_index_with_names(
+            &notes,
+            &LinkIndex::default(),
+            Arc::clone(&shared_names),
+            &HashSet::new(),
+            read,
+        );
+        assert_eq!(first.backlinks(&b).len(), 1);
+        assert!(Arc::ptr_eq(&first.names, &shared_names));
+
+        // Second build with same names and no changed files preserves backlinks.
+        let second = build_link_index_with_names(
+            &notes,
+            &first,
+            Arc::clone(&shared_names),
+            &HashSet::new(),
+            read,
+        );
+        assert_eq!(second.backlinks(&b).len(), 1);
+        assert!(Arc::ptr_eq(&second.names, &shared_names));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
