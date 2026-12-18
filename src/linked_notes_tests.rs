@@ -271,6 +271,32 @@ fn ctrl_click_on_a_wiki_link_opens_the_note() {
 }
 
 #[std_test]
+fn wiki_links_resolve_on_a_plain_start_before_any_rescan() {
+    // Startup with no reopened tabs and no drafts: the workspace is scanned
+    // but nothing calls `refresh_workspace_ids`, only the first index build.
+    let fixture = Fixture::new("plain-start");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("", cx));
+    view.update(cx, |app, cx| {
+        app.workspace = scan_workspace_dir(&fixture.root, true).into();
+        app.start_link_index(cx);
+    });
+    cx.run_until_parked();
+    open(&view, fixture.path("projects/notes.md"), cx);
+    view.update(cx, |app, cx| {
+        let content = app.active_tab().unwrap().content.clone();
+        assert!(app.follow_wiki_link_at(content.find("the plan").unwrap(), cx));
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, _cx| {
+        assert_eq!(
+            app.active_tab().unwrap().file_path.as_deref(),
+            Some(fixture.path("projects/beta plan.md").as_path())
+        );
+    });
+}
+
+#[std_test]
 fn follow_wiki_link_ignores_code_blocks_inline_code_and_frontmatter() {
     let fixture = Fixture::new("follow-ignore");
     let doc = concat!(

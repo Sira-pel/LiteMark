@@ -115,6 +115,10 @@ impl LiteMarkApp {
             .filter(|file| is_indexed_note(file.file_type))
             .map(|file| file.path.clone())
             .collect();
+        // Take the names here too: the first build at startup comes before
+        // any rescan, and without names wiki links don't resolve and the
+        // `[[` picker can't write wiki style.
+        self.links.names = NoteNames::new(notes.iter().map(PathBuf::as_path));
         let previous = self.links.index.clone();
         if notes.is_empty() && previous.sources.is_empty() {
             self.links.running = false;
