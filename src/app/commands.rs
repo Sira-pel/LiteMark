@@ -443,12 +443,9 @@ impl LiteMarkApp {
         if self.tabs.iter().any(|t| t.id == id && t.deferred_load) {
             return;
         }
-        // Untitled quick notes (Ctrl+T) are named at save time.
-        if self
-            .tabs
-            .iter()
-            .any(|t| t.id == id && t.file_path.is_none())
-        {
+        // Untitled quick notes (Ctrl+T) and the speed test's note are named
+        // at save time.
+        if self.saves_by_naming(&id) {
             self.begin_save_naming(&id, cx);
             return;
         }

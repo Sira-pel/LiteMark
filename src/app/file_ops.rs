@@ -352,7 +352,7 @@ impl LiteMarkApp {
     pub(super) fn first_unnamed_dirty_tab(&self) -> Option<String> {
         self.tabs
             .iter()
-            .find(|tab| tab.is_modified && tab.file_path.is_none())
+            .find(|tab| tab.is_modified && self.saves_by_naming(&tab.id))
             .map(|tab| tab.id.clone())
     }
 

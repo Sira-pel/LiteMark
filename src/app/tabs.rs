@@ -20,6 +20,19 @@ pub(super) enum AsyncSave {
 }
 
 impl LiteMarkApp {
+    /// Whether saving tab `id` first asks for a name, as Save As does: an
+    /// untitled note, or the speed test's note (which lives in a temporary
+    /// folder that is deleted when its tab closes).
+    pub(super) fn saves_by_naming(&self, id: &str) -> bool {
+        self.tabs.iter().any(|tab| {
+            tab.id == id
+                && tab
+                    .file_path
+                    .as_deref()
+                    .is_none_or(crate::speed_test::is_test_note)
+        })
+    }
+
     /// Save a tab. Refuses, with an error, when another program changed or
     /// deleted the file since the tab last read or wrote it; `handle_save`
     /// checks first and asks instead.
@@ -174,6 +187,9 @@ impl LiteMarkApp {
         let Some(path) = tab.file_path.clone() else {
             return false;
         };
+        if crate::speed_test::is_test_note(&path) {
+            return false;
+        }
         let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let same_file = plan_save(
             tab.file_type,
@@ -323,14 +339,20 @@ impl LiteMarkApp {
         if tab.deferred_load {
             return Err("This note is still loading.".to_string());
         }
-        let folder = tab
+        // The speed test's note lives in a temporary folder that is deleted
+        // once its tab closes: it is saved into the workspace like an
+        // untitled note, never back into that folder.
+        let test_note = tab
             .file_path
-            .as_ref()
+            .as_deref()
+            .is_some_and(crate::speed_test::is_test_note);
+        let current = tab.file_path.as_deref().filter(|_| !test_note);
+        let folder = current
             .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
             .unwrap_or_else(|| self.workspace.folder_path.clone());
         let planned = plan_save(
             tab.file_type,
-            tab.file_path.as_deref(),
+            current,
             &tab.title,
             &folder,
             |name| folder.join(name).exists(),
@@ -369,6 +391,10 @@ impl LiteMarkApp {
             }
         }
         self.record_disk_version(id);
+        if test_note {
+            // The note is in the workspace now: its run folder can go.
+            self.sweep_speed_note();
+        }
         // Saving on close or overwriting a conflict can change backlinks
         // even when the workspace tree itself hasn't changed.
         self.links.note_saved(&saved_path);
