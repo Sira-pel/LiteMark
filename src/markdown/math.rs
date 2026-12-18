@@ -21,6 +21,13 @@ pub const MAX_FORMULA_BYTES: usize = 2000;
 /// crash the app. A formula that would be bigger is drawn smaller to fit.
 pub const MAX_RASTER_SIDE: u32 = 8192;
 
+/// Most pixels a formula's picture may have, in device pixels: 4096 x 4096,
+/// 64 MB as RGBA. The side limit alone still lets a square formula such as
+/// `\rule{300em}{300em}` make a 8190 x 8190 picture (about 268 MB, plus the
+/// copies made while it is drawn and decoded). A formula that would have
+/// more is drawn smaller to fit, within [`MIN_RASTER_FIT`].
+pub const MAX_RASTER_PIXELS: u64 = 4096 * 4096;
+
 /// How far a formula may be shrunk to fit [`MAX_RASTER_SIDE`], as a share
 /// of the size asked for. Smaller than this it would be unreadable, so it is
 /// an error instead and the editor shows its source.
@@ -139,9 +146,10 @@ pub fn lone_display_formula(line: &str) -> Option<&str> {
 }
 
 /// The pixels per em to draw a formula `width_em` by `height_em` at, so
-/// that neither side is wider than [`MAX_RASTER_SIDE`]: `px_per_em` itself
-/// when it fits, else smaller, or an error when it would have to shrink
-/// below [`MIN_RASTER_FIT`] of `px_per_em`.
+/// that neither side is wider than [`MAX_RASTER_SIDE`] and the picture has
+/// at most [`MAX_RASTER_PIXELS`]: `px_per_em` itself when it fits, else
+/// smaller, or an error when it would have to shrink below
+/// [`MIN_RASTER_FIT`] of `px_per_em`.
 fn fit_font_size(px_per_em: f32, width_em: f32, height_em: f32) -> Result<f32, MathError> {
     // RaTeX rounds each side up to a whole pixel; keep a pixel to spare.
     let limit = (MAX_RASTER_SIDE - 2) as f32;
@@ -149,10 +157,20 @@ fn fit_font_size(px_per_em: f32, width_em: f32, height_em: f32) -> Result<f32, M
     if !longest.is_finite() {
         return Err(MathError("Formula is too big to draw".into()));
     }
-    if longest <= limit {
+    let mut fitted = px_per_em;
+    if longest > limit {
+        fitted = px_per_em * (limit / longest);
+    }
+    // Count the spare pixels in the area too; the 1% margin covers RaTeX
+    // rounding each side up, which shrinking doesn't scale down.
+    let area = (width_em * fitted + 2.0) * (height_em * fitted + 2.0);
+    let max_area = MAX_RASTER_PIXELS as f32;
+    if area > max_area {
+        fitted *= (max_area / area).sqrt() * 0.99;
+    }
+    if fitted == px_per_em {
         return Ok(px_per_em);
     }
-    let fitted = px_per_em * (limit / longest);
     if fitted < px_per_em * MIN_RASTER_FIT || fitted < 4.0 {
         return Err(MathError("Formula is too big to draw".into()));
     }
@@ -445,6 +463,12 @@ mod tests {
                             raster.width,
                             raster.height
                         );
+                        assert!(
+                            u64::from(raster.width) * u64::from(raster.height) <= MAX_RASTER_PIXELS,
+                            "{latex} at {px_per_em}: {}x{} has too many pixels",
+                            raster.width,
+                            raster.height
+                        );
                         assert_eq!(
                             raster.rgba.len(),
                             (raster.width * raster.height * 4) as usize
@@ -472,6 +496,14 @@ mod tests {
         assert!(fit_font_size(20.0, 2000.0, 1.0).is_err());
         assert!(fit_font_size(20.0, 1.0, 2000.0).is_err());
         assert!(fit_font_size(20.0, f32::INFINITY, 1.0).is_err());
+        // Square: 300em x 300em at 27 px/em fits the side limit (8100 px)
+        // but is 65.6 M pixels, so it is drawn at about half size.
+        let fitted = fit_font_size(27.0, 300.0, 300.0).unwrap();
+        assert!(fitted < 27.0);
+        let side = 300.0 * fitted + 2.0;
+        assert!(side * side <= MAX_RASTER_PIXELS as f32);
+        // Bigger still: it would have to shrink past half size, so refused.
+        assert!(fit_font_size(35.2, 300.0, 300.0).is_err());
     }
 
     /// Random edits of the samples (a fixed seed, so a failure repeats):
