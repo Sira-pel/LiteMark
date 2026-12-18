@@ -40,8 +40,10 @@ const LINE_COLOR_MAX: usize = 16 * 1024;
 /// A line longer than this gets a checkpoint after it and keeps its spans
 /// across frames, so it is lexed once until an edit at or above it.
 const LONG_LINE: usize = 1024;
-/// Most long lines whose spans are kept, and most spans kept in all (~1.5 MiB max).
-const LONG_LINES_MAX: usize = 32;
+/// Most long lines whose spans are kept, and most spans kept in all (~1.5 MiB
+/// max). The line count stays above what one screen can show: with fewer kept
+/// lines than visible ones, every frame lexes all of them again.
+const LONG_LINES_MAX: usize = 128;
 const LONG_SPANS_MAX: usize = 128 * 1024;
 
 /// The part of a line that is lexed: all of it, or its first
