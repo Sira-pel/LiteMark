@@ -350,13 +350,9 @@ impl LiteMarkApp {
         let folder = current
             .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
             .unwrap_or_else(|| self.workspace.folder_path.clone());
-        let planned = plan_save(
-            tab.file_type,
-            current,
-            &tab.title,
-            &folder,
-            |name| folder.join(name).exists(),
-        )?;
+        let planned = plan_save(tab.file_type, current, &tab.title, &folder, |name| {
+            folder.join(name).exists()
+        })?;
         let content = tab.file_text();
         let previous_path = tab.file_path.clone();
         let saved_path = if planned.path.exists() {

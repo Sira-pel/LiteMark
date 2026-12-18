@@ -309,7 +309,9 @@ fn saving_the_test_note_asks_for_a_name_and_saves_into_the_workspace() {
     let (view, cx) = cx.add_window_view(|_window, cx| test_app("# Mine\n", 200_000, "save", cx));
     let mut cx = cx.clone();
     let workspace = test_base("save-workspace");
-    view.update(&mut cx, |app, _| app.workspace.folder_path = workspace.clone());
+    view.update(&mut cx, |app, _| {
+        app.workspace.folder_path = workspace.clone()
+    });
     redraw(&mut cx);
     view.update(&mut cx, |app, cx| app.start_speed_test(false, cx));
     let note = wait_for_note(&view, &mut cx);
@@ -331,7 +333,10 @@ fn saving_the_test_note_asks_for_a_name_and_saves_into_the_workspace() {
         assert_eq!(app.save_as_tab.as_deref(), Some(id.as_str()));
         assert!(app.active_tab().expect("tab").is_modified);
     });
-    assert_eq!(std::fs::read_to_string(&note).expect("test note"), generated);
+    assert_eq!(
+        std::fs::read_to_string(&note).expect("test note"),
+        generated
+    );
 
     // Naming it saves into the workspace, and the run folder goes.
     view.update(&mut cx, |app, cx| {
@@ -354,7 +359,10 @@ fn saving_the_test_note_asks_for_a_name_and_saves_into_the_workspace() {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(!note.parent().expect("run folder").exists(), "the run folder stayed");
+    assert!(
+        !note.parent().expect("run folder").exists(),
+        "the run folder stayed"
+    );
 
     let base = view.read_with(&cx, |app, _| app.speed_note_base.clone());
     let _ = std::fs::remove_dir_all(base);
