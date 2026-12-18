@@ -568,12 +568,17 @@ impl LiteMarkApp {
                 .iter()
                 .filter(|tab| tab.file_type != FileType::Pdf)
                 .filter_map(|tab| tab.file_path.as_ref())
+                // The speed test's note is never reopened or listed as recent.
+                .filter(|path| !crate::speed_test::is_test_note(path))
         };
         // Runs every frame: compare in place and only allocate on a change.
         let open_changed = !open_paths().eq(self.settings.open_tabs.iter());
         let new_open: Option<Vec<PathBuf>> = open_changed.then(|| open_paths().cloned().collect());
         let (active_changed, new_active, recent_changed, new_recent) = {
-            let active_path = self.active_tab().and_then(|tab| tab.file_path.as_deref());
+            let active_path = self
+                .active_tab()
+                .and_then(|tab| tab.file_path.as_deref())
+                .filter(|path| !crate::speed_test::is_test_note(path));
             let open: &[PathBuf] = new_open.as_deref().unwrap_or(&self.settings.open_tabs);
             let target_active =
                 active_path.filter(|p| open.iter().any(|entry| entry.as_path() == *p));

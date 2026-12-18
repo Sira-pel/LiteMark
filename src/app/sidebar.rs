@@ -574,7 +574,11 @@ impl LiteMarkApp {
             self.prompt_modal_data(prompt).2.len()
         } else if self.show_pdf_modal || self.sidebar_menu.is_some() {
             2
-        } else if self.show_about_modal || self.show_shortcuts_modal || self.show_pdf_export_modal {
+        } else if self.show_about_modal
+            || self.show_shortcuts_modal
+            || self.show_pdf_export_modal
+            || self.speed_report.is_some()
+        {
             1
         } else {
             0
