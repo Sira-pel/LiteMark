@@ -1035,7 +1035,10 @@ fn js_regex_may_start(b: &[u8], i: usize) -> bool {
         j -= 1;
     }
     let Some(&prev) = j.checked_sub(1).and_then(|p| b.get(p)) else {
-        return true;
+        // First on the line: `/ b` continues a division from the line
+        // before (a regex rarely starts with a space), while `/re/` is a
+        // regex.
+        return !b.get(i + 1).copied().is_some_and(is_space);
     };
     if is_name_char(prev) || prev == b'$' {
         let mut start = j;
@@ -2864,6 +2867,23 @@ mod tests {
             // A `/` with no closing one on the line is no regex either.
             let shown = show(lang, &["x = / 2", "/* c */ y"]);
             assert!(shown.contains(&"com:/* c */".to_string()), "{shown:?}");
+            // A line that goes on dividing, `/ b`, opens no regex either, so
+            // a block comment after it still opens.
+            let shown = show(
+                lang,
+                &[
+                    "const avg = total",
+                    "  / count /* per item",
+                    "  */ ;",
+                    "let z = 1;",
+                ],
+            );
+            assert!(shown.contains(&"com:/* per item".to_string()), "{shown:?}");
+            assert!(shown.contains(&"kw:let".to_string()), "{shown:?}");
+            assert!(!shown.iter().any(|s| s.starts_with("str:")), "{shown:?}");
+            // A regex first on the line still is one.
+            let shown = show(lang, &["/ab/.test(s) && f();"]);
+            assert_eq!(shown[0], "str:/ab/", "{shown:?}");
         }
     }
 
