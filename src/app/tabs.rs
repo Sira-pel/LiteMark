@@ -33,6 +33,74 @@ impl LiteMarkApp {
         })
     }
 
+    /// For the first save of a note that is saved by naming (see
+    /// [`Self::saves_by_naming`]) at `new_path`: the edits that keep the
+    /// links written in it, from the workspace folder as the `[[` picker
+    /// writes them in an untitled note, pointing at the same notes.
+    pub(super) fn relinks_for_save(
+        &self,
+        id: &str,
+        new_path: &Path,
+    ) -> Vec<(std::ops::Range<usize>, String)> {
+        if !self.saves_by_naming(id) {
+            return Vec::new();
+        }
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return Vec::new();
+        };
+        if !tab.file_type.supports_markdown_features() {
+            return Vec::new();
+        }
+        let old = tab
+            .file_path
+            .clone()
+            .unwrap_or_else(|| self.workspace.folder_path.join("untitled.md"));
+        crate::model::note_links::relink_edits(&tab.content, &old, new_path, self.links.names())
+    }
+
+    /// Tab `id`'s file text with `edits` (from [`Self::relinks_for_save`])
+    /// made, for writing before the tab itself takes them.
+    pub(super) fn file_text_with(
+        &self,
+        id: &str,
+        edits: &[(std::ops::Range<usize>, String)],
+    ) -> String {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return String::new();
+        };
+        let text = tab.file_text();
+        let shift = text.len() - tab.content.len();
+        let mut out = String::with_capacity(text.len() + 64);
+        let mut at = 0;
+        for (range, new) in edits {
+            out.push_str(&text[at..range.start + shift]);
+            out.push_str(new);
+            at = range.end + shift;
+        }
+        out.push_str(&text[at..]);
+        out
+    }
+
+    /// Makes `edits` in tab `id` once the text holding them is saved.
+    pub(super) fn take_relinks(&mut self, id: &str, edits: &[(std::ops::Range<usize>, String)]) {
+        if edits.is_empty() {
+            return;
+        }
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        let caret = tab.caret.range.end;
+        let mut moved = caret;
+        for (range, new) in edits.iter().rev() {
+            tab.edit(range.clone(), new);
+            if range.end <= caret {
+                moved = moved + new.len() - range.len();
+            }
+        }
+        tab.caret.move_to(moved);
+        tab.refresh_cursor();
+    }
+
     /// Save a tab. Refuses, with an error, when another program changed or
     /// deleted the file since the tab last read or wrote it; `handle_save`
     /// checks first and asks instead.
@@ -353,8 +421,10 @@ impl LiteMarkApp {
         let planned = plan_save(tab.file_type, current, &tab.title, &folder, |name| {
             folder.join(name).exists()
         })?;
-        let content = tab.file_text();
         let previous_path = tab.file_path.clone();
+        // Links written in an untitled note point from the workspace folder.
+        let relinks = self.relinks_for_save(id, &planned.path);
+        let content = self.file_text_with(id, &relinks);
         let saved_path = if planned.path.exists() {
             atomic_save(&planned.path, &content)
                 .map_err(|err| format!("Couldn't save {}: {err}", planned.path.display()))?;
@@ -377,6 +447,7 @@ impl LiteMarkApp {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or(planned.title);
+        self.take_relinks(id, &relinks);
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.file_path = Some(saved_path.clone());
             tab.title = saved_title;

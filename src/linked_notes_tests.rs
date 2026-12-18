@@ -276,6 +276,47 @@ fn the_picker_gives_the_keys_back_on_a_closing_bracket_or_no_match() {
 }
 
 #[std_test]
+fn a_link_picked_in_an_untitled_note_still_works_once_saved_in_a_subfolder() {
+    let fixture = Fixture::new("untitled");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    view.update(cx, |app, cx| {
+        app.handle_new_tab();
+        let id = app.active_tab_id.clone();
+        assert!(app.active_tab().unwrap().file_path.is_none());
+        type_at_end(app, "See [[]]", 2);
+        app.maybe_start_note_link(cx);
+        app.quick_open_query_changed("bplan".into(), cx);
+        app.quick_open_activate(None, cx);
+        assert_eq!(
+            app.active_tab().unwrap().content,
+            "See [beta plan](projects/beta%20plan.md)"
+        );
+
+        // Save As into `projects/`: what is written, and the note after it,
+        // link from there.
+        let new_path = fixture.path("projects/today.md");
+        let relinks = app.relinks_for_save(&id, &new_path);
+        assert_eq!(
+            app.file_text_with(&id, &relinks),
+            "See [beta plan](beta%20plan.md)"
+        );
+        app.take_relinks(&id, &relinks);
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.content, "See [beta plan](beta%20plan.md)");
+        assert_eq!(tab.caret.range.end, tab.content.len());
+    });
+    // A note with a name keeps its links as written.
+    open(&view, fixture.path("inbox.md"), cx);
+    view.update(cx, |app, _cx| {
+        let id = app.active_tab_id.clone();
+        assert!(app
+            .relinks_for_save(&id, &fixture.path("projects/copy.md"))
+            .is_empty());
+    });
+}
+
+#[std_test]
 fn brackets_in_code_do_not_open_the_picker() {
     let fixture = Fixture::new("code");
     let mut cx = TestAppContext::single();
