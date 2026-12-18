@@ -1,6 +1,8 @@
 //! The note outline on the editor's right edge: a strip of short lines, one
 //! per heading, that opens into a card listing them.
 
+use super::primitives::render_icon;
+use crate::model::note_links::LinkIndex;
 use crate::model::outline::{strip_sample, OutlineEntry};
 use crate::theme::Theme;
 use gpui::prelude::*;
@@ -22,11 +24,25 @@ const STRIP_PITCH: f32 = 10.0;
 const STRIP_MAX_LINES: usize = 40;
 const OUTLINE_ROW_H: f32 = 30.0;
 const OUTLINE_HEADER_H: f32 = 36.0;
+const BACKLINK_ROW_H: f32 = 46.0;
+const BACKLINK_HEADER_H: f32 = 30.0;
 
 type HoverFn = Box<dyn Fn(bool, &mut Window, &mut App)>;
 type OpenFn = Box<dyn Fn(&mut Window, &mut App)>;
 type JumpFn = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type TitleFn = std::rc::Rc<dyn Fn(OutlineEntry, &App) -> SharedString>;
+type BacklinkFn = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// The notes that link to the open note, read from the link index only for
+/// the rows on screen.
+pub struct BacklinksProps {
+    pub index: std::sync::Arc<LinkIndex>,
+    /// The open note's path.
+    pub target: std::path::PathBuf,
+    pub count: usize,
+    /// A backlink was clicked: its position in the list.
+    pub on_open: BacklinkFn,
+}
 
 pub struct OutlineProps {
     pub items: std::sync::Arc<Vec<OutlineEntry>>,
@@ -47,6 +63,8 @@ pub struct OutlineProps {
     pub on_close: OpenFn,
     /// A heading was clicked: byte offset of its line.
     pub on_jump: JumpFn,
+    /// "Linked from": notes that link here. `None` when there are none.
+    pub backlinks: Option<BacklinksProps>,
 }
 
 /// Card width: as wide as the longest heading needs, up to a cap that
@@ -85,10 +103,22 @@ pub fn render_outline(props: OutlineProps, theme: &Theme) -> impl IntoElement {
         .top(px(OUTLINE_EDGE))
         .on_hover(move |hovered, window, cx| on_hover(*hovered, window, cx));
     if props.expanded {
-        let card_w = card_width(area_w, props.max_chars);
+        let backlink_count = props.backlinks.as_ref().map_or(0, |b| b.count);
+        let card_w = if backlink_count > 0 {
+            // Room for a note name and a line of text around the link.
+            card_width(area_w, props.max_chars.max(26))
+        } else {
+            card_width(area_w, props.max_chars)
+        };
         let max_h = (area - 2.0 * OUTLINE_EDGE).max(80.0);
-        let list_h = (props.items.len() as f32 * OUTLINE_ROW_H)
-            .min((max_h - OUTLINE_HEADER_H).max(OUTLINE_ROW_H));
+        let room = (max_h - OUTLINE_HEADER_H).max(OUTLINE_ROW_H);
+        let (list_h, backlinks_h) = split_heights(
+            room,
+            props.items.len() as f32 * OUTLINE_ROW_H,
+            (backlink_count > 0)
+                .then_some(BACKLINK_HEADER_H + backlink_count as f32 * BACKLINK_ROW_H),
+        );
+        let backlinks = props.backlinks;
         let items = props.items.clone();
         let resolve_title = props.resolve_title.clone();
         let current_ix = props.current;
@@ -128,7 +158,11 @@ pub fn render_outline(props: OutlineProps, theme: &Theme) -> impl IntoElement {
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_muted)
-                                .child("Outline"),
+                                .child(if props.items.is_empty() {
+                                    "Linked notes"
+                                } else {
+                                    "Outline"
+                                }),
                         )
                         .child(
                             div()
@@ -197,7 +231,10 @@ pub fn render_outline(props: OutlineProps, theme: &Theme) -> impl IntoElement {
                     .h(px(list_h))
                     .px(px(4.0))
                     .pb(px(6.0)),
-                ),
+                )
+                .when_some(backlinks.filter(|_| backlinks_h > 0.0), |card, b| {
+                    card.child(render_backlinks(b, backlinks_h, theme))
+                }),
         )
     } else {
         // Lines that fit under the top edge, never more than the cap.
@@ -207,6 +244,7 @@ pub fn render_outline(props: OutlineProps, theme: &Theme) -> impl IntoElement {
             .min(STRIP_MAX_LINES);
         let lines = strip_sample(props.items.len(), cap, props.current);
         let on_open = props.on_open;
+        let backlink_count = props.backlinks.as_ref().map_or(0, |b| b.count);
         let widths: Vec<f32> = lines
             .iter()
             .map(|(index, _)| strip_width(props.items[*index].level))
@@ -239,5 +277,155 @@ pub fn render_outline(props: OutlineProps, theme: &Theme) -> impl IntoElement {
                         theme.border_block
                     })
             }))
+            // A link mark with the number of notes that link here.
+            .when(backlink_count > 0, |strip| {
+                strip.child(
+                    div()
+                        .id("outline-strip-backlinks")
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .mt(px(4.0))
+                        .text_size(px(10.5))
+                        .font_family(Theme::FONT_MONO)
+                        .text_color(theme.text_faint)
+                        .child(render_icon("link", 11.0, theme.text_faint))
+                        .child(backlink_count.min(99).to_string()),
+                )
+            })
+    }
+}
+
+/// Heights of the headings list and the backlinks section inside `room`.
+/// With both, each gets what it needs when that fits; otherwise the
+/// backlinks get up to half, and more when the headings need less.
+fn split_heights(room: f32, headings: f32, backlinks: Option<f32>) -> (f32, f32) {
+    let Some(backlinks) = backlinks else {
+        return (headings.min(room), 0.0);
+    };
+    if headings + backlinks <= room {
+        return (headings, backlinks);
+    }
+    let min_backlinks = (BACKLINK_HEADER_H + BACKLINK_ROW_H).min(backlinks);
+    let half = (room / 2.0).max(min_backlinks);
+    let backlinks_h = backlinks.min(half.max(room - headings)).min(room);
+    ((room - backlinks_h).max(0.0).min(headings), backlinks_h)
+}
+
+/// "Linked from": one row per link, with the note's name and the words
+/// around the link.
+fn render_backlinks(props: BacklinksProps, height: f32, theme: &Theme) -> impl IntoElement {
+    let BacklinksProps {
+        index,
+        target,
+        count,
+        on_open,
+    } = props;
+    let row_hover = theme.outline_hover;
+    let row_text = theme.row_text;
+    let text_faint = theme.text_faint;
+    let list_h = (height - BACKLINK_HEADER_H).max(0.0);
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .child(
+            div()
+                .h(px(BACKLINK_HEADER_H))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(12.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child(render_icon("link", 12.0, theme.text_muted))
+                .child("Linked from")
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_family(Theme::FONT_MONO)
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.text_faint)
+                        .child(count.to_string()),
+                ),
+        )
+        .child(
+            uniform_list("backlinks-list", count, move |range, _window, _cx| {
+                let links = index.backlinks(&target);
+                range
+                    .filter_map(|i| {
+                        let link = links.get(i)?;
+                        let name = link
+                            .source
+                            .file_stem()
+                            .map(|stem| stem.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let on_open = on_open.clone();
+                        Some(
+                            div()
+                                .id(("backlink-row", i))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap(px(1.0))
+                                .w_full()
+                                .h(px(BACKLINK_ROW_H))
+                                .flex_none()
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(row_hover))
+                                .on_click(move |_, window, cx| on_open(i, window, cx))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(row_text)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.0))
+                                        .text_color(text_faint)
+                                        .child(link.snippet.clone()),
+                                ),
+                        )
+                    })
+                    .collect()
+            })
+            .h(px(list_h))
+            .px(px(4.0))
+            .pb(px(6.0)),
+        )
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use ::core::prelude::v1::test as std_test;
+
+    #[std_test]
+    fn both_fit() {
+        assert_eq!(split_heights(500.0, 90.0, Some(122.0)), (90.0, 122.0));
+    }
+
+    #[std_test]
+    fn no_backlinks_keeps_the_headings_list() {
+        assert_eq!(split_heights(100.0, 300.0, None), (100.0, 0.0));
+    }
+
+    #[std_test]
+    fn crowded_card_shares_the_room() {
+        let (headings, backlinks) = split_heights(400.0, 900.0, Some(1000.0));
+        assert_eq!(headings + backlinks, 400.0);
+        assert_eq!(backlinks, 200.0);
+        // Few headings leave the rest to the backlinks.
+        let (headings, backlinks) = split_heights(400.0, 60.0, Some(1000.0));
+        assert_eq!((headings, backlinks), (60.0, 340.0));
     }
 }

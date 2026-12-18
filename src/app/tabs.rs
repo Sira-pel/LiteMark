@@ -248,6 +248,7 @@ impl LiteMarkApp {
                     }
                     self.show_toast(format!("Saved {title}"), cx);
                 }
+                self.links.note_saved(path);
             }
             AsyncSave::Conflict(deleted) => {
                 if still_there {
@@ -368,6 +369,9 @@ impl LiteMarkApp {
             }
         }
         self.record_disk_version(id);
+        // Saving on close or overwriting a conflict can change backlinks
+        // even when the workspace tree itself hasn't changed.
+        self.links.note_saved(&saved_path);
         // Re-saving a file the sidebar already lists changes nothing in the
         // tree, so skip rescanning the workspace on every Ctrl+S.
         let listed = previous_path.as_ref() == Some(&saved_path)

@@ -1183,6 +1183,7 @@ impl LiteMarkApp {
             .unwrap_or_default();
         match atomic_save(&path, &content) {
             Ok(()) => {
+                self.links.note_saved(&path);
                 let mut type_changed = false;
                 if let Some(tab) = self.active_tab_mut() {
                     tab.file_path = Some(path.clone());
