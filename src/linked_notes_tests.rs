@@ -279,6 +279,9 @@ fn wiki_links_resolve_on_a_plain_start_before_any_rescan() {
     let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("", cx));
     view.update(cx, |app, cx| {
         app.workspace = scan_workspace_dir(&fixture.root, true).into();
+        // As `new()` leaves it: the workspace scanned, the link state fresh,
+        // so the first frame's build is the only thing that runs.
+        app.links = Default::default();
         app.start_link_index(cx);
     });
     cx.run_until_parked();
