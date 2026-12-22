@@ -18,6 +18,16 @@ impl LiteMarkApp {
         }
     }
 
+    /// Show a folder LiteMark was started with in the sidebar.
+    pub fn open_folder(&mut self, folder: PathBuf) {
+        self.show_sidebar = true;
+        if folder == self.workspace.folder_path {
+            self.request_rescan();
+        } else {
+            self.apply_workspace_switch(folder, None);
+        }
+    }
+
     /// Path of the active note if it is a text note stored inside the
     /// current workspace (the only kind that can be copied to a new one).
     pub(super) fn migratable_note_path(&self) -> Option<PathBuf> {
