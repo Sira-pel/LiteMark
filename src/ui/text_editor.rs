@@ -2910,6 +2910,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        self.note_image_cache
+            .update(cx, |cache, _| cache.begin_frame());
         let base_font = font(self.font_family.clone());
         let mono_font = font(self.mono_font_family.clone());
         let char_width = {

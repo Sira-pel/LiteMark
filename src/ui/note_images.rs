@@ -173,6 +173,12 @@ impl ImageSizeCache {
 /// Default decoded-pixel budget for [`NoteImageCache`] (64 MiB of BGRA frames).
 pub const DEFAULT_IMAGE_CACHE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
+/// Decoded pixels all pictures on screen share. Each GIF, WebP or SVG may take
+/// half of what the others leave, so there is always some left for the next.
+const ON_SCREEN_BYTES: u64 = 384 * 1024 * 1024;
+/// What a picture may take when the others leave less.
+const MIN_PICTURE_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
     path: PathBuf,
@@ -189,9 +195,9 @@ struct CacheEntry {
     state: CacheEntryState,
     bytes: usize,
     last_used: u64,
-    /// Editor frame ([`NoteImageCache::record_tab_paths`]) this entry was last
-    /// drawn in. Entries drawn in the current or previous frame are on screen
-    /// and never evicted for budget.
+    /// Editor frame ([`NoteImageCache::begin_frame`]) this entry was last drawn
+    /// in. Entries drawn in the current or previous frame are on screen and
+    /// never evicted for budget.
     last_frame: u64,
 }
 
@@ -208,8 +214,11 @@ pub struct NoteImageCache {
     budget_bytes: usize,
     tick: u64,
     next_load_gen: u64,
-    /// Bumped once per editor frame by [`Self::record_tab_paths`].
+    /// Bumped once per editor frame by [`Self::begin_frame`].
     frame: u64,
+    /// Held while a GIF, WebP or SVG decodes. Each can need far more memory
+    /// than it keeps, so they take turns.
+    decode_turn: Arc<futures::lock::Mutex<()>>,
     /// Local image paths each open tab's note references, as last painted.
     /// A cached picture stays while any open tab references it.
     tab_paths: HashMap<String, HashSet<PathBuf>>,
@@ -268,6 +277,7 @@ impl NoteImageCache {
             tick: 0,
             next_load_gen: 0,
             frame: 0,
+            decode_turn: Default::default(),
             tab_paths: HashMap::new(),
         });
         cx.observe_release(&entity, |cache, cx| {
@@ -280,6 +290,11 @@ impl NoteImageCache {
     fn bump_tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.tick
+    }
+
+    /// Called when the editor starts to draw a frame.
+    pub fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
     }
 
     /// Drawn in the current or the previous editor frame.
@@ -331,17 +346,36 @@ impl NoteImageCache {
             },
         );
 
-        let path_owned = path.to_path_buf();
-        let bg_task = cx
-            .background_executor()
-            .spawn(async move { decode_picture(&path_owned, max_dim) });
-
+        let turn = (!is_static_raster_path(path)).then(|| self.decode_turn.clone());
         let fallback = self.fallback_size(&key, now);
         let cache_weak = cx.entity().downgrade();
         let view = window.current_view();
         window
             .spawn(cx, async move |cx| {
-                let result = bg_task.await;
+                // Kept until the picture is stored, so the next one sees what
+                // this one took.
+                let mut max_bytes = Some(MIN_PICTURE_BYTES);
+                let _turn = match &turn {
+                    Some(turn) => {
+                        let held = turn.lock().await;
+                        let room = cx.update(|window, cx| {
+                            cache_weak.update(cx, |cache, cx| {
+                                cache.start_decode(&key, load_gen, Some(window), cx)
+                            })
+                        });
+                        max_bytes = room.ok().and_then(|room| room.ok()).flatten();
+                        Some(held)
+                    }
+                    None => None,
+                };
+                let Some(max_bytes) = max_bytes else {
+                    return;
+                };
+                let path = key.path.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { decode_picture(&path, max_dim, max_bytes) })
+                    .await;
                 let _ = cx.update(|window, cx| {
                     let _ = cache_weak.update(cx, |cache, cx| {
                         cache.finish_load(&key, load_gen, result, Some(window), cx);
@@ -377,6 +411,39 @@ impl NoteImageCache {
             CacheEntryState::Loaded(res) => Some(res.clone()),
             CacheEntryState::Loading { .. } => None,
         }
+    }
+
+    /// Make room for a GIF, WebP or SVG whose turn it is, and return the bytes
+    /// it may take. `None` when it is no longer wanted or no longer drawn; then
+    /// it loads again once it is.
+    fn start_decode(
+        &mut self,
+        key: &CacheKey,
+        load_gen: u64,
+        window: Option<&mut Window>,
+        cx: &mut App,
+    ) -> Option<u64> {
+        let entry = self.entries.get(key)?;
+        if !matches!(entry.state, CacheEntryState::Loading { load_gen: cur } if cur == load_gen) {
+            return None;
+        }
+        if !self.on_screen(entry) {
+            self.entries.remove(key);
+            return None;
+        }
+        // Between frames, all that is on screen was drawn in the latest one.
+        // Don't count what was on screen before a jump to another place.
+        let frame = self.frame;
+        if self.total_bytes > self.budget_bytes {
+            self.remove_where(
+                |_, e| e.last_frame != frame && matches!(e.state, CacheEntryState::Loaded(_)),
+                window,
+                cx,
+            );
+        }
+        let used = self.entries.values().filter(|e| e.last_frame == frame);
+        let used: u64 = used.map(|e| e.bytes as u64).sum();
+        Some((ON_SCREEN_BYTES.saturating_sub(used) / 2).max(MIN_PICTURE_BYTES))
     }
 
     fn finish_load(
@@ -471,9 +538,9 @@ impl NoteImageCache {
     }
 
     /// Called once per editor frame with the local image paths the painted
-    /// tab's note references. Starts a new frame, releases sizes of a picture
-    /// that a newer size replaced on screen, and, once usage passes half the
-    /// budget, drops pictures no open tab references any more.
+    /// tab's note references. Releases sizes of a picture that a newer size
+    /// replaced on screen, and, once usage passes half the budget, drops
+    /// pictures no open tab references any more.
     pub fn record_tab_paths(
         &mut self,
         tab_id: &str,
@@ -484,7 +551,6 @@ impl NoteImageCache {
         if self.tab_paths.get(tab_id) != Some(paths) {
             self.tab_paths.insert(tab_id.to_string(), paths.clone());
         }
-        self.frame = self.frame.wrapping_add(1);
 
         // A size not drawn for two frames while another size of the same
         // picture is on screen was superseded (resize / zoom): release it.
@@ -1350,9 +1416,9 @@ mod tests {
                 max_dim: 256,
             },
         );
-        let r1 = decode_picture(&p1, 256);
-        let r2 = decode_picture(&p2, 256);
-        let r3 = decode_picture(&p3, 256);
+        let r1 = decode_picture(&p1, 256, MIN_PICTURE_BYTES);
+        let r2 = decode_picture(&p2, 256, MIN_PICTURE_BYTES);
+        let r3 = decode_picture(&p3, 256, MIN_PICTURE_BYTES);
         cx.update(|cx| {
             cache.update(cx, |c, cx| {
                 // Nothing here was drawn recently, so all of it is evictable.
@@ -1410,7 +1476,7 @@ mod tests {
     /// Fills `cache` with one decoded 32x32 (4096-byte) entry per key, last
     /// drawn in `frame`.
     fn put_loaded(c: &mut NoteImageCache, key: &CacheKey, frame: u64, cx: &mut App) {
-        let r = decode_picture(&key.path, 256);
+        let r = decode_picture(&key.path, 256, MIN_PICTURE_BYTES);
         c.next_load_gen += 1;
         let g = c.next_load_gen;
         let t = c.bump_tick();
@@ -1472,6 +1538,60 @@ mod tests {
     }
 
     #[test]
+    fn animations_on_screen_share_one_limit() {
+        const MB: usize = 1024 * 1024;
+        let cx = gpui::TestAppContext::single();
+        let cache = cx.update(|cx| NoteImageCache::with_budget(64 * MB, cx));
+        cx.update(|cx| {
+            cache.update(cx, |c, cx| {
+                let put = |c: &mut NoteImageCache, name: &str| {
+                    let key = CacheKey {
+                        path: name.into(),
+                        max_dim: MAX_RASTER_DIM,
+                    };
+                    let entry = CacheEntry {
+                        state: CacheEntryState::Loading { load_gen: 1 },
+                        bytes: 0,
+                        last_used: 0,
+                        last_frame: c.frame,
+                    };
+                    c.entries.insert(key.clone(), entry);
+                    key
+                };
+                // Every GIF takes all it is given.
+                let load = |c: &mut NoteImageCache, name: &str, cx: &mut App| {
+                    let key = put(c, name);
+                    let room = c.start_decode(&key, 1, None, cx).unwrap() as usize;
+                    let entry = c.entries.get_mut(&key).unwrap();
+                    entry.state = CacheEntryState::Loaded(Err(ImageCacheError::Asset("".into())));
+                    entry.bytes = room;
+                    c.total_bytes += room;
+                    room / MB
+                };
+                c.begin_frame();
+                let rooms = ["a", "b", "c", "d"].map(|name| load(c, name, cx));
+                assert_eq!(rooms, [192, 96, 48, 24]);
+                for i in 0..5 {
+                    load(c, &format!("more {i}"), cx);
+                }
+                assert!(c.total_bytes() <= 400 * MB);
+
+                // After a jump, what was on screen before is let go.
+                c.begin_frame();
+                assert_eq!(load(c, "e", cx), 192);
+                assert_eq!(c.entry_count(), 1);
+
+                // Scrolled away before its turn came.
+                let late = put(c, "late");
+                c.begin_frame();
+                c.begin_frame();
+                assert!(c.start_decode(&late, 1, None, cx).is_none());
+                assert!(!c.entries.contains_key(&late));
+            });
+        });
+    }
+
+    #[test]
     fn a_new_size_shows_the_old_size_until_it_loads_then_replaces_it() {
         let (dir, p) = png_fixture("resize", &["a.png"]);
         let cx = gpui::TestAppContext::single();
@@ -1506,11 +1626,12 @@ mod tests {
 
                 // The big size lands and is drawn; the small one stops being
                 // drawn and is released two frames later.
-                let r = decode_picture(&big.path, 1024);
+                let r = decode_picture(&big.path, 1024, MIN_PICTURE_BYTES);
                 c.finish_load(&big, 99, r, None, cx);
                 let live: HashSet<PathBuf> = [p[0].clone()].into_iter().collect();
                 for frame in 2..=4 {
                     c.entries.get_mut(&big).unwrap().last_frame = frame;
+                    c.begin_frame();
                     c.record_tab_paths("tab-1", &live, None, cx);
                 }
                 assert!(c.entries.contains_key(&big));
@@ -1543,7 +1664,9 @@ mod tests {
                 put_loaded(c, &key(1), c.frame, cx);
                 // Switching back and forth keeps both tabs' pictures.
                 for _ in 0..3 {
+                    c.begin_frame();
                     c.record_tab_paths("tab-a", &set(&[0, 2]), None, cx);
+                    c.begin_frame();
                     c.record_tab_paths("tab-b", &set(&[1, 2]), None, cx);
                 }
                 assert_eq!(c.entry_count(), 3);

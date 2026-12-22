@@ -3,7 +3,9 @@
 //! A note can point at any file, and a few hundred bytes of SVG or GIF can ask
 //! for gigabytes of pixels. Release builds abort when an allocation fails, so
 //! every format is drawn within the limits below: too much is drawn smaller,
-//! and what can't be drawn at all is an error the editor shows in its place.
+//! and what can't be read is an error the editor shows in its place. That
+//! covers errors the decoders return. A panic in one ends a release build,
+//! like any other panic.
 
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -27,9 +29,6 @@ const MAX_SVG_DIM: f32 = 4096.0;
 const SVG_SCALE: f32 = 2.0;
 /// Largest SVG file that is parsed.
 const MAX_SVG_FILE_BYTES: u64 = 32 * 1024 * 1024;
-/// Pixels one picture may hold: all frames of an animation, or everything an
-/// SVG needs while it is drawn.
-const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
 /// An animation with so many frames that each would be smaller than this
 /// (about 340x190) is shown as a still.
 const MIN_FRAME_BYTES: u64 = 256 * 1024;
@@ -39,14 +38,20 @@ const MAX_SOURCE_FRAME_BYTES: u64 = 128 * 1024 * 1024;
 /// Pixels decoded for one animation before giving up on playing it.
 const MAX_ANIMATION_WORK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
-/// Decode the picture at `path`. Bitmaps are shrunk to fit `max_dim`.
-pub fn decode_picture(path: &Path, max_dim: u32) -> Result<Arc<RenderImage>, ImageCacheError> {
+/// Decode the picture at `path`. Bitmaps are shrunk to fit `max_dim`. All
+/// frames of an animation, or everything an SVG needs while it is drawn, take
+/// at most `max_bytes`.
+pub fn decode_picture(
+    path: &Path,
+    max_dim: u32,
+    max_bytes: u64,
+) -> Result<Arc<RenderImage>, ImageCacheError> {
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     // `image` knows every format the editor shows but SVG.
     let Some(format) = reader.format() else {
-        return decode_svg(path);
+        return decode_svg(path, max_bytes);
     };
-    let frames = match decode_animation(path, format, max_dim, MAX_PICTURE_BYTES)? {
+    let frames = match decode_animation(path, format, max_dim, max_bytes)? {
         Some(frames) => frames,
         None => {
             // The reader refuses pictures over 512 MB of pixels by itself.
@@ -101,9 +106,11 @@ fn decode_animation(
         return Ok(None);
     };
     let full = fit_within(source, max_dim);
-    let room = max_bytes / rgba_bytes(full);
+    // Always the first frame, for a still.
+    let room = (max_bytes / rgba_bytes(full)).max(1);
     let playable = (max_bytes / rgba_bytes(full).min(MIN_FRAME_BYTES))
-        .min(MAX_ANIMATION_WORK_BYTES / rgba_bytes(source));
+        .min(MAX_ANIMATION_WORK_BYTES / rgba_bytes(source))
+        .max(1);
 
     // The number of frames is only known at the end. Past `room` they are
     // counted but not kept, then decoded again at the size that fits.
@@ -125,7 +132,8 @@ fn decode_animation(
     if count <= room {
         return Ok(Some(kept));
     }
-    let size = scale_size(full, (room as f64 / count as f64).sqrt());
+    let need = count * rgba_bytes(full);
+    let size = scale_size(full, (max_bytes as f64 / need as f64).sqrt());
     let Some((_, frames)) = open_animation(path, format)? else {
         return Ok(None);
     };
@@ -166,7 +174,7 @@ fn open_animation(
     Ok((bytes > 0 && bytes <= MAX_SOURCE_FRAME_BYTES).then_some((size, frames)))
 }
 
-fn decode_svg(path: &Path) -> Result<Arc<RenderImage>, ImageCacheError> {
+fn decode_svg(path: &Path, max_bytes: u64) -> Result<Arc<RenderImage>, ImageCacheError> {
     let mut text = String::new();
     let read = File::open(path)?
         .take(MAX_SVG_FILE_BYTES + 1)
@@ -178,16 +186,17 @@ fn decode_svg(path: &Path) -> Result<Arc<RenderImage>, ImageCacheError> {
     let picture = std::thread::Builder::new()
         .name("litemark-svg".into())
         .stack_size(32 * 1024 * 1024)
-        .spawn(move || draw_svg(&text))?
+        .spawn(move || draw_svg(&text, max_bytes))?
         .join()
+        // Only in debug builds: a panic ends a release build.
         .map_err(|_| ImageCacheError::Asset("the SVG could not be drawn".into()))??;
     Ok(Arc::new(RenderImage::new(vec![Frame::new(picture)])))
 }
 
 /// Draw an SVG, as BGRA pixels.
-fn draw_svg(text: &str) -> Result<RgbaImage, usvg::Error> {
+fn draw_svg(text: &str, max_bytes: u64) -> Result<RgbaImage, usvg::Error> {
     let tree = usvg::Tree::from_str(text, &SVG_OPTIONS)?;
-    let scale = svg_scale(&tree);
+    let scale = svg_scale(&tree, max_bytes);
     let side = |v: f32| ((v * scale) as u32).max(1);
     let (w, h) = (side(tree.size().width()), side(tree.size().height()));
     let mut pixmap = Pixmap::new(w, h).ok_or(usvg::Error::InvalidSize)?;
@@ -242,15 +251,15 @@ static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
 });
 
 /// Twice the SVG's size, or smaller where that breaks a limit.
-fn svg_scale(tree: &usvg::Tree) -> f32 {
+fn svg_scale(tree: &usvg::Tree, max_bytes: u64) -> f32 {
     let longest = tree.size().width().max(tree.size().height());
     let scale = SVG_SCALE.min(MAX_SVG_DIM / longest);
     let need = svg_bytes(tree, scale);
-    if need <= MAX_PICTURE_BYTES as f64 {
+    if need <= max_bytes as f64 {
         return scale;
     }
     // Everything measured grows with the square of the scale.
-    scale * (MAX_PICTURE_BYTES as f64 / need).sqrt() as f32
+    scale * (max_bytes as f64 / need).sqrt() as f32
 }
 
 /// Bytes `resvg` holds at once while it draws `tree` at `scale`, never less
@@ -394,6 +403,8 @@ mod tests {
     use std::time::Duration;
 
     /// A file in a folder of its own, deleted when dropped.
+    const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
     struct Fixture(PathBuf);
 
     impl Fixture {
@@ -420,7 +431,7 @@ mod tests {
         }
 
         fn decode(&self) -> Arc<RenderImage> {
-            decode_picture(&self.0, MAX_RASTER_DIM).expect("decode")
+            decode_picture(&self.0, MAX_RASTER_DIM, MAX_BYTES).expect("decode")
         }
     }
 
@@ -448,7 +459,7 @@ mod tests {
             .write_to(&mut bytes, ImageFormat::Png)
             .unwrap();
         let png = Fixture::new("big.png", bytes.get_ref());
-        let picture = decode_picture(&png.0, 100).expect("decode");
+        let picture = decode_picture(&png.0, 100, MAX_BYTES).expect("decode");
         assert_eq!(dimensions(&picture), (100, 50));
         assert_eq!(picture.as_bytes(0).unwrap()[..4], [20, 10, 255, 255]);
     }
@@ -465,7 +476,7 @@ mod tests {
     #[test]
     fn a_huge_svg_is_drawn_smaller() {
         let body = r#"<rect width="120000" height="60000" fill="red"/>"#;
-        let picture = draw_svg(&svg(120_000, 60_000, body)).unwrap();
+        let picture = draw_svg(&svg(120_000, 60_000, body), MAX_BYTES).unwrap();
         assert_eq!(picture.dimensions(), (4096, 2048));
         assert_eq!(picture.get_pixel(4095, 2047).0, [0, 0, 255, 255]);
     }
@@ -475,7 +486,7 @@ mod tests {
         let body = r#"<pattern id="p" width="120000" height="120000"
             patternUnits="userSpaceOnUse"><rect width="9" height="9"/></pattern>
             <rect width="100" height="100" fill="url(#p)"/>"#;
-        let picture = draw_svg(&svg(100, 100, body)).unwrap();
+        let picture = draw_svg(&svg(100, 100, body), MAX_BYTES).unwrap();
         assert!(picture.width() < 100);
     }
 
@@ -483,8 +494,8 @@ mod tests {
     fn an_svg_is_scaled_to_the_memory_its_layers_need() {
         let scale = |body: &str| {
             let tree = usvg::Tree::from_str(&svg(1000, 1000, body), &SVG_OPTIONS).unwrap();
-            let scale = svg_scale(&tree);
-            assert!(svg_bytes(&tree, scale) <= MAX_PICTURE_BYTES as f64 * 1.01);
+            let scale = svg_scale(&tree, MAX_BYTES);
+            assert!(svg_bytes(&tree, scale) <= MAX_BYTES as f64 * 1.01);
             scale
         };
         // Drawn far outside the picture too, so its layer is 25 times as large.
@@ -533,7 +544,10 @@ mod tests {
         let other = Fixture::new("other.svg", red.as_bytes());
         let image = |href: &str| {
             let body = format!(r#"<image width="10" height="10" href="{href}"/>"#);
-            draw_svg(&svg(10, 10, &body)).unwrap().get_pixel(9, 9).0
+            draw_svg(&svg(10, 10, &body), MAX_BYTES)
+                .unwrap()
+                .get_pixel(9, 9)
+                .0
         };
         let escaped = red.replace('<', "%3C").replace('"', "%22");
         let escaped = escaped.replace('>', "%3E").replace(' ', "%20");
@@ -547,7 +561,7 @@ mod tests {
     #[test]
     fn a_broken_svg_is_an_error() {
         let file = Fixture::new("broken.svg", b"<svg width=\"10\" height=\"10\">");
-        assert!(decode_picture(&file.0, MAX_RASTER_DIM).is_err());
+        assert!(decode_picture(&file.0, MAX_RASTER_DIM, MAX_BYTES).is_err());
     }
 
     #[test]
@@ -605,6 +619,8 @@ mod tests {
         let still = decode(FRAME);
         assert_eq!(still.len(), 1);
         assert_eq!(still[0].buffer().dimensions(), (512, 256));
+        // Even with no room at all there is a still.
+        assert_eq!(decode(0).len(), 1);
     }
 
     #[test]
@@ -614,8 +630,8 @@ mod tests {
         let mut bytes = std::fs::read(&gif.0).unwrap();
         bytes[6..10].fill(0xff);
         std::fs::write(&gif.0, bytes).unwrap();
-        let animation = decode_animation(&gif.0, ImageFormat::Gif, 2048, MAX_PICTURE_BYTES);
+        let animation = decode_animation(&gif.0, ImageFormat::Gif, 2048, MAX_BYTES);
         assert!(animation.unwrap().is_none());
-        assert!(decode_picture(&gif.0, MAX_RASTER_DIM).is_err());
+        assert!(decode_picture(&gif.0, MAX_RASTER_DIM, MAX_BYTES).is_err());
     }
 }
