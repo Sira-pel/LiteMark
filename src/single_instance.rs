@@ -144,21 +144,21 @@ fn message(files: &[PathBuf]) -> Vec<u8> {
 /// The paths of a message, up to where it stops or breaks off.
 #[cfg(any(unix, windows))]
 fn read_paths(stream: impl std::io::Read) -> Vec<PathBuf> {
-    use std::io::{BufRead, BufReader};
+    use std::io::Read;
 
-    let mut reader = BufReader::new(stream.take(MAX_MESSAGE_BYTES));
-    let end = match reader.fill_buf() {
-        Ok([0, ..]) => 0,
-        _ => b'\n',
+    let mut message = Vec::new();
+    // An error or a timeout ends the message, and what came before it counts.
+    let _ = stream.take(MAX_MESSAGE_BYTES).read_to_end(&mut message);
+    let (end, paths) = match message.split_first() {
+        Some((0, paths)) => (0, paths),
+        _ => (b'\n', &message[..]),
     };
-    let mut paths = Vec::new();
-    let mut path = Vec::new();
-    while reader.read_until(end, &mut path).is_ok() && path.pop() == Some(end) {
-        if !path.is_empty() {
-            paths.push(path_from_bytes(std::mem::take(&mut path)));
-        }
-    }
     paths
+        .split_inclusive(|byte| *byte == end)
+        .filter_map(|path| path.strip_suffix(&[end]))
+        .filter(|path| !path.is_empty())
+        .map(|path| path_from_bytes(path.to_vec()))
+        .collect()
 }
 
 #[cfg(unix)]
@@ -371,6 +371,17 @@ mod tests {
         );
         assert_eq!(paths(b"\0/a.md\0/half"), [PathBuf::from("/a.md")]);
         assert!(paths(b"").is_empty());
+
+        // Never read on after an error: a silent client would block for good.
+        struct Silent(u32);
+        impl std::io::Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                assert_eq!(self.0, 1);
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+        }
+        assert!(read_paths(Silent(0)).is_empty());
     }
 
     #[test]
