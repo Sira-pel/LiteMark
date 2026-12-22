@@ -53,7 +53,6 @@ pub(super) enum SharedKind {
     BoldItalic,
     Bold,
     Italic,
-    Code,
 }
 
 pub(super) fn flag_of(s: &WorkSlice, kind: SharedKind) -> bool {
@@ -64,7 +63,6 @@ pub(super) fn flag_of(s: &WorkSlice, kind: SharedKind) -> bool {
         SharedKind::BoldItalic => s.flags.bold && s.flags.italic,
         SharedKind::Bold => s.flags.bold,
         SharedKind::Italic => s.flags.italic,
-        SharedKind::Code => s.flags.code,
     }
 }
 
@@ -76,7 +74,6 @@ pub(super) fn wrap_for_shared(kind: SharedKind) -> (String, String) {
         SharedKind::BoldItalic => ("***".into(), "***".into()),
         SharedKind::Bold => ("**".into(), "**".into()),
         SharedKind::Italic => ("*".into(), "*".into()),
-        SharedKind::Code => ("`".into(), "`".into()),
     }
 }
 
@@ -91,13 +88,13 @@ pub(super) fn clear_shared(mut flags: FormatFlags, kind: SharedKind) -> FormatFl
         }
         SharedKind::Bold => flags.bold = false,
         SharedKind::Italic => flags.italic = false,
-        SharedKind::Code => flags.code = false,
     }
     flags
 }
 
 /// Longest consecutive run that shares a wrap-able flag, but is not the whole
-/// list (`all_*` already handled that). Prefers outer kinds on a tie.
+/// list (`all_*` already handled that). Prefers outer kinds on a tie. Code is
+/// not one of them: markers inside a shared code span would be literal text.
 pub(super) fn longest_shared_flag_run(slices: &[WorkSlice]) -> Option<(SharedKind, usize, usize)> {
     let kinds = [
         SharedKind::Underline,
@@ -106,7 +103,6 @@ pub(super) fn longest_shared_flag_run(slices: &[WorkSlice]) -> Option<(SharedKin
         SharedKind::BoldItalic,
         SharedKind::Bold,
         SharedKind::Italic,
-        SharedKind::Code,
     ];
     let mut best: Option<(SharedKind, usize, usize, usize)> = None;
     for kind in kinds {
@@ -191,6 +187,25 @@ pub(super) fn wrap_delimiters(flags: &FormatFlags) -> (String, String) {
         close.insert(0, '`');
     }
     (open, close)
+}
+
+/// Make the backticks in a slice's wrap long enough for its text: code that
+/// holds a backtick needs a longer fence, and a space next to one at an edge.
+fn fit_code_fence(wrap: (String, String), s: &WorkSlice) -> (String, String) {
+    if !s.flags.code || !s.text.contains('`') {
+        return wrap;
+    }
+    let longest = s.text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if s.text.starts_with('`') || s.text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    (
+        wrap.0.replace('`', &format!("{fence}{pad}")),
+        wrap.1.replace('`', &format!("{pad}{fence}")),
+    )
 }
 
 pub(super) fn append_work_slice(dest: &mut WorkSlice, src: &WorkSlice) {
@@ -444,7 +459,7 @@ pub(super) fn render_work_slices(
             } else {
                 s.flags
             };
-            let (prefix, suffix) = wrap_delimiters(&flags);
+            let (prefix, suffix) = fit_code_fence(wrap_delimiters(&flags), s);
             return wrap_work_slice(s, &prefix, &suffix, offset, sel_range, include_wraps_in_sel);
         }
         return render_work_slices(&peeled, sel_range, offset, glued_left, include_wraps_in_sel);
@@ -733,6 +748,7 @@ pub(super) fn render_work_slices(
         } else {
             wrap_delimiters(&s.flags)
         };
+        let (prefix, suffix) = fit_code_fence((prefix, suffix), s);
         mark_wrapped_sel(
             sel_range,
             offset + out.len(),
@@ -1289,7 +1305,12 @@ pub(super) fn collect_rewrite_slices(
         // Turning a format on skips whitespace so flanking spaces stay
         // outside `*`/`**`/`~~`. Turning one off must still clear it from
         // selected spaces, or `**RAM** **usage**` becomes `RAM** **usage`.
-        if (is_sel && !is_break && (!is_ws || turning_off)) || in_selected_link_markup {
+        // A space between selected characters of a code span takes the
+        // format with them: the span can't be split at it.
+        let inside_code = flags.code && a > p_range.start && b < p_range.end;
+        if (is_sel && !is_break && (!is_ws || turning_off || inside_code))
+            || in_selected_link_markup
+        {
             if let Some((kind, on)) = toggle {
                 apply_toggle(&mut flags, kind, on);
             }

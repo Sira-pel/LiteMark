@@ -1639,14 +1639,32 @@ fn select_all_inline_toggle_formats_each_block_and_toggles_back() {
         doc.caret.range = 0..doc.content.len();
         doc.apply_format_in_mode(cmd, mode);
     }
-    let welcome = crate::services::fs_service::INITIAL_MARKDOWN;
+    let sample = r#"# Welcome to LiteMark
+
+LiteMark is a native Markdown and text editor. The default notes folder is `~/Documents/LiteMark`. Press `Ctrl+\` (`Cmd+\` on Mac) to show or hide the sidebar.
+
+## Formatting
+
+- **Bold**, *italic*, <u>underline</u>, and ~~strikethrough~~
+- Headings, lists, and task lists
+- [x] Open and save `.md` and `.txt` files
+- [x] Switch between the raw view and the WYSIWYG view
+
+> A quote.
+
+```
+fn main() {
+    println!("Hello from LiteMark!");
+}
+```
+"#;
     let plain =
         "# Title\n\nPlain paragraph.\n\n- item one\n- [ ] task\n\n> quote\n\n```\ncode here\n```\n";
     let code_block = "```\nfn main() {\n    println!(\"Hello from LiteMark!\");\n}\n```\n";
 
     for cmd in ["bold", "italic", "underline", "strike"] {
         for mode in [ViewMode::Wysiwyg, ViewMode::Raw] {
-            for original in [welcome, plain] {
+            for original in [sample, plain] {
                 let ctx = format!("{cmd} {mode:?} on {original:?}");
                 let mut doc =
                     DocumentTab::new("p".into(), "p.md".into(), original.into(), None, None);
@@ -1659,7 +1677,7 @@ fn select_all_inline_toggle_formats_each_block_and_toggles_back() {
                     shape(original),
                     "block structure changed: {ctx}\n{on}"
                 );
-                if original == welcome {
+                if original == sample {
                     assert!(on.ends_with(code_block), "code block touched: {ctx}\n{on}");
                 }
                 let parsed = crate::markdown::parse_document(&on);
@@ -7653,4 +7671,77 @@ fn document_stats_fast_path_matches_reference_across_chunk_boundary_crlf() {
     assert_eq!(stats.words, expected_words);
     assert_eq!(stats.chars, expected_chars);
     assert_eq!(stats.lines, expected_lines);
+}
+
+/// Regression: a space inside inline code didn't take the format, so the
+/// code span could not be rebuilt and the whole paragraph was left alone.
+#[test]
+fn inline_toggle_formats_code_spans_that_contain_spaces() {
+    let sources = [
+        "`A B`",
+        "The folder is `A B` on your Desktop.",
+        "Run `git commit -m x`, then `ls`.",
+        "`A  B` and `C D`",
+        "- item `A B` end",
+        "# Title `A B`",
+    ];
+    for cmd in ["bold", "italic", "underline", "strike"] {
+        for mode in [ViewMode::Wysiwyg, ViewMode::Raw] {
+            for source in sources {
+                let ctx = format!("{cmd} {mode:?} on {source:?}");
+                let mut doc =
+                    DocumentTab::new("p".into(), "p.md".into(), source.into(), None, None);
+                doc.view_mode = mode;
+
+                doc.caret.range = 0..doc.content.len();
+                doc.apply_format_in_mode(cmd, mode);
+                let on = doc.content.clone();
+                let parsed = crate::markdown::parse_document(&on);
+                let line = parsed.resolve_line(0, &on);
+                let mut code = String::new();
+                for seg in line.styled_segments() {
+                    let text = &on[seg.source(line.source_start())];
+                    let formatted = match cmd {
+                        "bold" => seg.bold(),
+                        "italic" => seg.italic(),
+                        "underline" => seg.underline(),
+                        _ => seg.strike(),
+                    };
+                    assert!(
+                        text.trim().is_empty() || formatted,
+                        "{text:?} not formatted: {ctx}\n{on}"
+                    );
+                    if seg.code() {
+                        code.push_str(text);
+                    }
+                }
+                let expected: String = source.split('`').skip(1).step_by(2).collect();
+                assert_eq!(code, expected, "code changed: {ctx}\n{on}");
+
+                doc.caret.range = 0..doc.content.len();
+                doc.apply_format_in_mode(cmd, mode);
+                assert_eq!(doc.content, source, "second press: {ctx}\n{on}");
+            }
+        }
+    }
+}
+
+/// Regression: markers for part of a code span were written inside its
+/// backticks when the selection also covered text outside it.
+#[test]
+fn inline_toggle_formats_part_of_a_code_span_with_text_around_it() {
+    let cases = [
+        ("x `A B C` y", 0..4, "**x** **`A`**` B C` y"),
+        ("x `A B C` y", 7..11, "x `A B `**`C`** **y**"),
+        // Code that holds a backtick keeps a long enough fence.
+        ("x `` a ` b `` y", 0..15, "**x** **``a ` b``** **y**"),
+        ("x `` a ` b `` y", 0..6, "**x** **`a`**`` ` b`` y"),
+    ];
+    for (source, selection, expected) in cases {
+        let mut doc = DocumentTab::new("p".into(), "p.md".into(), source.into(), None, None);
+        doc.view_mode = ViewMode::Wysiwyg;
+        doc.caret.range = selection;
+        doc.apply_format_in_mode("bold", ViewMode::Wysiwyg);
+        assert_eq!(doc.content, expected);
+    }
 }
