@@ -1,4 +1,4 @@
-//! Finishing a background PDF open.
+//! Finishing a background PDF open, and opening files LiteMark is given.
 
 use super::commands::PdfOpenStart;
 use super::*;
@@ -76,4 +76,74 @@ fn finished_pdf_takes_over_only_the_tab_it_was_opened_from() {
         );
         assert_eq!(app.saved_toast.as_deref(), Some("Saved note"));
     });
+}
+
+#[std_test]
+fn several_files_each_open_in_a_tab() {
+    let dir = std::env::temp_dir().join(format!("litemark-open-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Three PDFs too: only one is read at a time, and the others used to be
+    // dropped.
+    let pdf = crate::markdown::pdf_export::export_to_pdf(
+        "page",
+        "A page of text.",
+        FileType::Markdown,
+        Default::default(),
+        None,
+        None,
+    );
+    let pdf = pdf.unwrap().bytes;
+    let names = ["a.md", "b.md", "one.pdf", "two.pdf", "three.pdf"];
+    for name in names {
+        let bytes = if name.ends_with(".pdf") {
+            &pdf[..]
+        } else {
+            name.as_bytes()
+        };
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("note", cx));
+    view.update(cx, |app, cx| {
+        for name in names {
+            app.open_path(dir.join(name), cx);
+        }
+    });
+    cx.run_until_parked();
+    let open = view.read_with(cx, |app, _| {
+        let paths = app.tabs.iter().filter_map(|tab| tab.file_path.clone());
+        paths.collect::<Vec<_>>()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(open, names.map(|name| dir.join(name)));
+}
+
+#[cfg(unix)]
+#[std_test]
+fn a_file_open_under_another_name_is_not_opened_twice() {
+    let dir = std::env::temp_dir().join(format!("litemark-open-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.md"), "a").unwrap();
+    std::fs::write(dir.join("b.md"), "b").unwrap();
+    std::os::unix::fs::symlink(dir.join("a.md"), dir.join("link.md")).unwrap();
+
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("note", cx));
+    view.update(cx, |app, cx| {
+        for name in ["a.md", "b.md", "link.md"] {
+            app.open_path(dir.join(name), cx);
+        }
+        let open = app.tabs.iter().filter_map(|tab| tab.file_path.clone());
+        assert_eq!(
+            open.collect::<Vec<_>>(),
+            [dir.join("a.md"), dir.join("b.md")]
+        );
+        // The tab it was open in is the one shown.
+        let active = app.active_tab().and_then(|tab| tab.file_path.clone());
+        assert_eq!(active, Some(dir.join("a.md")));
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }

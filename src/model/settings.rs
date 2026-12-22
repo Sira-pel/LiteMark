@@ -1,7 +1,7 @@
 use super::document::ViewMode;
 use crate::services::fs_service::atomic_save;
 use crate::theme::ThemeMode;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,17 @@ fn default_zoom_level() -> usize {
 
 fn default_show_sidebar() -> bool {
     false
+}
+
+/// Save the paths that JSON can hold. One whose name isn't text is left out,
+/// so it doesn't stop everything else from being saved.
+fn text_paths<S: Serializer>(paths: &[PathBuf], out: S) -> Result<S::Ok, S::Error> {
+    out.collect_seq(paths.iter().filter_map(|path| path.to_str()))
+}
+
+/// Save a path, or nothing when its name isn't text (see [`text_paths`]).
+pub(crate) fn text_path<S: Serializer>(path: &Option<PathBuf>, out: S) -> Result<S::Ok, S::Error> {
+    path.as_deref().and_then(Path::to_str).serialize(out)
 }
 
 fn default_reopen_tabs_on_startup() -> bool {
@@ -208,11 +219,11 @@ pub struct EditorSettings {
     #[serde(default)]
     pub link_style: LinkStyle,
     /// Workspace folders used before, most recent first (never the current one).
-    #[serde(default)]
+    #[serde(default, serialize_with = "text_paths")]
     pub recent_folders: Vec<PathBuf>,
     /// The workspace folder in use when the app last closed; reopened at
     /// startup while it still exists.
-    #[serde(default)]
+    #[serde(default, serialize_with = "text_path")]
     pub workspace_folder: Option<PathBuf>,
     /// Look for a newer release on GitHub at startup (at most once a day).
     #[serde(default = "default_check_for_updates")]
@@ -227,13 +238,13 @@ pub struct EditorSettings {
     #[serde(default = "default_reopen_tabs_on_startup")]
     pub reopen_tabs_on_startup: bool,
     /// Files open in tabs, in tab order (untitled tabs and PDFs left out).
-    #[serde(default)]
+    #[serde(default, serialize_with = "text_paths")]
     pub open_tabs: Vec<PathBuf>,
     /// The active tab's file, when it is one of `open_tabs`.
-    #[serde(default)]
+    #[serde(default, serialize_with = "text_path")]
     pub active_tab: Option<PathBuf>,
     /// Notes opened or switched to, newest first, without duplicates.
-    #[serde(default)]
+    #[serde(default, serialize_with = "text_paths")]
     pub recent_notes: Vec<PathBuf>,
     /// Last-used PDF export preferences (remembered across exports).
     #[serde(default)]
@@ -767,6 +778,27 @@ mod tests {
         assert!(parsed.open_tabs.is_empty());
         assert_eq!(parsed.active_tab, None);
         assert!(parsed.recent_notes.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_text_does_not_stop_the_rest_from_saving() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = PathBuf::from(std::ffi::OsString::from_vec(b"/w/caf\xe9.md".to_vec()));
+        let note = PathBuf::from("/w/a.md");
+        let s = EditorSettings {
+            open_tabs: vec![odd.clone(), note.clone()],
+            active_tab: Some(odd.clone()),
+            recent_notes: vec![odd, note.clone()],
+            workspace_folder: Some(PathBuf::from("/w")),
+            ..Default::default()
+        };
+        let parsed: EditorSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(parsed.open_tabs, std::slice::from_ref(&note));
+        assert_eq!(parsed.active_tab, None);
+        assert_eq!(parsed.recent_notes, [note]);
+        assert_eq!(parsed.workspace_folder, s.workspace_folder);
     }
 
     #[test]

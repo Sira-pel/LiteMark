@@ -315,6 +315,8 @@ pub struct LiteMarkApp {
     update_check_running: bool,
     /// The PDF whose text is being extracted in the background, if any.
     pdf_opening: Option<PathBuf>,
+    /// PDFs to open after that one.
+    pdf_queue: std::collections::VecDeque<PathBuf>,
     /// A PDF export is currently running in the background.
     pdf_exporting: bool,
     pub available_update: Option<ReleaseInfo>,
@@ -421,9 +423,8 @@ impl LiteMarkApp {
         let (workspace, initial_tab, rescan_requested) = if let Some(path) = initial_file {
             let name = path
                 .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or("Untitled.md")
-                .to_string();
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled.md".into());
             match read_note_loaded(&path) {
                 Ok(loaded) => {
                     let tab =
@@ -875,6 +876,7 @@ impl LiteMarkApp {
             toast_epoch: 0,
             update_check_running: false,
             pdf_opening: None,
+            pdf_queue: Default::default(),
             pdf_exporting: false,
             available_update: None,
             pending_find_focus: false,
@@ -1120,6 +1122,7 @@ impl LiteMarkApp {
             toast_epoch: 0,
             update_check_running: false,
             pdf_opening: None,
+            pdf_queue: Default::default(),
             pdf_exporting: false,
             available_update: None,
             pending_find_focus: false,
