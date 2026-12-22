@@ -49,3 +49,5 @@ Use plain `0.x.y` versions while in beta. Do not tick GitHub's "pre-release" box
    ```
 
 The [release workflow](../.github/workflows/release.yml) checks that the tag matches `Cargo.toml`, builds the packages for every platform, and publishes a GitHub Release with the installers and SHA-256 checksums attached. It also uploads fixed-name copies so the README download links always resolve.
+
+To try a release build without publishing anything, open **Actions → Release → Run workflow** and pick a branch. It builds and tests the installers for every platform and keeps them as workflow artifacts, but skips the tag check and the publish job, so no tag or GitHub Release is created. The button appears once this workflow is on `main`.
