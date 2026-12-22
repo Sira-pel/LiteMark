@@ -1292,3 +1292,47 @@ fn switching_views_measures_the_note_once() {
         }
     }
 }
+
+/// Zoom, alignment and wrap changes measure every line again. The heights of pictures
+/// far above, filled in after that, are not a change to scroll along with.
+#[std_test]
+fn zooming_below_pictures_keeps_the_scroll_position() {
+    let pictures = "![a](a.png) ![b](b.png) ![c](c.png) ![d](d.png)\n\n".repeat(20);
+    let doc = format!("# Pictures\n\n{pictures}\n{}", long_doc());
+    let changes: [fn(&mut LiteMarkApp); 3] = [
+        |app| app.settings.zoom_level = 110,
+        |app| app.settings.word_wrap = !app.settings.word_wrap,
+        |app| {
+            app.settings.content_alignment = match app.settings.content_alignment {
+                ContentAlignment::Centered => ContentAlignment::Left,
+                ContentAlignment::Left => ContentAlignment::Centered,
+            }
+        },
+    ];
+    for alignment in [ContentAlignment::Centered, ContentAlignment::Left] {
+        for (ix, change) in changes.iter().enumerate() {
+            let (view, mut cx) = harness(&doc, ViewMode::Wysiwyg);
+            view.update(&mut cx, |app, _| app.settings.content_alignment = alignment);
+            redraw(&mut cx);
+            // Below every picture, with plenty of text on both sides.
+            view.update(&mut cx, |app, _| {
+                let max = app.editor_scroll.max_offset().y;
+                app.editor_scroll.set_offset(point(px(0.0), -max / 2.0));
+            });
+            redraw(&mut cx);
+            redraw(&mut cx);
+            let scroll_y = |cx: &VisualTestContext| {
+                view.read_with(cx, |app, _| f32::from(app.editor_scroll.offset().y))
+            };
+            let before = scroll_y(&cx);
+            view.update(&mut cx, |app, _| change(app));
+            redraw(&mut cx);
+            redraw(&mut cx);
+            let moved = scroll_y(&cx) - before;
+            assert!(
+                moved.abs() < 100.0,
+                "change {ix}, {alignment:?}: scrolled by {moved}"
+            );
+        }
+    }
+}

@@ -276,12 +276,14 @@ enum DraftMsg {
 /// each draft only the newest write or removal is carried out.
 pub struct DraftWriter {
     tx: Option<mpsc::Sender<DraftMsg>>,
-    failures: Arc<Mutex<WriteFailures>>,
+    state: Arc<Mutex<WriterState>>,
 }
 
-/// What went wrong on the writer's thread, for the window to pick up.
+/// What happened on the writer's thread, for the window to pick up.
 #[derive(Default)]
-struct WriteFailures {
+struct WriterState {
+    /// Writes queued and not carried out yet.
+    queued: usize,
     /// The latest error, write or removal.
     error: Option<String>,
     /// Drafts whose latest write failed.
@@ -292,28 +294,50 @@ impl DraftWriter {
     /// Start the writer for `dir`. With `None` (tests, or no config folder)
     /// nothing is ever written.
     pub fn spawn(dir: Option<PathBuf>) -> Self {
-        let failures = Arc::new(Mutex::new(WriteFailures::default()));
+        let state = Arc::new(Mutex::new(WriterState::default()));
         let Some(dir) = dir else {
-            return Self { tx: None, failures };
+            return Self { tx: None, state };
         };
         let (tx, rx) = mpsc::channel::<DraftMsg>();
-        let shared = failures.clone();
+        let shared = state.clone();
         let spawned = std::thread::Builder::new()
             .name("draft-writer".into())
             .spawn(move || run_writer(&dir, &rx, &shared));
         if spawned.is_err() {
             eprintln!("litemark: could not start the draft writer thread");
-            return Self { tx: None, failures };
+            return Self { tx: None, state };
         }
         Self {
             tx: Some(tx),
-            failures,
+            state,
         }
+    }
+
+    /// A writer that does nothing until the returned function is called, as
+    /// when the disk doesn't answer.
+    #[cfg(test)]
+    pub fn stalled(dir: PathBuf) -> (Self, impl FnOnce()) {
+        let state = Arc::new(Mutex::new(WriterState::default()));
+        let (tx, rx) = mpsc::channel::<DraftMsg>();
+        let shared = state.clone();
+        let go = move || {
+            std::thread::spawn(move || run_writer(&dir, &rx, &shared));
+        };
+        (
+            Self {
+                tx: Some(tx),
+                state,
+            },
+            go,
+        )
     }
 
     /// Queue the draft `id` to be written with `snapshot`.
     pub fn write(&self, id: &str, snapshot: DraftSnapshot) {
         if let Some(tx) = &self.tx {
+            if let Ok(mut state) = self.state.lock() {
+                state.queued += 1;
+            }
             let _ = tx.send(DraftMsg::Write(id.to_string(), Box::new(snapshot)));
         }
     }
@@ -338,21 +362,26 @@ impl DraftWriter {
 
     /// The latest write error since the last call, once.
     pub fn take_error(&self) -> Option<String> {
-        self.failures.lock().ok()?.error.take()
+        self.state.lock().ok()?.error.take()
     }
 
     /// Whether any draft's latest write failed.
     pub fn has_unwritten(&self) -> bool {
-        self.failures
+        self.state
             .lock()
-            .is_ok_and(|failures| !failures.unwritten.is_empty())
+            .is_ok_and(|state| !state.unwritten.is_empty())
+    }
+
+    /// Whether a queued write is still waiting or running (a stalled disk).
+    pub fn is_writing(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.queued > 0)
     }
 
     /// The drafts whose latest write failed, once: write them again.
     pub fn take_unwritten(&self) -> HashSet<String> {
-        self.failures
+        self.state
             .lock()
-            .map(|mut failures| std::mem::take(&mut failures.unwritten))
+            .map(|mut state| std::mem::take(&mut state.unwritten))
             .unwrap_or_default()
     }
 }
@@ -362,17 +391,21 @@ impl DraftWriter {
 /// draft write.
 type BaseCache = HashMap<String, (Option<PathBuf>, Option<DiskVersion>, Option<DraftBase>)>;
 
-fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, failures: &Mutex<WriteFailures>) {
+fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, state: &Mutex<WriterState>) {
     let mut bases: BaseCache = HashMap::new();
     while let Ok(first) = rx.recv() {
         // Latest operation per draft, in the order drafts were first seen.
         let mut order: Vec<String> = Vec::new();
         let mut latest: HashMap<String, Option<Box<DraftSnapshot>>> = HashMap::new();
         let mut acks = Vec::new();
+        let mut writes = 0;
         let mut next = Some(first);
         while let Some(msg) = next.take().or_else(|| rx.try_recv().ok()) {
             let (id, op) = match msg {
-                DraftMsg::Write(id, snap) => (id, Some(snap)),
+                DraftMsg::Write(id, snap) => {
+                    writes += 1;
+                    (id, Some(snap))
+                }
                 DraftMsg::Remove(id) => (id, None),
                 DraftMsg::Flush(ack) => {
                     acks.push(ack);
@@ -406,15 +439,18 @@ fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, failures: &Mutex<WriteF
                     remove_draft(dir, &id)
                 }
             };
-            if let Ok(mut failures) = failures.lock() {
-                failures.unwritten.remove(&id);
+            if let Ok(mut state) = state.lock() {
+                state.unwritten.remove(&id);
                 if let Err(err) = result {
-                    failures.error = Some(err.to_string());
+                    state.error = Some(err.to_string());
                     if is_write {
-                        failures.unwritten.insert(id);
+                        state.unwritten.insert(id);
                     }
                 }
             }
+        }
+        if let Ok(mut state) = state.lock() {
+            state.queued = state.queued.saturating_sub(writes);
         }
         for ack in acks {
             let _ = ack.send(());

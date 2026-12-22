@@ -889,6 +889,9 @@ pub struct LayoutCache {
     /// for `(content_width_bits, font_size_bits, word_wrap)` in `estimate_key`.
     estimate: HeightEstimates,
     estimate_key: (u32, u32, bool),
+    /// The heights were measured anew since the last `prepaint`, so what it
+    /// corrects in them must not move the scroll position.
+    heights_reset: bool,
     /// Content width used in the last `prepaint`, shared with `request_layout`.
     content_width: Pixels,
     /// The height an extra redraw was last asked for, so each new height
@@ -1136,6 +1139,7 @@ impl LayoutCache {
         self.math_lines.clear();
         self.gap_units.clear();
         self.estimate.reset(self.estimate.len());
+        self.heights_reset = true;
         self.raw_rows = None;
     }
 
@@ -3108,6 +3112,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 if cache.estimate_key != key || cache.estimate.len() != self.parsed.lines.len() {
                     cache.estimate.reset(self.parsed.lines.len());
                     cache.estimate_key = key;
+                    cache.heights_reset = true;
                 }
                 cache.fill_estimate(
                     &self.parsed,
@@ -3542,7 +3547,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             layout_cache.estimate.reset(n_lines);
             layout_cache.estimate_key = est_key;
         }
-        let can_anchor_scroll = !est_reset && {
+        let heights_reset = std::mem::take(&mut layout_cache.heights_reset) || est_reset;
+        let can_anchor_scroll = !heights_reset && {
             let p = self.paint.borrow();
             p.painted_view_mode == ViewMode::Wysiwyg
                 && p.painted_generation == self.parsed.meta.generation

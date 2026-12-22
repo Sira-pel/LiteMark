@@ -250,9 +250,15 @@ impl LiteMarkApp {
         if self.drafts.closed {
             return;
         }
+        // In this order: a write that ends in between is then seen as failed.
+        let writing = self.drafts.writer.is_writing();
         self.report_draft_error(cx);
         if !self.drafts.writer.has_unwritten() {
-            self.drafts.failed_tries = 0;
+            if writing {
+                self.schedule_draft_check(cx);
+            } else {
+                self.drafts.failed_tries = 0;
+            }
         } else if self.drafts.failed_tries < DRAFT_RETRIES {
             self.drafts.failed_tries += 1;
             self.sync_drafts(cx);
@@ -581,6 +587,42 @@ mod tests {
         app.update(cx, |app, _| {
             assert_eq!(app.drafts.failed_tries, 0);
             assert!(!app.drafts.check_pending);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[std_test]
+    fn a_draft_write_that_fails_late_is_still_noticed() {
+        let dir = temp_dir("stalled");
+        let drafts_dir = dir.join("drafts");
+        std::fs::write(&drafts_dir, "in the way").unwrap();
+        let (writer, disk_answers) = DraftWriter::stalled(drafts_dir.clone());
+        let mut cx = TestAppContext::single();
+        let (app, cx) = cx.add_window_view(|_w, cx| {
+            let mut app = LiteMarkApp::test_new("hello", cx);
+            app.drafts = DraftState::new(Some(drafts_dir.clone()));
+            app.drafts.writer = writer;
+            app
+        });
+        app.update(cx, |app, cx| {
+            app.active_tab_mut().unwrap().edit(5..5, "!");
+            app.sync_drafts(cx);
+        });
+        for _ in 0..3 {
+            cx.executor().advance_clock(DRAFT_CHECK_DELAY);
+            cx.run_until_parked();
+            app.update(cx, |app, _| {
+                assert!(app.drafts.check_pending, "still waiting for the disk");
+                assert!(!app.drafts.error_shown);
+            });
+        }
+        disk_answers();
+        app.update(cx, |app, _| app.drafts.writer.flush());
+        cx.executor().advance_clock(DRAFT_CHECK_DELAY);
+        cx.run_until_parked();
+        app.update(cx, |app, _| {
+            assert!(app.drafts.error_shown);
+            assert!(app.drafts.check_pending, "the retry is looked after too");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
