@@ -1,6 +1,6 @@
 use super::document::FileType;
 use std::hash::Hasher;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// What a tab's file looked like on disk the last time LiteMark read or
@@ -149,37 +149,6 @@ pub struct WorkspaceDirectory {
     /// The scan stopped at its depth or item limit, so some of the folder
     /// isn't listed.
     pub scan_truncated: bool,
-}
-
-/// Default notes folder under `base`: an existing `Notes` folder keeps being
-/// used so earlier installs don't lose their notes; fresh installs get `LiteMark`.
-pub fn default_notes_dir(base: &Path) -> PathBuf {
-    let legacy = base.join("Notes");
-    if legacy.is_dir() {
-        legacy
-    } else {
-        base.join("LiteMark")
-    }
-}
-
-impl Default for WorkspaceDirectory {
-    fn default() -> Self {
-        let home = dirs::document_dir()
-            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Documents"));
-        let notes = default_notes_dir(&home);
-        let name = notes
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("LiteMark");
-        Self {
-            folder_name: format!("~/Documents/{name}"),
-            folder_path: notes,
-            is_linked_to_local_disk: true,
-            folders: Vec::new(),
-            files: Vec::new(),
-            scan_truncated: false,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -364,17 +333,6 @@ mod tests {
                 "case {case}"
             );
         }
-    }
-
-    #[test]
-    fn default_notes_dir_keeps_an_existing_notes_folder() {
-        let base = std::env::temp_dir().join(format!("litemark-default-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        assert_eq!(default_notes_dir(&base), base.join("LiteMark"));
-        std::fs::create_dir(base.join("Notes")).unwrap();
-        assert_eq!(default_notes_dir(&base), base.join("Notes"));
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
