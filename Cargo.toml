@@ -2,6 +2,8 @@
 name = "litemark"
 version = "0.21.0"
 edition = "2021"
+# What `krilla` needs. Also in README.md and docs/DEVELOPMENT.md.
+rust-version = "1.92"
 authors = ["LiteMark Contributors"]
 description = "Native Markdown and text editor"
 license = "MIT"
