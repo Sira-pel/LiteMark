@@ -23,21 +23,17 @@ impl LiteMarkApp {
     /// Feeds touchpad movement to the momentum tracker; wheel notches reset it.
     pub(super) fn note_scroll(
         &mut self,
-        ev: &ScrollWheelEvent,
+        ev: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Manual scrolling cancels any pending jump re-alignment.
         self.pending_scroll = None;
-        // Scrolling brings back a pointer hidden by typing or a click.
-        if self.pointer_hidden {
-            self.pointer_hidden = false;
-            cx.notify();
-        }
-        // macOS already sends its own inertial events after the lift, and
-        // Windows only reports line steps, so this is for Linux touchpads.
+        // macOS already sends its own inertial events after the lift, Windows
+        // only reports line steps, and gpui adds them for a finger on a
+        // touchscreen, so this is for Linux touchpads.
         match ev.delta {
-            _ if !cfg!(target_os = "linux") => {}
+            _ if !cfg!(target_os = "linux") || ev.source == ScrollSource::Touch => {}
             ScrollDelta::Pixels(d) => {
                 let now = self.scroll_now();
                 self.scroll_momentum.on_event(now, f32::from(d.y));
@@ -60,7 +56,7 @@ impl LiteMarkApp {
         let step = self.scroll_momentum.tick(now);
         if let Some(step) = step {
             let offset = self.editor_scroll.offset();
-            let max = self.editor_scroll.max_offset().height;
+            let max = self.editor_scroll.max_offset().y;
             let y = (offset.y + px(step)).clamp(-max, px(0.0));
             // A zero step (the first frame of a coast) is not the edge.
             if y == offset.y && step != 0.0 {
@@ -116,7 +112,7 @@ impl LiteMarkApp {
         let max = self
             .editor_scroll
             .max_offset()
-            .height
+            .y
             .max((total_height - view.size.height).max(px(0.0)));
         let y = (offset.y - delta).clamp(-max, px(0.0));
         if (y - offset.y).abs() > px(0.5) {
@@ -193,7 +189,7 @@ impl LiteMarkApp {
                 view.size.height,
             ) {
                 let offset = self.editor_scroll.offset();
-                let max = self.editor_scroll.max_offset().height;
+                let max = self.editor_scroll.max_offset().y;
                 let y = (offset.y - delta).clamp(-max, px(0.0));
                 if (y - offset.y).abs() > px(0.01) {
                     self.editor_scroll.set_offset(point(offset.x, y));
@@ -229,7 +225,7 @@ impl LiteMarkApp {
         };
         let delta = row_top - (view.top() + line_h * 1.5);
         let offset = self.editor_scroll.offset();
-        let max = self.editor_scroll.max_offset().height;
+        let max = self.editor_scroll.max_offset().y;
         let y = (offset.y - delta).clamp(-max, px(0.0));
         if (y - offset.y).abs() > px(0.5) {
             self.editor_scroll.set_offset(point(offset.x, y));
@@ -266,7 +262,7 @@ impl LiteMarkApp {
             return false;
         };
         let offset = self.editor_scroll.offset();
-        let max = self.editor_scroll.max_offset().height;
+        let max = self.editor_scroll.max_offset().y;
         let y = (offset.y - delta).clamp(-max, px(0.0));
         if (y - offset.y).abs() > px(0.5) {
             self.editor_scroll.set_offset(point(offset.x, y));

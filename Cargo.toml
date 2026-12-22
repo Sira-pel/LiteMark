@@ -2,8 +2,8 @@
 name = "litemark"
 version = "0.21.0"
 edition = "2021"
-# What `krilla` needs. Also in README.md and docs/DEVELOPMENT.md.
-rust-version = "1.92"
+# What `gpui` needs. Also in README.md, docs/DEVELOPMENT.md and release.yml.
+rust-version = "1.100"
 authors = ["LiteMark Contributors"]
 description = "Native Markdown and text editor"
 license = "MIT"
@@ -16,7 +16,8 @@ heap-count = []
 
 [dependencies]
 mimalloc = { version = "0.1", optional = true }
-gpui = { version = "=0.2.2" }
+gpui = { version = "=0.3.0" }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 rust-embed = { version = "8.5", features = ["include-exclude"] }
 rfd = "0.15"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
@@ -66,13 +67,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 winresource = "0.1"
 
 [dev-dependencies]
-gpui = { version = "=0.2.2", features = ["test-support"] }
-
-[patch.crates-io]
-# xattr 0.2.3 (pulled in by gpui's tar support) uses libc::ENOATTR, which libc
-# doesn't define on Linux. The patch uses ENODATA there and keeps ENOATTR on
-# macOS and the BSDs (patches/xattr/src/sys/mod.rs).
-xattr = { path = "patches/xattr" }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [profile.release]
 opt-level = 3
@@ -88,6 +83,25 @@ strip = true
 opt-level = "z"
 
 [profile.release.package.gpui]
+opt-level = 3
+
+# Parts of gpui with their own crate: input, windows and drawing.
+[profile.release.package.gpui_platform_linux]
+opt-level = 3
+
+[profile.release.package.gpui_platform_macos]
+opt-level = 3
+
+[profile.release.package.gpui_platform_apple]
+opt-level = 3
+
+[profile.release.package.gpui_platform_windows]
+opt-level = 3
+
+[profile.release.package.gpui_renderer_wgpu]
+opt-level = 3
+
+[profile.release.package.gpui_renderer_d3d11]
 opt-level = 3
 
 [profile.release.package.pulldown-cmark]

@@ -68,12 +68,12 @@ impl LineField {
         self.marked_range = None;
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        self.focus_handle.focus(window);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus_handle.focus(window, cx);
     }
 
     pub(super) fn focus_from_user(&self, window: &mut Window, cx: &mut App) {
-        self.focus(window);
+        self.focus(window, cx);
         let callback = self.on_focus.clone();
         callback(cx);
         window.refresh();
@@ -835,7 +835,14 @@ impl Element for FieldElement {
             window.paint_quad(selection);
         }
         if let Some(line) = prepaint.line.take() {
-            let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
+            let _ = line.paint(
+                bounds.origin,
+                bounds.size.height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
             self.field.update(cx, |field, _| {
                 field.last_layout = Some(line);
                 field.last_bounds = Some(bounds);
@@ -844,14 +851,6 @@ impl Element for FieldElement {
         if let Some(cursor) = prepaint.cursor.take() {
             window.paint_quad(cursor);
         }
-    }
-}
-
-impl IntoElement for FieldElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

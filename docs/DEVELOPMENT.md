@@ -2,7 +2,7 @@
 
 ## Build from source
 
-Requires Rust 1.92 or newer (stable). A dependency in the lockfile (`krilla`, the PDF writer) needs it, so an older toolchain will not compile this tree.
+Requires Rust 1.100 or newer (stable). GPUI needs it, so an older toolchain will not compile this tree.
 
 ```bash
 sudo apt update
@@ -16,7 +16,7 @@ cargo run --release
 
 ## Runtime requirements (Linux)
 
-- A GPU with a Vulkan driver (`libvulkan1`).
+- A GPU with a Vulkan driver (`libvulkan1`), or else one with OpenGL ES (`libegl1`).
 - X11 or Wayland (`libwayland-client0` on Wayland).
 - `libxcb1`, `libxkbcommon0`, and `libxkbcommon-x11-0`.
 - Fontconfig (`libfontconfig1`) and FreeType (`libfreetype6`).
@@ -49,3 +49,5 @@ Use plain `0.x.y` versions while in beta. Do not tick GitHub's "pre-release" box
    ```
 
 The [release workflow](../.github/workflows/release.yml) checks that the tag matches `Cargo.toml`, builds the packages for every platform, and publishes a GitHub Release with the installers and SHA-256 checksums attached. It also uploads fixed-name copies so the README download links always resolve.
+
+To try a release build without publishing anything, open **Actions → Release → Run workflow** and pick a branch. It builds and tests the installers for every platform and keeps them as workflow artifacts, but skips the tag check and the publish job, so no tag or GitHub Release is created. The button appears once this workflow is on `main`.

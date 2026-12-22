@@ -173,7 +173,7 @@ impl LiteMarkApp {
         let Some(hit) = hit else {
             return false;
         };
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         self.applied_focus = Some(FocusSlot::Editor);
         self.field_focus = TextInput::Editor;
         self.field_owns_keys = false;
@@ -340,18 +340,6 @@ impl LiteMarkApp {
                 self.refresh_find();
             }
         }
-        // A click that only places the caret is the start of typing: the
-        // pointer steps aside until the mouse moves.
-        if self.selecting
-            && event.button == MouseButton::Left
-            && self
-                .active_tab()
-                .is_some_and(|tab| tab.selection_range().is_empty() && !tab.is_read_only())
-            && !self.pointer_hidden
-        {
-            self.pointer_hidden = true;
-            changed = true;
-        }
         if self.selecting {
             self.selecting = false;
             changed = true;
@@ -415,7 +403,7 @@ impl LiteMarkApp {
             .and_then(|tab| tab.content.get(range.clone()))
             .and_then(crate::markdown::image::parse_image_line)
             .is_some_and(|image| image.height.is_some());
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         self.applied_focus = Some(FocusSlot::Editor);
         self.field_focus = TextInput::Editor;
         self.selecting = false;
@@ -569,7 +557,7 @@ impl LiteMarkApp {
         self.close_link_editor();
         self.table_drag = None;
         self.clear_table_drag_press();
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         self.applied_focus = Some(FocusSlot::Editor);
         self.field_focus = TextInput::Editor;
         self.field_owns_keys = false;
@@ -650,10 +638,6 @@ impl LiteMarkApp {
     }
 
     pub(super) fn editor_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.pointer_hidden {
-            self.pointer_hidden = false;
-            cx.notify();
-        }
         // A move with no button means the originating press is over. On X11
         // a release outside the window is never delivered (no grab); the
         // first in-window move after that has pressed_button None. Wayland's
@@ -755,7 +739,7 @@ impl LiteMarkApp {
         self.sidebar_menu = None;
         self.close_link_editor();
         self.table_action_anchor = None;
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         self.applied_focus = Some(FocusSlot::Editor);
         self.field_focus = TextInput::Editor;
         self.field_owns_keys = false;
@@ -885,7 +869,6 @@ impl LiteMarkApp {
                 .image_drag
                 .clone()
                 .filter(|d| self.active_tab().is_some_and(|tab| tab.id == d.tab_id)),
-            pointer_hidden: self.pointer_hidden,
             link_hover_enabled: self.hovered_link.is_some(),
             table_hot: self.table_hot.clone(),
             table_pressed: self.table_pressed,

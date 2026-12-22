@@ -87,7 +87,7 @@ impl ScrollMomentum {
 }
 
 /// Handler for scroll-wheel and touchpad events over the editor.
-pub type ScrollHandler = Box<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App)>;
+pub type ScrollHandler = Box<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
 
 pub struct EditorProps {
     pub zoom_level: usize,
@@ -146,7 +146,7 @@ pub fn render_editor(props: EditorProps, theme: &Theme) -> impl IntoElement {
                 .size_full()
                 .overflow_x_hidden()
                 .overflow_y_scroll()
-                .when_some(props.on_scroll, |s, f| s.on_scroll_wheel(f))
+                .when_some(props.on_scroll, |s, f| s.on_scroll(f))
                 .when_some(props.on_drop_paths, |s, f| s.on_drop::<ExternalPaths>(f))
                 .child(div().w_full().min_w_0().child(props.editor_element)),
         )

@@ -365,7 +365,7 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
         .pt(top_offset)
         .px(px(16.0))
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, move |_, _, cx| backdrop_close(cx))
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .child(
@@ -438,7 +438,7 @@ pub fn render_quick_open(props: QuickOpenProps<'_>, theme: &Theme) -> impl IntoE
                         .py(px(6.0))
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
-                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .children(rows)
                         .when_some(empty_text, |s, text| s.child(message(text, theme))),
                 )

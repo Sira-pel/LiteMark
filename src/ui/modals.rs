@@ -147,7 +147,7 @@ where
         .justify_center()
         .p(px(16.0))
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("shortcuts-modal-card")
@@ -163,7 +163,7 @@ where
                 .shadow_2xl()
                 .overflow_hidden()
                 .occlude()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 // Header
                 .child(
                     div()
@@ -289,7 +289,7 @@ where
         .justify_center()
         .p(px(16.0))
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("pdf-modal-card")
@@ -304,7 +304,7 @@ where
                 .shadow_2xl()
                 .overflow_hidden()
                 .occlude()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()
@@ -446,7 +446,7 @@ where
         .justify_center()
         .p(px(16.0))
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("about-modal-card")
@@ -461,7 +461,7 @@ where
                 .shadow_2xl()
                 .overflow_hidden()
                 .occlude()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 // Header
                 .child(
                     div()
@@ -597,7 +597,7 @@ where
         .justify_center()
         .p(px(16.0))
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("prompt-modal-card")
@@ -612,7 +612,7 @@ where
                 .shadow_2xl()
                 .overflow_hidden()
                 .occlude()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .px(px(20.0))
@@ -1097,7 +1097,7 @@ where
         .justify_center()
         .p(px(16.0))
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, move |_, _, cx| close_bg(cx))
         .child(
             div()
@@ -1115,7 +1115,7 @@ where
                 .overflow_hidden()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()

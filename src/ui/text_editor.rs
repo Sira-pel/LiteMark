@@ -2497,8 +2497,6 @@ pub struct EditorElement<V: 'static> {
     pub table_pressed: bool,
     /// A picture being resized by its handle: drawn at the dragged width.
     pub image_drag: Option<super::note_images::ImageDrag>,
-    /// Hide the mouse pointer over the text (after typing).
-    pub pointer_hidden: bool,
     /// The app found a link under the resting pointer (no button held), so
     /// prepaint may draw its tint and tooltip.
     pub link_hover_enabled: bool,
@@ -3388,11 +3386,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 pictures: Vec::new(),
                 picture_handle: None,
                 cursor_hitboxes: vec![(
-                    if self.pointer_hidden {
-                        CursorStyle::None
-                    } else {
-                        CursorStyle::IBeam
-                    },
+                    CursorStyle::IBeam,
                     window.insert_hitbox(bounds, HitboxBehavior::Normal),
                 )],
                 image_cache: std::mem::take(&mut self.paint.borrow_mut().images),
@@ -6174,13 +6168,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         let total_height = (px(16.0 + layout_cache.estimate.total()) + px(32.0)).max(px(64.0));
         // The text is an I-beam; a picture is a plain arrow, and its resize
         // handle a diagonal arrow. Later hitboxes win where they overlap.
-        let text_cursor = if self.pointer_hidden && self.image_drag.is_none() {
-            CursorStyle::None
-        } else {
-            CursorStyle::IBeam
-        };
         let mut cursor_hitboxes = vec![(
-            text_cursor,
+            CursorStyle::IBeam,
             window.insert_hitbox(bounds, HitboxBehavior::Normal),
         )];
         // Pictures wholly above or below the viewport can't be hovered.
@@ -6318,9 +6307,14 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         for row in &prepaint.rows {
             if row.cells.is_empty() {
                 if !row.shaped.text.is_empty() {
-                    let _ = row
-                        .shaped
-                        .paint_background(row.origin, row.line_height, window, cx);
+                    let _ = row.shaped.paint_background(
+                        row.origin,
+                        row.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
             } else {
                 for cell in &row.cells {
@@ -6333,6 +6327,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 let _ = line.shaped.paint_background(
                                     line.text_origin,
                                     line.line_height,
+                                    TextAlign::Left,
+                                    None,
                                     window,
                                     cx,
                                 );
@@ -6351,7 +6347,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             image.paint(window, cx);
         }
         for (bounds, image) in prepaint.math_paints.drain(..) {
-            let _ = window.paint_image(bounds, Corners::default(), image, 0, false);
+            let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
         }
         for quad in prepaint.quads.drain(..) {
             window.paint_quad(quad);
@@ -6360,6 +6356,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             let _ = window.paint_svg(
                 *icon_bounds,
                 "icons/copy.svg".into(),
+                None,
                 TransformationMatrix::default(),
                 *color,
                 cx,
@@ -6369,16 +6366,17 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             let _ = window.paint_svg(
                 icon_bounds,
                 "icons/check.svg".into(),
+                None,
                 TransformationMatrix::default(),
                 color,
                 cx,
             );
         }
         for (origin, lh, shaped) in prepaint.numbers.drain(..) {
-            let _ = shaped.paint(origin, lh, window, cx);
+            let _ = shaped.paint(origin, lh, TextAlign::Left, None, window, cx);
         }
         for (origin, lh, shaped) in prepaint.decor_lines.drain(..) {
-            let _ = shaped.paint(origin, lh, window, cx);
+            let _ = shaped.paint(origin, lh, TextAlign::Left, None, window, cx);
         }
         for row in &prepaint.rows {
             if row.cells.is_empty() {
@@ -6387,7 +6385,14 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 if row.shaped.text.is_empty() {
                     continue;
                 }
-                let _ = row.shaped.paint(row.origin, row.line_height, window, cx);
+                let _ = row.shaped.paint(
+                    row.origin,
+                    row.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             } else {
                 for cell in &row.cells {
                     window.with_content_mask(
@@ -6399,6 +6404,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 let _ = line.shaped.paint(
                                     line.text_origin,
                                     line.line_height,
+                                    TextAlign::Left,
+                                    None,
                                     window,
                                     cx,
                                 );
@@ -6426,6 +6433,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 let _ = line.paint(
                     point(hover.tip_bounds.origin.x + px(8.0), y),
                     hover.tip_line_h,
+                    TextAlign::Left,
+                    None,
                     window,
                     cx,
                 );
@@ -6578,14 +6587,6 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 });
             });
         }
-    }
-}
-
-impl<V: EntityInputHandler + EditorContentSource> IntoElement for EditorElement<V> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

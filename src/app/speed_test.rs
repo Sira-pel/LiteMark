@@ -650,7 +650,7 @@ impl LiteMarkApp {
                 next = Step::Scrolling { frame: 0 };
             }
             Step::Scrolling { frame } => {
-                let max = self.editor_scroll.max_offset().height;
+                let max = self.editor_scroll.max_offset().y;
                 if frame == 0 {
                     self.pending_scroll = None;
                     self.editor_scroll.set_offset(point(px(0.0), px(0.0)));
@@ -1047,7 +1047,7 @@ pub(crate) fn render_speed_results_modal(
         .justify_center()
         .p(px(16.0))
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("speed-results-card")

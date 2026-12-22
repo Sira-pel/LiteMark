@@ -3,6 +3,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A trial run from the Actions tab: builds and tests every installer and
+  # keeps them as workflow artifacts, but publishes nothing (see `publish`).
+  workflow_dispatch:
 
 # Build jobs run `cargo test` and `cargo build`, which execute the build
 # scripts of every dependency, so they only get a read-only token. Only the
@@ -19,6 +22,7 @@ jobs:
           persist-credentials: false
 
       - name: Check the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
@@ -39,7 +43,10 @@ jobs:
             libfreetype6-dev
 
       # Fixed compiler version, so a release build is reproducible.
-      - uses: dtolnay/rust-toolchain@fa51344246423bb1896f389ae2a83b9784ddb363 # 1.97.0
+      # The action's commit is pinned; `toolchain` picks the compiler.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
@@ -69,7 +76,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@fa51344246423bb1896f389ae2a83b9784ddb363 # 1.97.0
+      # The action's commit is pinned; `toolchain` picks the compiler.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
@@ -106,7 +116,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@fa51344246423bb1896f389ae2a83b9784ddb363 # 1.97.0
+      # The action's commit is pinned; `toolchain` picks the compiler.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
@@ -127,8 +140,11 @@ jobs:
   # Runs only after every platform built and passed its tests, so a release
   # is never published with some installers missing. No checkout and no
   # project code: it only uploads the files the build jobs produced.
+  # A trial run from the Actions tab stops before this job: it would
+  # otherwise create a release named after the branch.
   publish:
     needs: [deb, windows, macos]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-22.04
     permissions:
       contents: write

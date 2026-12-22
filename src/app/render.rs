@@ -1229,7 +1229,7 @@ impl Render for LiteMarkApp {
                 let (point, anchor, width, items) = match open_id {
                     MenuId::File => (
                         Point::new(px(8.0), px(76.0)),
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         px(220.0),
                         build_file_menu_items(
                             active_tab_has_pdf,
@@ -1256,7 +1256,7 @@ impl Render for LiteMarkApp {
                     ),
                     MenuId::Edit => (
                         Point::new(px(48.0), px(76.0)),
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         px(200.0),
                         build_edit_menu_items(
                             on_undo.clone(),
@@ -1271,7 +1271,7 @@ impl Render for LiteMarkApp {
                     ),
                     MenuId::View => (
                         Point::new(px(92.0), px(76.0)),
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         px(220.0),
                         build_view_menu_items(
                             self.settings.view_mode,
@@ -1297,7 +1297,7 @@ impl Render for LiteMarkApp {
                     ),
                     MenuId::Settings => (
                         Point::new(window.viewport_size().width - px(8.0), px(76.0)),
-                        Corner::TopRight,
+                        Anchor::TopRight,
                         px(220.0),
                         {
                             let mut items = build_settings_menu_items(
@@ -1383,7 +1383,7 @@ impl Render for LiteMarkApp {
                         ];
                         (
                             Point::new(px(8.0), px(76.0)),
-                            Corner::TopLeft,
+                            Anchor::TopLeft,
                             px(180.0),
                             items,
                         )
@@ -1393,7 +1393,7 @@ impl Render for LiteMarkApp {
                             px(heading_button_left(f32::from(window.viewport_size().width))),
                             px(76.0),
                         ),
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         px(190.0),
                         build_heading_menu_items(on_format.clone(), on_close_menu.clone()),
                     ),
@@ -1410,7 +1410,7 @@ impl Render for LiteMarkApp {
                                 overflow_x.min(window.viewport_size().width - px(8.0)),
                                 px(76.0),
                             ),
-                            Corner::TopRight,
+                            Anchor::TopRight,
                             px(210.0),
                             build_overflow_menu_items(
                                 is_narrow,
@@ -1762,7 +1762,7 @@ impl Render for LiteMarkApp {
                                     show_zoom_hud: self.show_zoom_hud,
                                     scroll: self.editor_scroll.clone(),
                                     on_scroll: Some(Box::new(cx.listener(
-                                        |this, ev: &ScrollWheelEvent, window, cx| {
+                                        |this, ev: &ScrollEvent, window, cx| {
                                             this.note_scroll(ev, window, cx)
                                         },
                                     ))),
@@ -1919,7 +1919,7 @@ impl Render for LiteMarkApp {
                             show_zoom_hud: self.show_zoom_hud,
                             scroll: self.editor_scroll.clone(),
                             on_scroll: Some(Box::new(cx.listener(
-                                |this, ev: &ScrollWheelEvent, window, cx| {
+                                |this, ev: &ScrollEvent, window, cx| {
                                     this.note_scroll(ev, window, cx)
                                 },
                             ))),
@@ -2401,27 +2401,27 @@ impl LiteMarkApp {
         };
         if self.open_menu.is_some() {
             if focus_if_changed(self.applied_focus, next_focus) {
-                self.menu_focus_handle.focus(window);
+                self.menu_focus_handle.focus(window, cx);
                 self.applied_focus = Some(FocusSlot::Menu);
             }
         } else if modal_keyboard {
             if focus_if_changed(self.applied_focus, FocusSlot::Prompt) {
-                self.prompt_focus_handle.focus(window);
+                self.prompt_focus_handle.focus(window, cx);
                 self.applied_focus = Some(FocusSlot::Prompt);
             }
         } else if self.sidebar_keyboard {
             if focus_if_changed(self.applied_focus, FocusSlot::Sidebar) {
-                self.sidebar_focus_handle.focus(window);
+                self.sidebar_focus_handle.focus(window, cx);
                 self.applied_focus = Some(FocusSlot::Sidebar);
             }
         } else if let Some(field) = self.line_field_for_focus() {
             // Apply field focus after the editor slot so a clicked Replace
             // field keeps the input handler, the same way Find does.
-            field.read(cx).focus(window);
+            field.update(cx, |field, cx| field.focus(window, cx));
             self.applied_focus = None;
             self.field_owns_keys = true;
         } else if focus_if_changed(self.applied_focus, FocusSlot::Editor) {
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
             self.applied_focus = Some(FocusSlot::Editor);
             self.field_focus = TextInput::Editor;
             self.field_owns_keys = false;
