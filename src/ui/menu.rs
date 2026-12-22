@@ -261,7 +261,7 @@ where
 {
     pub id: ElementId,
     pub point: Point<Pixels>,
-    pub anchor_corner: Corner,
+    pub anchor_corner: Anchor,
     pub width: Pixels,
     /// Widest the menu may grow (the window width less a margin).
     pub max_width: Pixels,
@@ -512,15 +512,15 @@ where
                 let y_offset = calculate_submenu_y_offset(&items, sub_ix);
                 let sub_w = calculate_submenu_width(item).min(max_width);
                 let is_right_anchored =
-                    matches!(anchor_corner, Corner::TopRight | Corner::BottomRight);
+                    matches!(anchor_corner, Anchor::TopRight | Anchor::BottomRight);
                 let (sub_anchor, sub_point) = if is_right_anchored {
                     (
-                        Corner::TopRight,
+                        Anchor::TopRight,
                         Point::new(point.x - width - SUBMENU_GAP, point.y + y_offset),
                     )
                 } else {
                     (
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         Point::new(point.x + width + SUBMENU_GAP, point.y + y_offset),
                     )
                 };
@@ -790,7 +790,7 @@ where
         .child(deferred(
             anchored()
                 .position(position)
-                .anchor(Corner::TopLeft)
+                .anchor(Anchor::TopLeft)
                 .snap_to_window_with_margin(POPUP_MARGIN)
                 .child(
                     div()
@@ -896,7 +896,7 @@ where
         Some(
             anchored()
                 .position(sub_point)
-                .anchor(Corner::TopLeft)
+                .anchor(Anchor::TopLeft)
                 .snap_to_window_with_margin(POPUP_MARGIN)
                 .child(
                     div()
@@ -935,7 +935,7 @@ where
             deferred(
                 anchored()
                     .position(point)
-                    .anchor(Corner::TopLeft)
+                    .anchor(Anchor::TopLeft)
                     .snap_to_window_with_margin(POPUP_MARGIN)
                     .child(
                         div()

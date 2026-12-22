@@ -367,8 +367,6 @@ pub struct LiteMarkApp {
     pub table_drag: Option<crate::ui::table_chrome::TableDrag>,
     /// A picture being resized with its corner handle.
     pub image_drag: Option<crate::ui::note_images::ImageDrag>,
-    /// The mouse pointer is hidden after typing until the mouse moves.
-    pub pointer_hidden: bool,
     /// URL of the link under the pointer (WYSIWYG), so a move onto or off
     /// a link repaints its hover tint and tooltip.
     pub hovered_link: Option<String>,
@@ -915,7 +913,6 @@ impl LiteMarkApp {
             table_pressed: false,
             table_drag: None,
             image_drag: None,
-            pointer_hidden: false,
             hovered_link: None,
             table_drag_press_held: false,
             table_action_anchor: None,
@@ -1157,7 +1154,6 @@ impl LiteMarkApp {
             table_pressed: false,
             table_drag: None,
             image_drag: None,
-            pointer_hidden: false,
             hovered_link: None,
             table_drag_press_held: false,
             table_action_anchor: None,

@@ -366,11 +366,12 @@ fn touchpad_flick_keeps_scrolling_after_the_events_stop() {
     };
     advance(&view, &mut cx, 0);
     for _ in 0..12 {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: pos,
             delta: ScrollDelta::Pixels(point(px(0.0), px(-14.0))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         });
         advance(&view, &mut cx, 8);
     }
@@ -392,11 +393,12 @@ fn touchpad_flick_keeps_scrolling_after_the_events_stop() {
     );
 
     // A fresh touch stops it dead.
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: pos,
         delta: ScrollDelta::Pixels(point(px(0.0), px(2.0))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
     });
     let stopped = y_of(&view, &cx);
     advance(&view, &mut cx, 60);
@@ -794,11 +796,12 @@ fn scrolling_past_multiple_offscreen_tables_keeps_column_widths_and_reaches_bott
 
     // Scroll down in Windows-like line wheel notches until reaching the bottom.
     for step in 0..80 {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: pos,
             delta: ScrollDelta::Lines(point(0.0, -3.0)),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         });
         redraw(&mut cx);
 
@@ -877,21 +880,23 @@ fn scrolling_past_multiple_offscreen_tables_keeps_column_widths_and_reaches_bott
     // Scroll back up to the top and back down again: cached table widths must
     // survive passing through the prose-only middle section and stay identical.
     for _ in 0..80 {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: pos,
             delta: ScrollDelta::Lines(point(0.0, 3.0)),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         });
         redraw(&mut cx);
     }
     let mut prev_y = view.read_with(&cx, |app, _| f32::from(app.editor_scroll.offset().y));
     for step in 0..80 {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: pos,
             delta: ScrollDelta::Lines(point(0.0, -3.0)),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         });
         redraw(&mut cx);
         let cur_y = view.read_with(&cx, |app, _| f32::from(app.editor_scroll.offset().y));
@@ -943,7 +948,7 @@ fn scrolling_up_past_unmeasured_tables_anchors_visible_content() {
 
     // Jump directly to the bottom without ever scrolling down through the middle tables.
     view.update(&mut cx, |app, _cx| {
-        let max = app.editor_scroll.max_offset().height;
+        let max = app.editor_scroll.max_offset().y;
         app.editor_scroll.set_offset(point(px(0.0), -max));
     });
     redraw(&mut cx);
@@ -966,11 +971,12 @@ fn scrolling_up_past_unmeasured_tables_anchors_visible_content() {
                 .map(|r| (r.byte_start(), f32::from(r.origin.y)))
         });
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: pos,
             delta: ScrollDelta::Lines(point(0.0, 3.0)),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         });
         redraw(&mut cx);
 
@@ -1036,7 +1042,7 @@ fn offscreen_thumbnail_image_rows_prepopulate_height_estimate() {
 
     // Scroll down to the thumbnail rows and verify total_height stayed stable.
     view.update(&mut cx, |app, _cx| {
-        let max = app.editor_scroll.max_offset().height;
+        let max = app.editor_scroll.max_offset().y;
         app.editor_scroll.set_offset(point(px(0.0), -max));
     });
     redraw(&mut cx);
@@ -1112,7 +1118,7 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
     let mid_offset = doc.find("Paragraph line 200\n").expect("mid line");
     place_caret(&view, &mut cx, mid_offset);
     view.update(&mut cx, |app, _cx| {
-        let max = app.editor_scroll.max_offset().height;
+        let max = app.editor_scroll.max_offset().y;
         app.editor_scroll.set_offset(point(px(0.0), -max * 0.5));
     });
     redraw(&mut cx);
@@ -1168,13 +1174,13 @@ fn wysiwyg_hit_test_outside_materialized_band_does_not_snap_to_bof_or_eof() {
     // an unmaterialized gap between the caret anchor interval and the viewport.
     view.update(&mut cx, |app, _cx| {
         app.active_tab_mut().expect("tab").place(0, false);
-        let max = app.editor_scroll.max_offset().height;
+        let max = app.editor_scroll.max_offset().y;
         app.editor_scroll.set_offset(point(px(0.0), -max * 0.5));
     });
     redraw(&mut cx);
     // Keep scroll in the middle after caret_followed runs.
     view.update(&mut cx, |app, _cx| {
-        let max = app.editor_scroll.max_offset().height;
+        let max = app.editor_scroll.max_offset().y;
         app.editor_scroll.set_offset(point(px(0.0), -max * 0.5));
     });
     redraw(&mut cx);

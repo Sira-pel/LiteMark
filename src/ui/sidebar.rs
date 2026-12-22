@@ -477,7 +477,7 @@ where
                     div()
                         .id("sb-header-dir")
                         .flex()
-                        .flex_shrink()
+                        .flex_shrink(1.0)
                         .min_w_0()
                         .overflow_hidden()
                         .items_center()
@@ -1181,7 +1181,7 @@ where
                                 })
                                 .collect::<Vec<_>>()
                         })
-                        .track_scroll(scroll_handle)
+                        .track_scroll(&scroll_handle)
                         .flex_1()
                         .p(px(6.0)),
                     )
