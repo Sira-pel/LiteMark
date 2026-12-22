@@ -2910,6 +2910,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        self.note_image_cache
+            .update(cx, |cache, _| cache.begin_frame());
         let base_font = font(self.font_family.clone());
         let mono_font = font(self.mono_font_family.clone());
         let char_width = {
@@ -4833,7 +4835,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                                     .bg(surface)
                                                     .text_color(muted)
                                                     .text_size(font_size)
-                                                    .child("Image not found")
+                                                    .child("Can't show this image")
                                                     .into_any_element()
                                             });
                                         let mut element = div()
@@ -5102,7 +5104,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                                     .bg(surface)
                                                     .text_color(muted)
                                                     .text_size(font_size)
-                                                    .child("Image not found")
+                                                    .child("Can't show this image")
                                                     .into_any_element()
                                             });
                                         // A box of exactly this size; see the lone picture.

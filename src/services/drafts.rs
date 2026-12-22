@@ -63,7 +63,9 @@ pub struct DraftRecord {
     pub format: u32,
     /// The tab's title, e.g. `meeting.md` or `Untitled-3.md`.
     pub title: String,
-    /// The note's file; `None` for a note that was never saved.
+    /// The note's file; `None` for a note that was never saved, or whose
+    /// file name isn't text.
+    #[serde(serialize_with = "crate::model::settings::text_path")]
     pub path: Option<PathBuf>,
     /// The unsaved text, without the byte order mark.
     pub text: String,
@@ -535,6 +537,18 @@ mod tests {
         // Reference values for 64-bit FNV-1a.
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_whose_file_name_is_not_text_is_still_saved() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = temp_dir("odd-name");
+        let name = std::ffi::OsString::from_vec(b"caf\xe9.md".to_vec());
+        write_draft(&dir, "a", &record(Some(dir.join(name)), "typed", None)).unwrap();
+        let loaded = load_drafts(&dir);
+        assert_eq!(loaded, [("a".to_string(), record(None, "typed", None))]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Menu and shortcut command handlers: tabs, files, view settings, clipboard.
 
 use super::*;
+use crate::markdown::image::is_network_path;
 
 impl LiteMarkApp {
     pub(super) fn clear_table_drag_press(&mut self) -> bool {
@@ -482,11 +483,11 @@ impl LiteMarkApp {
 
     /// Open a file as a tab (or switch to it when it is already open).
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let path = self.open_name_of(path);
         let name = path
             .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or("Untitled.md")
-            .to_string();
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled.md".into());
         if is_pdf_path(&path) {
             let paths: Vec<Option<&Path>> = self
                 .tabs
@@ -512,11 +513,34 @@ impl LiteMarkApp {
         }
     }
 
+    /// The path a tab has this file open under, when that is another name for
+    /// it (a symlink, or other letter case), so it isn't opened twice.
+    fn open_name_of(&self, path: PathBuf) -> PathBuf {
+        let open = || self.tabs.iter().filter_map(|tab| tab.file_path.as_deref());
+        if open().any(|tab| tab == path) {
+            return path;
+        }
+        // An unreachable network share would block here, so those are skipped.
+        let same = open().find(|tab| {
+            !is_network_path(&tab.to_string_lossy())
+                && same_file::is_same_file(tab, &path).unwrap_or(false)
+        });
+        same.map(Path::to_path_buf).unwrap_or(path)
+    }
+
     /// Extract a PDF's text off the UI thread, then open it as a read-only
-    /// tab. One PDF is extracted at a time.
+    /// tab. One PDF is extracted at a time; the others wait their turn.
     fn open_pdf_in_background(&mut self, name: String, path: PathBuf, cx: &mut Context<Self>) {
-        if self.pdf_opening.is_some() {
-            self.show_toast("Still opening a PDF…", cx);
+        if let Some(opening) = &self.pdf_opening {
+            let message = if *opening == path {
+                format!("Still opening {name}…")
+            } else {
+                format!("{name} will open after the PDF before it")
+            };
+            if *opening != path && !self.pdf_queue.contains(&path) {
+                self.pdf_queue.push_back(path);
+            }
+            self.show_toast(message, cx);
             return;
         }
         self.pdf_opening = Some(path.clone());
@@ -533,6 +557,9 @@ impl LiteMarkApp {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.finish_pdf_open(name, path, result, &started, cx);
+                if let Some(next) = this.pdf_queue.pop_front() {
+                    this.open_path(next, cx);
+                }
                 cx.notify();
             })
             .ok();

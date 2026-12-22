@@ -367,7 +367,7 @@ pub(crate) fn has_url_scheme(target: &str) -> bool {
 }
 
 /// The local path of a `file:` URL: `file:///C:/a%20b.png` is `C:/a b.png`.
-fn file_url_path(url: &str) -> Option<PathBuf> {
+pub(crate) fn file_url_path(url: &str) -> Option<PathBuf> {
     let rest = url.get("file:".len()..)?;
     let rest = rest.split(['?', '#']).next().unwrap_or(rest);
     let path = if let Some(after) = rest.strip_prefix("//") {

@@ -4,7 +4,8 @@
 use gpui::*;
 use rust_embed::RustEmbed;
 use std::env;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 mod actions;
 mod app;
@@ -20,6 +21,8 @@ mod ui;
 
 use actions::*;
 use app::LiteMarkApp;
+use markdown::image::file_url_path;
+use model::session::is_pdf_path;
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -245,343 +248,400 @@ fn write_crash_report(dir: &std::path::Path, report: &str) -> std::io::Result<()
 
 fn main() {
     install_crash_log();
-    let args: Vec<String> = env::args().collect();
     // `litemark --speed-test` runs the built-in speed test, prints the
     // results and quits. It runs beside an open LiteMark instead of handing
     // over to it.
-    let speed_test = args.iter().skip(1).any(|arg| arg == "--speed-test");
+    let speed_test = env::args_os().skip(1).any(|arg| arg == "--speed-test");
     // A release build on Windows has no console of its own: print the
     // results to the terminal that started it.
     #[cfg(windows)]
     if speed_test {
         attach_parent_console();
     }
-    let initial_file = args
-        .get(1)
-        .filter(|_| !speed_test)
-        .map(PathBuf::from)
-        .filter(|p| p.exists());
-    // A file opened while LiteMark is already running goes to that window.
-    let incoming = if speed_test {
-        None
+    // Files opened while LiteMark is already running go to that window.
+    let (files, incoming) = if speed_test {
+        (Vec::new(), None)
     } else {
-        match single_instance::claim(initial_file.as_deref()) {
+        let files = launch_files(env::args_os().skip(1));
+        match single_instance::claim(&files) {
             single_instance::Claim::HandedOff => return,
-            single_instance::Claim::Primary(rx) => rx,
+            single_instance::Claim::Primary(rx) => (files, rx),
         }
     };
+    // Every file to open goes through here: from the command line, from Finder
+    // and from later launches.
+    let (open_file, mut files_to_open) = futures::channel::mpsc::unbounded::<PathBuf>();
+    for file in files {
+        let _ = open_file.unbounded_send(file);
+    }
 
-    Application::new()
-        .with_assets(EmbeddedAssets)
-        .run(move |cx: &mut App| {
-            // Register bundled Ubuntu fonts
-            let _ = cx.text_system().add_fonts(load_bundled_fonts());
+    let app = Application::new().with_assets(EmbeddedAssets);
+    // macOS passes the files opened in Finder this way, not on the command
+    // line. When that starts LiteMark, they arrive before `run` calls back.
+    app.on_open_urls({
+        let open_file = open_file.clone();
+        move |urls| {
+            for file in urls.iter().filter_map(|url| file_url_path(url)) {
+                let _ = open_file.unbounded_send(file);
+            }
+        }
+    });
+    app.run(move |cx: &mut App| {
+        // Register bundled Ubuntu fonts
+        let _ = cx.text_system().add_fonts(load_bundled_fonts());
 
-            // Bind global key shortcuts
+        // Bind global key shortcuts
+        cx.bind_keys([
+            KeyBinding::new("secondary-b", ToggleBold, None),
+            KeyBinding::new("secondary-i", ToggleItalic, None),
+            KeyBinding::new("secondary-u", ToggleUnderline, None),
+            KeyBinding::new("secondary-shift-x", ToggleStrikethrough, None),
+            KeyBinding::new("secondary-shift-h", ToggleHighlight, None),
+            KeyBinding::new("secondary-s", SaveFile, None),
+            KeyBinding::new("secondary-o", OpenFile, None),
+            KeyBinding::new("secondary-n", NewNote, None),
+            KeyBinding::new("secondary-shift-n", NewFolder, None),
+            KeyBinding::new("secondary-t", NewTab, None),
+            // Sidebar tree navigation
+            KeyBinding::new("up", SelectPrev, Some("Sidebar")),
+            KeyBinding::new("down", SelectNext, Some("Sidebar")),
+            KeyBinding::new("shift-up", ExtendSelectPrev, Some("Sidebar")),
+            KeyBinding::new("shift-down", ExtendSelectNext, Some("Sidebar")),
+            KeyBinding::new("enter", Confirm, Some("Sidebar")),
+            KeyBinding::new("space", Confirm, Some("Sidebar")),
+            KeyBinding::new("delete", DeleteNote, Some("Sidebar")),
+            KeyBinding::new("secondary-d", DuplicateNote, Some("Sidebar")),
+            KeyBinding::new("left", SidebarCollapse, Some("Sidebar")),
+            KeyBinding::new("right", SidebarExpand, Some("Sidebar")),
+            KeyBinding::new("secondary-w", CloseActiveTab, None),
+            KeyBinding::new("secondary-f", FindReplace, None),
+            KeyBinding::new("secondary-p", QuickOpenNotes, None),
+            KeyBinding::new("secondary-shift-f", QuickOpenContents, None),
+            KeyBinding::new("secondary-\\", ToggleSidebar, None),
+            KeyBinding::new("f11", ToggleZenMode, None),
+            KeyBinding::new("escape", CloseModal, None),
+            KeyBinding::new("secondary-=", ZoomIn, None),
+            KeyBinding::new("secondary-+", ZoomIn, None),
+            KeyBinding::new("secondary--", ZoomOut, None),
+            KeyBinding::new("secondary-0", ResetZoom, None),
+            KeyBinding::new("secondary-z", UndoAction, None),
+            KeyBinding::new("secondary-y", RedoAction, None),
+            KeyBinding::new("secondary-shift-z", RedoAction, None),
+            KeyBinding::new("secondary-1", Heading1, None),
+            KeyBinding::new("secondary-2", Heading2, None),
+            KeyBinding::new("secondary-3", Heading3, None),
+            KeyBinding::new("secondary-4", Heading4, None),
+            KeyBinding::new("secondary-5", Heading5, None),
+            KeyBinding::new("secondary-6", Heading6, None),
+            KeyBinding::new("secondary-e", ToggleInlineCode, None),
+            KeyBinding::new("secondary-k", InsertLink, None),
+            KeyBinding::new("secondary-shift-c", InsertCodeBlock, None),
+            KeyBinding::new("secondary-shift-s", SaveFileAs, None),
+            // Cmd+H hides the app on macOS.
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-alt-f"
+                } else {
+                    "ctrl-h"
+                },
+                OpenReplace,
+                None,
+            ),
+            KeyBinding::new("secondary-shift-m", ToggleViewMode, None),
+            KeyBinding::new("secondary-shift-l", ToggleLineNumbers, None),
+            KeyBinding::new("secondary-shift-o", ToggleOutline, None),
+            KeyBinding::new("secondary-x", Cut, None),
+            KeyBinding::new("secondary-c", Copy, None),
+            KeyBinding::new("secondary-v", Paste, None),
+            KeyBinding::new("secondary-a", SelectAll, None),
+            KeyBinding::new("f1", OpenShortcuts, None),
+            KeyBinding::new("alt-f", OpenFileMenu, None),
+            KeyBinding::new("alt-e", OpenEditMenu, None),
+            KeyBinding::new("alt-v", OpenViewMenu, None),
+            KeyBinding::new("f10", FocusMenuBar, None),
+            // Menu navigation
+            KeyBinding::new("up", SelectPrev, Some("Menu")),
+            KeyBinding::new("down", SelectNext, Some("Menu")),
+            KeyBinding::new("home", SelectFirst, Some("Menu")),
+            KeyBinding::new("end", SelectLast, Some("Menu")),
+            KeyBinding::new("enter", Confirm, Some("Menu")),
+            KeyBinding::new("space", Confirm, Some("Menu")),
+            KeyBinding::new("escape", CancelMenu, Some("Menu")),
+            KeyBinding::new("left", PrevMenu, Some("Menu")),
+            KeyBinding::new("right", NextMenu, Some("Menu")),
+            // Prompt modal navigation (delete/confirm dialogs)
+            KeyBinding::new("up", PromptUp, Some("PromptModal")),
+            KeyBinding::new("down", PromptDown, Some("PromptModal")),
+            KeyBinding::new("left", PromptUp, Some("PromptModal")),
+            KeyBinding::new("right", PromptDown, Some("PromptModal")),
+            KeyBinding::new("enter", PromptConfirm, Some("PromptModal")),
+            KeyBinding::new("space", PromptConfirm, Some("PromptModal")),
+            // Quick open (Ctrl+P) pop-up
+            KeyBinding::new("up", QuickOpenUp, Some("QuickOpen")),
+            KeyBinding::new("down", QuickOpenDown, Some("QuickOpen")),
+            KeyBinding::new("tab", QuickOpenSwitch, Some("QuickOpen")),
+            KeyBinding::new("shift-tab", QuickOpenSwitch, Some("QuickOpen")),
+            // Text editing. Menu arrows stay on the Menu context.
+            KeyBinding::new("left", EditorLeft, Some("Editor")),
+            KeyBinding::new("right", EditorRight, Some("Editor")),
+            KeyBinding::new("up", EditorUp, Some("Editor")),
+            KeyBinding::new("down", EditorDown, Some("Editor")),
+            KeyBinding::new("shift-left", EditorSelectLeft, Some("Editor")),
+            KeyBinding::new("shift-right", EditorSelectRight, Some("Editor")),
+            KeyBinding::new("shift-up", EditorSelectUp, Some("Editor")),
+            KeyBinding::new("shift-down", EditorSelectDown, Some("Editor")),
+            KeyBinding::new("home", EditorHome, Some("Editor")),
+            KeyBinding::new("end", EditorEnd, Some("Editor")),
+            KeyBinding::new("shift-home", EditorSelectHome, Some("Editor")),
+            KeyBinding::new("shift-end", EditorSelectEnd, Some("Editor")),
+            KeyBinding::new("ctrl-left", EditorWordLeft, Some("Editor")),
+            KeyBinding::new("ctrl-right", EditorWordRight, Some("Editor")),
+            KeyBinding::new("ctrl-shift-left", EditorSelectWordLeft, Some("Editor")),
+            KeyBinding::new("ctrl-shift-right", EditorSelectWordRight, Some("Editor")),
+            KeyBinding::new("ctrl-shift-up", EditorSelectLineUp, Some("Editor")),
+            KeyBinding::new("ctrl-shift-down", EditorSelectLineDown, Some("Editor")),
+            KeyBinding::new("ctrl-home", EditorDocStart, Some("Editor")),
+            KeyBinding::new("ctrl-end", EditorDocEnd, Some("Editor")),
+            KeyBinding::new("ctrl-shift-home", EditorSelectDocStart, Some("Editor")),
+            KeyBinding::new("ctrl-shift-end", EditorSelectDocEnd, Some("Editor")),
+            KeyBinding::new("ctrl-backspace", EditorDeleteWordLeft, Some("Editor")),
+            KeyBinding::new("ctrl-delete", EditorDeleteWordRight, Some("Editor")),
+            KeyBinding::new(
+                "ctrl-shift-backspace",
+                EditorDeleteLineStart,
+                Some("Editor"),
+            ),
+            KeyBinding::new("ctrl-shift-delete", EditorDeleteLineEnd, Some("Editor")),
+            KeyBinding::new("backspace", EditorBackspace, Some("Editor")),
+            KeyBinding::new("delete", EditorDelete, Some("Editor")),
+            KeyBinding::new("enter", EditorNewline, Some("Editor")),
+            KeyBinding::new("shift-enter", EditorPlainNewline, Some("Editor")),
+            KeyBinding::new("f2", EditorEditPicture, Some("Editor")),
+            KeyBinding::new("f3", EditorCyclePictureSize, Some("Editor")),
+            KeyBinding::new("secondary-enter", EditorTableRowBelow, Some("Editor")),
+            KeyBinding::new("tab", IndentAction, Some("Editor")),
+            KeyBinding::new("shift-tab", OutdentAction, Some("Editor")),
+            // Alt+Up/Down (Ctrl+Up/Down is Mission Control on macOS).
+            KeyBinding::new("alt-up", EditorMoveLineUp, Some("Editor")),
+            KeyBinding::new("alt-down", EditorMoveLineDown, Some("Editor")),
+            KeyBinding::new("ctrl-tab", NextTab, None),
+            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+            KeyBinding::new("secondary-b", ToggleBold, Some("Editor")),
+            KeyBinding::new("secondary-i", ToggleItalic, Some("Editor")),
+            KeyBinding::new("secondary-u", ToggleUnderline, Some("Editor")),
+            KeyBinding::new("secondary-shift-x", ToggleStrikethrough, Some("Editor")),
+            KeyBinding::new("secondary-shift-h", ToggleHighlight, Some("Editor")),
+            KeyBinding::new("secondary-1", Heading1, Some("Editor")),
+            KeyBinding::new("secondary-2", Heading2, Some("Editor")),
+            KeyBinding::new("secondary-3", Heading3, Some("Editor")),
+            KeyBinding::new("secondary-4", Heading4, Some("Editor")),
+            KeyBinding::new("secondary-5", Heading5, Some("Editor")),
+            KeyBinding::new("secondary-6", Heading6, Some("Editor")),
+            KeyBinding::new("secondary-e", ToggleInlineCode, Some("Editor")),
+            KeyBinding::new("secondary-k", InsertLink, Some("Editor")),
+            KeyBinding::new("secondary-shift-c", InsertCodeBlock, Some("Editor")),
+            KeyBinding::new("left", EditorLeft, Some("LineField")),
+            KeyBinding::new("right", EditorRight, Some("LineField")),
+            KeyBinding::new("shift-left", EditorSelectLeft, Some("LineField")),
+            KeyBinding::new("shift-right", EditorSelectRight, Some("LineField")),
+            KeyBinding::new("home", EditorHome, Some("LineField")),
+            KeyBinding::new("end", EditorEnd, Some("LineField")),
+            KeyBinding::new("shift-home", EditorSelectHome, Some("LineField")),
+            KeyBinding::new("shift-end", EditorSelectEnd, Some("LineField")),
+            KeyBinding::new("ctrl-home", EditorHome, Some("LineField")),
+            KeyBinding::new("ctrl-end", EditorEnd, Some("LineField")),
+            KeyBinding::new("ctrl-shift-home", EditorSelectHome, Some("LineField")),
+            KeyBinding::new("ctrl-shift-end", EditorSelectEnd, Some("LineField")),
+            KeyBinding::new("ctrl-shift-up", EditorSelectHome, Some("LineField")),
+            KeyBinding::new("ctrl-shift-down", EditorSelectEnd, Some("LineField")),
+            KeyBinding::new("ctrl-left", EditorWordLeft, Some("LineField")),
+            KeyBinding::new("ctrl-right", EditorWordRight, Some("LineField")),
+            KeyBinding::new("ctrl-shift-left", EditorSelectWordLeft, Some("LineField")),
+            KeyBinding::new("ctrl-shift-right", EditorSelectWordRight, Some("LineField")),
+            KeyBinding::new("ctrl-backspace", EditorDeleteWordLeft, Some("LineField")),
+            KeyBinding::new("ctrl-delete", EditorDeleteWordRight, Some("LineField")),
+            KeyBinding::new(
+                "ctrl-shift-backspace",
+                EditorDeleteLineStart,
+                Some("LineField"),
+            ),
+            KeyBinding::new("ctrl-shift-delete", EditorDeleteLineEnd, Some("LineField")),
+            KeyBinding::new("backspace", EditorBackspace, Some("LineField")),
+            KeyBinding::new("delete", EditorDelete, Some("LineField")),
+            KeyBinding::new("enter", FindNextMatch, Some("LineField")),
+            KeyBinding::new("shift-enter", FindPrevMatch, Some("LineField")),
+        ]);
+
+        // macOS text navigation (Option = word, Cmd = line/document).
+        // Ctrl+Arrows are Mission Control there and Macs have no Home/End.
+        if cfg!(target_os = "macos") {
+            for ctx in ["Editor", "LineField"] {
+                let c = Some(ctx);
+                cx.bind_keys([
+                    KeyBinding::new("alt-left", EditorWordLeft, c),
+                    KeyBinding::new("alt-right", EditorWordRight, c),
+                    KeyBinding::new("alt-shift-left", EditorSelectWordLeft, c),
+                    KeyBinding::new("alt-shift-right", EditorSelectWordRight, c),
+                    KeyBinding::new("cmd-left", EditorHome, c),
+                    KeyBinding::new("cmd-right", EditorEnd, c),
+                    KeyBinding::new("cmd-shift-left", EditorSelectHome, c),
+                    KeyBinding::new("cmd-shift-right", EditorSelectEnd, c),
+                    KeyBinding::new("alt-backspace", EditorDeleteWordLeft, c),
+                    KeyBinding::new("alt-delete", EditorDeleteWordRight, c),
+                    KeyBinding::new("cmd-backspace", EditorDeleteLineStart, c),
+                    KeyBinding::new("cmd-delete", EditorDeleteLineEnd, c),
+                ]);
+            }
             cx.bind_keys([
-                KeyBinding::new("secondary-b", ToggleBold, None),
-                KeyBinding::new("secondary-i", ToggleItalic, None),
-                KeyBinding::new("secondary-u", ToggleUnderline, None),
-                KeyBinding::new("secondary-shift-x", ToggleStrikethrough, None),
-                KeyBinding::new("secondary-shift-h", ToggleHighlight, None),
-                KeyBinding::new("secondary-s", SaveFile, None),
-                KeyBinding::new("secondary-o", OpenFile, None),
-                KeyBinding::new("secondary-n", NewNote, None),
-                KeyBinding::new("secondary-shift-n", NewFolder, None),
-                KeyBinding::new("secondary-t", NewTab, None),
-                // Sidebar tree navigation
-                KeyBinding::new("up", SelectPrev, Some("Sidebar")),
-                KeyBinding::new("down", SelectNext, Some("Sidebar")),
-                KeyBinding::new("shift-up", ExtendSelectPrev, Some("Sidebar")),
-                KeyBinding::new("shift-down", ExtendSelectNext, Some("Sidebar")),
-                KeyBinding::new("enter", Confirm, Some("Sidebar")),
-                KeyBinding::new("space", Confirm, Some("Sidebar")),
-                KeyBinding::new("delete", DeleteNote, Some("Sidebar")),
-                KeyBinding::new("secondary-d", DuplicateNote, Some("Sidebar")),
-                KeyBinding::new("left", SidebarCollapse, Some("Sidebar")),
-                KeyBinding::new("right", SidebarExpand, Some("Sidebar")),
-                KeyBinding::new("secondary-w", CloseActiveTab, None),
-                KeyBinding::new("secondary-f", FindReplace, None),
-                KeyBinding::new("secondary-p", QuickOpenNotes, None),
-                KeyBinding::new("secondary-shift-f", QuickOpenContents, None),
-                KeyBinding::new("secondary-\\", ToggleSidebar, None),
-                KeyBinding::new("f11", ToggleZenMode, None),
-                KeyBinding::new("escape", CloseModal, None),
-                KeyBinding::new("secondary-=", ZoomIn, None),
-                KeyBinding::new("secondary-+", ZoomIn, None),
-                KeyBinding::new("secondary--", ZoomOut, None),
-                KeyBinding::new("secondary-0", ResetZoom, None),
-                KeyBinding::new("secondary-z", UndoAction, None),
-                KeyBinding::new("secondary-y", RedoAction, None),
-                KeyBinding::new("secondary-shift-z", RedoAction, None),
-                KeyBinding::new("secondary-1", Heading1, None),
-                KeyBinding::new("secondary-2", Heading2, None),
-                KeyBinding::new("secondary-3", Heading3, None),
-                KeyBinding::new("secondary-4", Heading4, None),
-                KeyBinding::new("secondary-5", Heading5, None),
-                KeyBinding::new("secondary-6", Heading6, None),
-                KeyBinding::new("secondary-e", ToggleInlineCode, None),
-                KeyBinding::new("secondary-k", InsertLink, None),
-                KeyBinding::new("secondary-shift-c", InsertCodeBlock, None),
-                KeyBinding::new("secondary-shift-s", SaveFileAs, None),
-                // Cmd+H hides the app on macOS.
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-alt-f"
-                    } else {
-                        "ctrl-h"
-                    },
-                    OpenReplace,
-                    None,
-                ),
-                KeyBinding::new("secondary-shift-m", ToggleViewMode, None),
-                KeyBinding::new("secondary-shift-l", ToggleLineNumbers, None),
-                KeyBinding::new("secondary-shift-o", ToggleOutline, None),
-                KeyBinding::new("secondary-x", Cut, None),
-                KeyBinding::new("secondary-c", Copy, None),
-                KeyBinding::new("secondary-v", Paste, None),
-                KeyBinding::new("secondary-a", SelectAll, None),
-                KeyBinding::new("f1", OpenShortcuts, None),
-                KeyBinding::new("alt-f", OpenFileMenu, None),
-                KeyBinding::new("alt-e", OpenEditMenu, None),
-                KeyBinding::new("alt-v", OpenViewMenu, None),
-                KeyBinding::new("f10", FocusMenuBar, None),
-                // Menu navigation
-                KeyBinding::new("up", SelectPrev, Some("Menu")),
-                KeyBinding::new("down", SelectNext, Some("Menu")),
-                KeyBinding::new("home", SelectFirst, Some("Menu")),
-                KeyBinding::new("end", SelectLast, Some("Menu")),
-                KeyBinding::new("enter", Confirm, Some("Menu")),
-                KeyBinding::new("space", Confirm, Some("Menu")),
-                KeyBinding::new("escape", CancelMenu, Some("Menu")),
-                KeyBinding::new("left", PrevMenu, Some("Menu")),
-                KeyBinding::new("right", NextMenu, Some("Menu")),
-                // Prompt modal navigation (delete/confirm dialogs)
-                KeyBinding::new("up", PromptUp, Some("PromptModal")),
-                KeyBinding::new("down", PromptDown, Some("PromptModal")),
-                KeyBinding::new("left", PromptUp, Some("PromptModal")),
-                KeyBinding::new("right", PromptDown, Some("PromptModal")),
-                KeyBinding::new("enter", PromptConfirm, Some("PromptModal")),
-                KeyBinding::new("space", PromptConfirm, Some("PromptModal")),
-                // Quick open (Ctrl+P) pop-up
-                KeyBinding::new("up", QuickOpenUp, Some("QuickOpen")),
-                KeyBinding::new("down", QuickOpenDown, Some("QuickOpen")),
-                KeyBinding::new("tab", QuickOpenSwitch, Some("QuickOpen")),
-                KeyBinding::new("shift-tab", QuickOpenSwitch, Some("QuickOpen")),
-                // Text editing. Menu arrows stay on the Menu context.
-                KeyBinding::new("left", EditorLeft, Some("Editor")),
-                KeyBinding::new("right", EditorRight, Some("Editor")),
-                KeyBinding::new("up", EditorUp, Some("Editor")),
-                KeyBinding::new("down", EditorDown, Some("Editor")),
-                KeyBinding::new("shift-left", EditorSelectLeft, Some("Editor")),
-                KeyBinding::new("shift-right", EditorSelectRight, Some("Editor")),
-                KeyBinding::new("shift-up", EditorSelectUp, Some("Editor")),
-                KeyBinding::new("shift-down", EditorSelectDown, Some("Editor")),
-                KeyBinding::new("home", EditorHome, Some("Editor")),
-                KeyBinding::new("end", EditorEnd, Some("Editor")),
-                KeyBinding::new("shift-home", EditorSelectHome, Some("Editor")),
-                KeyBinding::new("shift-end", EditorSelectEnd, Some("Editor")),
-                KeyBinding::new("ctrl-left", EditorWordLeft, Some("Editor")),
-                KeyBinding::new("ctrl-right", EditorWordRight, Some("Editor")),
-                KeyBinding::new("ctrl-shift-left", EditorSelectWordLeft, Some("Editor")),
-                KeyBinding::new("ctrl-shift-right", EditorSelectWordRight, Some("Editor")),
-                KeyBinding::new("ctrl-shift-up", EditorSelectLineUp, Some("Editor")),
-                KeyBinding::new("ctrl-shift-down", EditorSelectLineDown, Some("Editor")),
-                KeyBinding::new("ctrl-home", EditorDocStart, Some("Editor")),
-                KeyBinding::new("ctrl-end", EditorDocEnd, Some("Editor")),
-                KeyBinding::new("ctrl-shift-home", EditorSelectDocStart, Some("Editor")),
-                KeyBinding::new("ctrl-shift-end", EditorSelectDocEnd, Some("Editor")),
-                KeyBinding::new("ctrl-backspace", EditorDeleteWordLeft, Some("Editor")),
-                KeyBinding::new("ctrl-delete", EditorDeleteWordRight, Some("Editor")),
-                KeyBinding::new(
-                    "ctrl-shift-backspace",
-                    EditorDeleteLineStart,
-                    Some("Editor"),
-                ),
-                KeyBinding::new("ctrl-shift-delete", EditorDeleteLineEnd, Some("Editor")),
-                KeyBinding::new("backspace", EditorBackspace, Some("Editor")),
-                KeyBinding::new("delete", EditorDelete, Some("Editor")),
-                KeyBinding::new("enter", EditorNewline, Some("Editor")),
-                KeyBinding::new("shift-enter", EditorPlainNewline, Some("Editor")),
-                KeyBinding::new("f2", EditorEditPicture, Some("Editor")),
-                KeyBinding::new("f3", EditorCyclePictureSize, Some("Editor")),
-                KeyBinding::new("secondary-enter", EditorTableRowBelow, Some("Editor")),
-                KeyBinding::new("tab", IndentAction, Some("Editor")),
-                KeyBinding::new("shift-tab", OutdentAction, Some("Editor")),
-                // Alt+Up/Down (Ctrl+Up/Down is Mission Control on macOS).
-                KeyBinding::new("alt-up", EditorMoveLineUp, Some("Editor")),
-                KeyBinding::new("alt-down", EditorMoveLineDown, Some("Editor")),
-                KeyBinding::new("ctrl-tab", NextTab, None),
-                KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-                KeyBinding::new("secondary-b", ToggleBold, Some("Editor")),
-                KeyBinding::new("secondary-i", ToggleItalic, Some("Editor")),
-                KeyBinding::new("secondary-u", ToggleUnderline, Some("Editor")),
-                KeyBinding::new("secondary-shift-x", ToggleStrikethrough, Some("Editor")),
-                KeyBinding::new("secondary-shift-h", ToggleHighlight, Some("Editor")),
-                KeyBinding::new("secondary-1", Heading1, Some("Editor")),
-                KeyBinding::new("secondary-2", Heading2, Some("Editor")),
-                KeyBinding::new("secondary-3", Heading3, Some("Editor")),
-                KeyBinding::new("secondary-4", Heading4, Some("Editor")),
-                KeyBinding::new("secondary-5", Heading5, Some("Editor")),
-                KeyBinding::new("secondary-6", Heading6, Some("Editor")),
-                KeyBinding::new("secondary-e", ToggleInlineCode, Some("Editor")),
-                KeyBinding::new("secondary-k", InsertLink, Some("Editor")),
-                KeyBinding::new("secondary-shift-c", InsertCodeBlock, Some("Editor")),
-                KeyBinding::new("left", EditorLeft, Some("LineField")),
-                KeyBinding::new("right", EditorRight, Some("LineField")),
-                KeyBinding::new("shift-left", EditorSelectLeft, Some("LineField")),
-                KeyBinding::new("shift-right", EditorSelectRight, Some("LineField")),
-                KeyBinding::new("home", EditorHome, Some("LineField")),
-                KeyBinding::new("end", EditorEnd, Some("LineField")),
-                KeyBinding::new("shift-home", EditorSelectHome, Some("LineField")),
-                KeyBinding::new("shift-end", EditorSelectEnd, Some("LineField")),
-                KeyBinding::new("ctrl-home", EditorHome, Some("LineField")),
-                KeyBinding::new("ctrl-end", EditorEnd, Some("LineField")),
-                KeyBinding::new("ctrl-shift-home", EditorSelectHome, Some("LineField")),
-                KeyBinding::new("ctrl-shift-end", EditorSelectEnd, Some("LineField")),
-                KeyBinding::new("ctrl-shift-up", EditorSelectHome, Some("LineField")),
-                KeyBinding::new("ctrl-shift-down", EditorSelectEnd, Some("LineField")),
-                KeyBinding::new("ctrl-left", EditorWordLeft, Some("LineField")),
-                KeyBinding::new("ctrl-right", EditorWordRight, Some("LineField")),
-                KeyBinding::new("ctrl-shift-left", EditorSelectWordLeft, Some("LineField")),
-                KeyBinding::new("ctrl-shift-right", EditorSelectWordRight, Some("LineField")),
-                KeyBinding::new("ctrl-backspace", EditorDeleteWordLeft, Some("LineField")),
-                KeyBinding::new("ctrl-delete", EditorDeleteWordRight, Some("LineField")),
-                KeyBinding::new(
-                    "ctrl-shift-backspace",
-                    EditorDeleteLineStart,
-                    Some("LineField"),
-                ),
-                KeyBinding::new("ctrl-shift-delete", EditorDeleteLineEnd, Some("LineField")),
-                KeyBinding::new("backspace", EditorBackspace, Some("LineField")),
-                KeyBinding::new("delete", EditorDelete, Some("LineField")),
-                KeyBinding::new("enter", FindNextMatch, Some("LineField")),
-                KeyBinding::new("shift-enter", FindPrevMatch, Some("LineField")),
+                KeyBinding::new("cmd-up", EditorDocStart, Some("Editor")),
+                KeyBinding::new("cmd-down", EditorDocEnd, Some("Editor")),
+                KeyBinding::new("cmd-shift-up", EditorSelectDocStart, Some("Editor")),
+                KeyBinding::new("cmd-shift-down", EditorSelectDocEnd, Some("Editor")),
+                KeyBinding::new("cmd-up", EditorHome, Some("LineField")),
+                KeyBinding::new("cmd-down", EditorEnd, Some("LineField")),
+                KeyBinding::new("cmd-shift-up", EditorSelectHome, Some("LineField")),
+                KeyBinding::new("cmd-shift-down", EditorSelectEnd, Some("LineField")),
             ]);
 
-            // macOS text navigation (Option = word, Cmd = line/document).
-            // Ctrl+Arrows are Mission Control there and Macs have no Home/End.
-            if cfg!(target_os = "macos") {
-                for ctx in ["Editor", "LineField"] {
-                    let c = Some(ctx);
-                    cx.bind_keys([
-                        KeyBinding::new("alt-left", EditorWordLeft, c),
-                        KeyBinding::new("alt-right", EditorWordRight, c),
-                        KeyBinding::new("alt-shift-left", EditorSelectWordLeft, c),
-                        KeyBinding::new("alt-shift-right", EditorSelectWordRight, c),
-                        KeyBinding::new("cmd-left", EditorHome, c),
-                        KeyBinding::new("cmd-right", EditorEnd, c),
-                        KeyBinding::new("cmd-shift-left", EditorSelectHome, c),
-                        KeyBinding::new("cmd-shift-right", EditorSelectEnd, c),
-                        KeyBinding::new("alt-backspace", EditorDeleteWordLeft, c),
-                        KeyBinding::new("alt-delete", EditorDeleteWordRight, c),
-                        KeyBinding::new("cmd-backspace", EditorDeleteLineStart, c),
-                        KeyBinding::new("cmd-delete", EditorDeleteLineEnd, c),
-                    ]);
-                }
+            // Emacs-style Ctrl chords every native macOS text field supports.
+            for ctx in ["Editor", "LineField"] {
+                let c = Some(ctx);
                 cx.bind_keys([
-                    KeyBinding::new("cmd-up", EditorDocStart, Some("Editor")),
-                    KeyBinding::new("cmd-down", EditorDocEnd, Some("Editor")),
-                    KeyBinding::new("cmd-shift-up", EditorSelectDocStart, Some("Editor")),
-                    KeyBinding::new("cmd-shift-down", EditorSelectDocEnd, Some("Editor")),
-                    KeyBinding::new("cmd-up", EditorHome, Some("LineField")),
-                    KeyBinding::new("cmd-down", EditorEnd, Some("LineField")),
-                    KeyBinding::new("cmd-shift-up", EditorSelectHome, Some("LineField")),
-                    KeyBinding::new("cmd-shift-down", EditorSelectEnd, Some("LineField")),
+                    KeyBinding::new("ctrl-a", EditorHome, c),
+                    KeyBinding::new("ctrl-e", EditorEnd, c),
+                    KeyBinding::new("ctrl-k", EditorDeleteLineEnd, c),
+                    KeyBinding::new("ctrl-f", EditorRight, c),
+                    KeyBinding::new("ctrl-b", EditorLeft, c),
                 ]);
-
-                // Emacs-style Ctrl chords every native macOS text field supports.
-                for ctx in ["Editor", "LineField"] {
-                    let c = Some(ctx);
-                    cx.bind_keys([
-                        KeyBinding::new("ctrl-a", EditorHome, c),
-                        KeyBinding::new("ctrl-e", EditorEnd, c),
-                        KeyBinding::new("ctrl-k", EditorDeleteLineEnd, c),
-                        KeyBinding::new("ctrl-f", EditorRight, c),
-                        KeyBinding::new("ctrl-b", EditorLeft, c),
-                    ]);
-                }
-                cx.bind_keys([
-                    KeyBinding::new("ctrl-n", EditorDown, Some("Editor")),
-                    KeyBinding::new("ctrl-p", EditorUp, Some("Editor")),
-                    KeyBinding::new("cmd-,", OpenSettingsMenu, None),
-                    KeyBinding::new("cmd-m", MinimizeWindow, None),
-                ]);
-
-                // Cmd+Q, and quit once the last window is gone (macOS keeps
-                // the process alive otherwise).
-                cx.bind_keys([KeyBinding::new("cmd-q", QuitApp, None)]);
-                cx.on_window_closed(|cx| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
-                .detach();
             }
+            cx.bind_keys([
+                KeyBinding::new("ctrl-n", EditorDown, Some("Editor")),
+                KeyBinding::new("ctrl-p", EditorUp, Some("Editor")),
+                KeyBinding::new("cmd-,", OpenSettingsMenu, None),
+                KeyBinding::new("cmd-m", MinimizeWindow, None),
+            ]);
 
-            let opened = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(960.0), px(640.0)),
-                        cx,
-                    ))),
-                    window_decorations: Some(WindowDecorations::Client),
-                    window_min_size: Some(size(px(360.0), px(360.0))),
-                    app_id: Some("litemark".into()),
-                    titlebar: window_titlebar(),
-                    ..Default::default()
-                },
-                move |_, cx| cx.new(|cx| LiteMarkApp::new(initial_file.clone(), speed_test, cx)),
-            );
-            // No display server, or the window system refused the window:
-            // say so instead of panicking with a raw unwrap message.
-            let window = match opened {
-                Ok(window) => window,
-                Err(err) => {
-                    eprintln!("LiteMark couldn't open its window: {err:#}");
-                    std::process::exit(1);
+            // Cmd+Q, and quit once the last window is gone (macOS keeps
+            // the process alive otherwise).
+            cx.bind_keys([KeyBinding::new("cmd-q", QuitApp, None)]);
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
                 }
-            };
-            if speed_test {
-                let _ = window.update(cx, |app, _, cx| app.start_speed_test(true, cx));
+            })
+            .detach();
+        }
+
+        // The first note opens with the window. A PDF needs its text
+        // extracted first, so it opens as a tab like the other files, and a
+        // folder is shown in the sidebar.
+        let mut waiting = std::collections::VecDeque::new();
+        while let Ok(file) = files_to_open.try_recv() {
+            waiting.push_back(file);
+        }
+        let first_note = waiting
+            .iter()
+            .position(|file| !is_pdf_path(file) && !file.is_dir());
+        let initial_file = first_note.and_then(|index| waiting.remove(index));
+
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(960.0), px(640.0)),
+                    cx,
+                ))),
+                window_decorations: Some(WindowDecorations::Client),
+                window_min_size: Some(size(px(360.0), px(360.0))),
+                app_id: Some("litemark".into()),
+                titlebar: window_titlebar(),
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|cx| LiteMarkApp::new(initial_file.clone(), speed_test, cx)),
+        );
+        // No display server, or the window system refused the window:
+        // say so instead of panicking with a raw unwrap message.
+        let window = match opened {
+            Ok(window) => window,
+            Err(err) => {
+                eprintln!("LiteMark couldn't open its window: {err:#}");
+                std::process::exit(1);
             }
-            // Files other launches hand over open as tabs here.
-            if let Some(incoming) = incoming {
-                // A thread blocks on the handover channel and wakes the UI
-                // only when a path arrives, instead of polling on a timer.
-                let (tx, mut woken) = futures::channel::mpsc::unbounded::<PathBuf>();
-                let forwarder = std::thread::Builder::new()
-                    .name("incoming-files".into())
-                    .spawn(move || {
-                        while let Ok(path) = incoming.recv() {
-                            if tx.unbounded_send(path).is_err() {
-                                break;
-                            }
-                        }
-                    });
-                if forwarder.is_err() {
-                    eprintln!("litemark: could not watch for files from other launches");
-                }
-                cx.spawn(async move |cx| {
-                    use futures::StreamExt;
-                    while let Some(path) = woken.next().await {
-                        let updated = window.update(cx, |app, window, cx| {
-                            app.open_path(path, cx);
-                            // Redraw now, or the new tab only shows once the
-                            // user next moves the mouse over the window.
-                            cx.notify();
-                            window.activate_window();
-                        });
-                        // The window is gone: stop waiting.
-                        if updated.is_err() {
-                            return;
+        };
+        if speed_test {
+            let _ = window.update(cx, |app, _, cx| app.start_speed_test(true, cx));
+        }
+        if let Some(incoming) = incoming {
+            // A thread blocks on the handover channel and wakes the UI
+            // only when a path arrives, instead of polling on a timer.
+            let forwarder = std::thread::Builder::new()
+                .name("incoming-files".into())
+                .spawn(move || {
+                    while let Ok(path) = incoming.recv() {
+                        if open_file.unbounded_send(path).is_err() {
+                            break;
                         }
                     }
-                })
-                .detach();
+                });
+            if forwarder.is_err() {
+                eprintln!("litemark: could not watch for files from other launches");
             }
-        });
+        }
+        cx.spawn(async move |cx| {
+            use futures::StreamExt;
+            let mut files = futures::stream::iter(waiting).chain(files_to_open);
+            while let Some(path) = files.next().await {
+                // Off the UI thread: a network folder can take long to answer.
+                let (path, is_folder) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let is_folder = path.is_dir();
+                        (path, is_folder)
+                    })
+                    .await;
+                let updated = window.update(cx, |app, window, cx| {
+                    if is_folder {
+                        app.open_folder(path);
+                    } else {
+                        app.open_path(path, cx);
+                    }
+                    // Redraw now, or the new tab only shows once the
+                    // user next moves the mouse over the window.
+                    cx.notify();
+                    window.activate_window();
+                });
+                // The window is gone: stop waiting.
+                if updated.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    });
+}
+
+/// The files and folders named on the command line that exist. A name can be any bytes on
+/// Linux, so the arguments are never turned into text.
+fn launch_files(args: impl Iterator<Item = OsString>) -> Vec<PathBuf> {
+    args.map(PathBuf::from)
+        .filter(|path| path.exists())
+        .map(|path| absolute_path(&path))
+        .collect()
+}
+
+/// `path` from the root, without `..`: saved with the open tabs, it has to
+/// mean the same file when LiteMark starts in another folder.
+fn absolute_path(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !path.components().any(|part| part == Component::ParentDir) {
+        return path;
+    }
+    // `..` can follow a symlink, so only the file system can resolve it.
+    let folder = path.parent().and_then(|dir| dunce::canonicalize(dir).ok());
+    match (folder, path.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => path,
+    }
 }
 
 /// Sends stdout and stderr to the console of the process that started
@@ -613,6 +673,63 @@ fn window_titlebar() -> Option<TitlebarOptions> {
         })
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod launch_file_tests {
+    // Not `super::*`: that brings in gpui's own `test` attribute.
+    use super::{absolute_path, file_url_path, launch_files};
+    use std::env;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn launch_files_are_absolute_and_skip_what_does_not_exist() {
+        // Relative to the folder the tests run in, the crate's own.
+        let here = env::current_dir().unwrap();
+        let args = [
+            "Cargo.toml",
+            "--no-such-flag",
+            "no such file.md",
+            "src/main.rs",
+        ];
+        assert_eq!(
+            launch_files(args.iter().map(OsString::from)),
+            [here.join("Cargo.toml"), here.join("src").join("main.rs")]
+        );
+    }
+
+    #[test]
+    fn a_parent_folder_in_a_launch_path_is_resolved() {
+        let root = dunce::canonicalize(".").unwrap();
+        assert_eq!(
+            absolute_path(Path::new("src/../Cargo.toml")),
+            root.join("Cargo.toml")
+        );
+    }
+
+    // macOS file names are always text, so it refuses to create this one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_file_whose_name_is_not_text_is_kept() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = env::temp_dir().join(format!("litemark-launch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(OsString::from_vec(b"caf\xe9.md".to_vec()));
+        std::fs::write(&file, "x").unwrap();
+        let files = launch_files([file.clone().into_os_string()].into_iter());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(files, [file]);
+    }
+
+    #[test]
+    fn finder_urls_become_paths() {
+        assert_eq!(
+            file_url_path("file:///Users/me/My%20notes/caf%C3%A9%20%231%3F.md"),
+            Some(PathBuf::from("/Users/me/My notes/café #1?.md"))
+        );
+        assert_eq!(file_url_path("file://server/share/a.md"), None);
     }
 }
 

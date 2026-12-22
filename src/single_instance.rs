@@ -1,21 +1,28 @@
-//! One running LiteMark per user: launching the app again with a file hands
-//! that file to the running window instead of opening a second window.
+//! One running LiteMark per user: launching the app again with files hands
+//! them to the running window instead of opening a second window.
 //!
 //! Over a socket in the user's runtime directory on Unix, and over a named
-//! pipe on Windows.
+//! pipe on Windows. The message is one absolute path per line. If a name has a
+//! line break in it, the message starts with a zero byte and every path ends
+//! with one instead, which no path can contain. Ordinary names keep the form
+//! older versions understand, as one may still be running after an update.
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
+/// Longest message that is read, so a stray client can't grow it.
+#[cfg(any(unix, windows))]
+const MAX_MESSAGE_BYTES: u64 = 1024 * 1024;
+
 pub enum Claim {
-    /// Another LiteMark took the file; this process should exit.
+    /// Another LiteMark took the files; this process should exit.
     HandedOff,
     /// This process is the main one. Files sent by later launches arrive here.
     Primary(Option<Receiver<PathBuf>>),
 }
 
 #[cfg(unix)]
-pub fn claim(file: Option<&std::path::Path>) -> Claim {
+pub fn claim(files: &[PathBuf]) -> Claim {
     let Some(dir) = dirs::runtime_dir().or_else(dirs::cache_dir) else {
         return Claim::Primary(None);
     };
@@ -30,11 +37,11 @@ pub fn claim(file: Option<&std::path::Path>) -> Claim {
         }
         let _ = std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700));
     }
-    claim_at(&private.join("litemark.sock"), file)
+    claim_at(&private.join("litemark.sock"), files)
 }
 
 #[cfg(windows)]
-pub fn claim(file: Option<&std::path::Path>) -> Claim {
+pub fn claim(files: &[PathBuf]) -> Claim {
     // Pipe names are machine-wide, so keep each user's, and each sign-in
     // session's (Remote Desktop next to the local screen), apart.
     let user: String = std::env::var("USERNAME")
@@ -42,7 +49,10 @@ pub fn claim(file: Option<&std::path::Path>) -> Claim {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-    claim_at(&format!(r"\\.\pipe\litemark-{user}-{}", session_id()), file)
+    claim_at(
+        &format!(r"\\.\pipe\litemark-{user}-{}", session_id()),
+        files,
+    )
 }
 
 #[cfg(windows)]
@@ -110,19 +120,56 @@ fn served_by_us(pipe: &std::fs::File) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn claim(_file: Option<&std::path::Path>) -> Claim {
+pub fn claim(_files: &[PathBuf]) -> Claim {
     Claim::Primary(None)
 }
 
-/// `canonicalize` gives `\\?\C:\...` on Windows; drop the prefix so the path
-/// matches the ones tabs already hold.
-#[cfg(windows)]
-fn plain_path(path: &std::path::Path) -> PathBuf {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
-        _ => path,
+/// `files` as a message, in the form described at the top.
+#[cfg(any(unix, windows))]
+fn message(files: &[PathBuf]) -> Vec<u8> {
+    let paths = || files.iter().map(|file| file.as_os_str().as_encoded_bytes());
+    let mut message = Vec::new();
+    let mut end = b'\n';
+    if paths().any(|path| path.contains(&end)) {
+        end = 0;
+        message.push(end);
     }
+    for path in paths() {
+        message.extend_from_slice(path);
+        message.push(end);
+    }
+    message
+}
+
+/// The paths of a message, up to where it stops or breaks off.
+#[cfg(any(unix, windows))]
+fn read_paths(stream: impl std::io::Read) -> Vec<PathBuf> {
+    use std::io::Read;
+
+    let mut message = Vec::new();
+    // An error or a timeout ends the message, and what came before it counts.
+    let _ = stream.take(MAX_MESSAGE_BYTES).read_to_end(&mut message);
+    let (end, paths) = match message.split_first() {
+        Some((0, paths)) => (0, paths),
+        _ => (b'\n', &message[..]),
+    };
+    paths
+        .split_inclusive(|byte| *byte == end)
+        .filter_map(|path| path.strip_suffix(&[end]))
+        .filter(|path| !path.is_empty())
+        .map(|path| path_from_bytes(path.to_vec()))
+        .collect()
+}
+
+#[cfg(unix)]
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(bytes).into()
+}
+
+#[cfg(windows)]
+fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
 #[cfg(windows)]
@@ -180,24 +227,20 @@ fn create_pipe_instance(pipe: &str, first: bool) -> Option<usize> {
 }
 
 #[cfg(windows)]
-fn claim_at(pipe: &str, file: Option<&std::path::Path>) -> Claim {
-    use std::io::{BufRead, BufReader, Read, Write};
+fn claim_at(pipe: &str, files: &[PathBuf]) -> Claim {
+    use std::io::Write;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED};
     use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
     use windows_sys::Win32::System::IO::CancelIoEx;
 
     if let Some(mut stream) = connect_pipe(pipe) {
-        let Some(file) = file else {
-            // Another LiteMark is already running: open a plain window.
-            return Claim::Primary(None);
-        };
-        if !served_by_us(&stream) {
+        // Another LiteMark is already running. With no file, or when it isn't
+        // this user's, open a plain window.
+        if files.is_empty() || !served_by_us(&stream) {
             return Claim::Primary(None);
         }
-        let mut message = plain_path(file).to_string_lossy().into_owned().into_bytes();
-        message.push(b'\n');
-        return if stream.write_all(&message).is_ok() {
+        return if stream.write_all(&message(files)).is_ok() {
             Claim::HandedOff
         } else {
             // It answered but took nothing.
@@ -234,28 +277,17 @@ fn claim_at(pipe: &str, file: Option<&std::path::Path>) -> Claim {
                 let (done_tx, done_rx) = std::sync::mpsc::channel();
                 let reader = stream.clone();
                 std::thread::spawn(move || {
-                    let mut line = Vec::new();
-                    // A path is short; cap the read so a stray client can't
-                    // grow it.
-                    let read = BufReader::new((&*reader).take(8192)).read_until(b'\n', &mut line);
-                    let _ = done_tx.send(read.map(|_| line));
+                    let _ = done_tx.send(read_paths(&*reader));
                 });
-                let mut line = match done_rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                    Ok(Ok(line)) => line,
-                    Ok(Err(_)) => return,
-                    Err(_) => {
-                        // Silent client: abort the blocked read so its thread
-                        // ends and the pipe closes. `stream` is still held
-                        // here, so the handle is valid.
-                        unsafe { CancelIoEx(stream.as_raw_handle() as _, std::ptr::null()) };
-                        return;
-                    }
+                let Ok(paths) = done_rx.recv_timeout(std::time::Duration::from_secs(2)) else {
+                    // Silent client: abort the blocked read so its thread
+                    // ends and the pipe closes. `stream` is still held
+                    // here, so the handle is valid.
+                    unsafe { CancelIoEx(stream.as_raw_handle() as _, std::ptr::null()) };
+                    return;
                 };
-                while matches!(line.last(), Some(b'\n' | b'\r')) {
-                    line.pop();
-                }
-                if !line.is_empty() {
-                    let _ = tx.send(PathBuf::from(String::from_utf8_lossy(&line).into_owned()));
+                for path in paths {
+                    let _ = tx.send(path);
                 }
             });
             match next {
@@ -268,24 +300,20 @@ fn claim_at(pipe: &str, file: Option<&std::path::Path>) -> Claim {
 }
 
 #[cfg(unix)]
-fn claim_at(sock: &std::path::Path, file: Option<&std::path::Path>) -> Claim {
-    use std::io::{BufRead, BufReader, Read, Write};
+fn claim_at(sock: &std::path::Path, files: &[PathBuf]) -> Claim {
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
 
     if let Ok(mut stream) = UnixStream::connect(sock) {
-        let Some(file) = file else {
-            // Another LiteMark is already running: open a plain window and
-            // leave its socket alone so it stays reachable.
-            return Claim::Primary(None);
+        // Another LiteMark is already running. With no file, or when it
+        // answered but took nothing, open a plain window and leave its socket
+        // alone so it stays reachable.
+        return if !files.is_empty() && stream.write_all(&message(files)).is_ok() {
+            Claim::HandedOff
+        } else {
+            Claim::Primary(None)
         };
-        let path = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-        let sent = stream.write_all(path.as_os_str().as_encoded_bytes());
-        if sent.is_ok() && stream.write_all(b"\n").is_ok() {
-            return Claim::HandedOff;
-        }
-        // It answered but took nothing: don't tear its socket down.
-        return Claim::Primary(None);
     }
     // Nobody is listening (or the socket is left over from a crash).
     let _ = std::fs::remove_file(sock);
@@ -298,24 +326,10 @@ fn claim_at(sock: &std::path::Path, file: Option<&std::path::Path>) -> Claim {
         for stream in listener.incoming().flatten() {
             // A client that connects and says nothing must not block the rest.
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-            let mut line = Vec::new();
-            // A path is short; cap the read so a stray client can't grow it.
-            if BufReader::new(stream.take(8192))
-                .read_until(b'\n', &mut line)
-                .is_err()
-            {
-                continue;
-            }
-            while line.last() == Some(&b'\n') {
-                line.pop();
-            }
-            if line.is_empty() {
-                continue;
-            }
-            use std::os::unix::ffi::OsStringExt;
-            let path = PathBuf::from(std::ffi::OsString::from_vec(line));
-            if tx.send(path).is_err() {
-                break;
+            for path in read_paths(stream) {
+                if tx.send(path).is_err() {
+                    return;
+                }
             }
         }
     });
@@ -327,20 +341,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_second_launch_hands_its_file_to_the_first() {
+    fn a_second_launch_hands_its_files_to_the_first() {
         let dir = std::env::temp_dir().join(format!("litemark-si-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("litemark.sock");
-        let file = dir.join("a.md");
-        std::fs::write(&file, "x").unwrap();
+        // The second name isn't text, and the list is longer than one read.
+        let mut files = vec![dir.join("a.md"), path_from_bytes(b"/n/caf\xe9.md".to_vec())];
+        files.extend((0..500).map(|i| dir.join(format!("a longer note name {i}.md"))));
 
-        let Claim::Primary(Some(rx)) = claim_at(&sock, None) else {
+        let Claim::Primary(Some(rx)) = claim_at(&sock, &[]) else {
             panic!("first launch should be the main one");
         };
-        assert!(matches!(claim_at(&sock, Some(&file)), Claim::HandedOff));
-        let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert_eq!(got, file.canonicalize().unwrap());
+        // A launch with no file leaves the socket alone.
+        assert!(matches!(claim_at(&sock, &[]), Claim::Primary(None)));
+        assert!(matches!(claim_at(&sock, &files), Claim::HandedOff));
+        for file in &files {
+            let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(got, *file);
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_message_that_breaks_off_gives_only_whole_paths() {
+        let paths = |message: &[u8]| read_paths(message);
+        assert_eq!(
+            paths(b"/a.md\n\n/b.md\n/half"),
+            [PathBuf::from("/a.md"), PathBuf::from("/b.md")]
+        );
+        assert_eq!(paths(b"\0/a.md\0/half"), [PathBuf::from("/a.md")]);
+        assert!(paths(b"").is_empty());
+
+        // Never read on after an error: a silent client would block for good.
+        struct Silent(u32);
+        impl std::io::Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                assert_eq!(self.0, 1);
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+        }
+        assert!(read_paths(Silent(0)).is_empty());
+    }
+
+    #[test]
+    fn a_line_break_in_a_name_does_not_split_it() {
+        let plain = PathBuf::from("/n/a.md");
+        let broken = PathBuf::from("/n/two\nlines.md");
+        let files = [plain.clone(), broken];
+        assert_eq!(read_paths(&message(&files)[..]), files);
+        // Versions before this form read one path per line.
+        assert_eq!(message(&[plain]), b"/n/a.md\n");
     }
 }
 
@@ -349,18 +400,17 @@ mod windows_tests {
     use super::*;
 
     #[test]
-    fn a_second_launch_hands_its_file_to_the_first() {
+    fn a_second_launch_hands_its_files_to_the_first() {
         let pipe = format!(r"\\.\pipe\litemark-test-{}", std::process::id());
-        let dir = std::env::temp_dir().join(format!("litemark-si-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.md");
-        std::fs::write(&file, "x").unwrap();
+        let files: Vec<PathBuf> = (0..500)
+            .map(|i| PathBuf::from(format!(r"C:\notes\a longer note name {i}.md")))
+            .collect();
 
-        let Claim::Primary(Some(rx)) = claim_at(&pipe, None) else {
+        let Claim::Primary(Some(rx)) = claim_at(&pipe, &[]) else {
             panic!("first launch should be the main one");
         };
         // A launch with no file leaves the pipe alone.
-        assert!(matches!(claim_at(&pipe, None), Claim::Primary(None)));
+        assert!(matches!(claim_at(&pipe, &[]), Claim::Primary(None)));
         // A pipe this process created passes the owner check.
         let client = connect_pipe(&pipe).unwrap();
         assert!(served_by_us(&client));
@@ -368,11 +418,12 @@ mod windows_tests {
         // The name is taken: nobody else can claim it as the first instance.
         assert!(create_pipe_instance(&pipe, true).is_none());
         for _ in 0..2 {
-            assert!(matches!(claim_at(&pipe, Some(&file)), Claim::HandedOff));
-            let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-            assert_eq!(got, plain_path(&file));
+            assert!(matches!(claim_at(&pipe, &files), Claim::HandedOff));
+            for file in &files {
+                let got = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+                assert_eq!(got, *file);
+            }
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -384,13 +435,13 @@ mod windows_silent_client_tests {
     #[test]
     fn a_silent_client_is_dropped_and_does_not_block_others() {
         let pipe = format!(r"\\.\pipe\litemark-test-silent-{}", std::process::id());
-        let Claim::Primary(Some(rx)) = claim_at(&pipe, None) else {
+        let Claim::Primary(Some(rx)) = claim_at(&pipe, &[]) else {
             panic!("first launch should be the main one");
         };
         let mut silent = connect_pipe(&pipe).unwrap();
         // Another launch still gets through while the silent one is connected.
-        let file = std::env::temp_dir();
-        assert!(matches!(claim_at(&pipe, Some(&file)), Claim::HandedOff));
+        let files = [std::env::temp_dir()];
+        assert!(matches!(claim_at(&pipe, &files), Claim::HandedOff));
         rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         // After the timeout the server closes its end, so writing fails.
         std::thread::sleep(std::time::Duration::from_millis(3000));
