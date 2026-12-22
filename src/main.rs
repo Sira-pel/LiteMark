@@ -531,12 +531,15 @@ fn main() {
         }
 
         // The first note opens with the window. A PDF needs its text
-        // extracted first, so it opens as a tab like the other files.
+        // extracted first, so it opens as a tab like the other files, and a
+        // folder is shown in the sidebar.
         let mut waiting = std::collections::VecDeque::new();
         while let Ok(file) = files_to_open.try_recv() {
             waiting.push_back(file);
         }
-        let first_note = waiting.iter().position(|file| !is_pdf_path(file));
+        let first_note = waiting
+            .iter()
+            .position(|file| !is_pdf_path(file) && !file.is_dir());
         let initial_file = first_note.and_then(|index| waiting.remove(index));
 
         let opened = cx.open_window(
@@ -586,8 +589,20 @@ fn main() {
             use futures::StreamExt;
             let mut files = futures::stream::iter(waiting).chain(files_to_open);
             while let Some(path) = files.next().await {
+                // Off the UI thread: a network folder can take long to answer.
+                let (path, is_folder) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let is_folder = path.is_dir();
+                        (path, is_folder)
+                    })
+                    .await;
                 let updated = window.update(cx, |app, window, cx| {
-                    app.open_path(path, cx);
+                    if is_folder {
+                        app.open_folder(path);
+                    } else {
+                        app.open_path(path, cx);
+                    }
                     // Redraw now, or the new tab only shows once the
                     // user next moves the mouse over the window.
                     cx.notify();
@@ -603,7 +618,7 @@ fn main() {
     });
 }
 
-/// The files named on the command line that exist. A name can be any bytes on
+/// The files and folders named on the command line that exist. A name can be any bytes on
 /// Linux, so the arguments are never turned into text.
 fn launch_files(args: impl Iterator<Item = OsString>) -> Vec<PathBuf> {
     args.map(PathBuf::from)

@@ -110,6 +110,11 @@ fn several_files_each_open_in_a_tab() {
         for name in names {
             app.open_path(dir.join(name), cx);
         }
+        // The message names the file it is about, also when asked again.
+        let toast = |app: &LiteMarkApp| app.saved_toast.clone().unwrap();
+        assert_eq!(toast(app), "three.pdf will open after the PDF before it");
+        app.open_path(dir.join("one.pdf"), cx);
+        assert_eq!(toast(app), "Still opening one.pdf…");
     });
     cx.run_until_parked();
     let open = view.read_with(cx, |app, _| {
@@ -118,6 +123,27 @@ fn several_files_each_open_in_a_tab() {
     });
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(open, names.map(|name| dir.join(name)));
+}
+
+#[std_test]
+fn a_folder_given_at_launch_is_shown_in_the_sidebar() {
+    let dir = std::env::temp_dir().join(format!("litemark-open-dir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.md"), "a").unwrap();
+
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("note", cx));
+    view.update(cx, |app, _| {
+        app.show_sidebar = false;
+        let tabs = app.tabs.len();
+        app.open_folder(dir.clone());
+        assert!(app.show_sidebar);
+        assert_eq!(app.workspace.folder_path, dir);
+        assert_eq!(app.workspace.files.len(), 1);
+        assert_eq!((app.tabs.len(), &app.error_message), (tabs, &None));
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]

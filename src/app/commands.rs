@@ -513,10 +513,15 @@ impl LiteMarkApp {
     /// tab. One PDF is extracted at a time; the others wait their turn.
     fn open_pdf_in_background(&mut self, name: String, path: PathBuf, cx: &mut Context<Self>) {
         if let Some(opening) = &self.pdf_opening {
+            let message = if *opening == path {
+                format!("Still opening {name}…")
+            } else {
+                format!("{name} will open after the PDF before it")
+            };
             if *opening != path && !self.pdf_queue.contains(&path) {
                 self.pdf_queue.push_back(path);
             }
-            self.show_toast("Still opening a PDF…", cx);
+            self.show_toast(message, cx);
             return;
         }
         self.pdf_opening = Some(path.clone());

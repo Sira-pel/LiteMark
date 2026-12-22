@@ -2,7 +2,10 @@
 //! them to the running window instead of opening a second window.
 //!
 //! Over a socket in the user's runtime directory on Unix, and over a named
-//! pipe on Windows. The message is one absolute path per line.
+//! pipe on Windows. The message is one absolute path per line. If a name has a
+//! line break in it, the message starts with a zero byte and every path ends
+//! with one instead, which no path can contain. Ordinary names keep the form
+//! older versions understand, as one may still be running after an update.
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -121,13 +124,19 @@ pub fn claim(_files: &[PathBuf]) -> Claim {
     Claim::Primary(None)
 }
 
-/// `files` as a message, one path per line.
+/// `files` as a message, in the form described at the top.
 #[cfg(any(unix, windows))]
 fn message(files: &[PathBuf]) -> Vec<u8> {
+    let paths = || files.iter().map(|file| file.as_os_str().as_encoded_bytes());
     let mut message = Vec::new();
-    for file in files {
-        message.extend_from_slice(file.as_os_str().as_encoded_bytes());
-        message.push(b'\n');
+    let mut end = b'\n';
+    if paths().any(|path| path.contains(&end)) {
+        end = 0;
+        message.push(end);
+    }
+    for path in paths() {
+        message.extend_from_slice(path);
+        message.push(end);
     }
     message
 }
@@ -138,11 +147,15 @@ fn read_paths(stream: impl std::io::Read) -> Vec<PathBuf> {
     use std::io::{BufRead, BufReader};
 
     let mut reader = BufReader::new(stream.take(MAX_MESSAGE_BYTES));
+    let end = match reader.fill_buf() {
+        Ok([0, ..]) => 0,
+        _ => b'\n',
+    };
     let mut paths = Vec::new();
-    let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line).is_ok() && line.pop() == Some(b'\n') {
-        if !line.is_empty() {
-            paths.push(path_from_bytes(std::mem::take(&mut line)));
+    let mut path = Vec::new();
+    while reader.read_until(end, &mut path).is_ok() && path.pop() == Some(end) {
+        if !path.is_empty() {
+            paths.push(path_from_bytes(std::mem::take(&mut path)));
         }
     }
     paths
@@ -356,7 +369,18 @@ mod tests {
             paths(b"/a.md\n\n/b.md\n/half"),
             [PathBuf::from("/a.md"), PathBuf::from("/b.md")]
         );
+        assert_eq!(paths(b"\0/a.md\0/half"), [PathBuf::from("/a.md")]);
         assert!(paths(b"").is_empty());
+    }
+
+    #[test]
+    fn a_line_break_in_a_name_does_not_split_it() {
+        let plain = PathBuf::from("/n/a.md");
+        let broken = PathBuf::from("/n/two\nlines.md");
+        let files = [plain.clone(), broken];
+        assert_eq!(read_paths(&message(&files)[..]), files);
+        // Versions before this form read one path per line.
+        assert_eq!(message(&[plain]), b"/n/a.md\n");
     }
 }
 
