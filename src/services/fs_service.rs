@@ -41,18 +41,51 @@ unsafe extern "C" {
 
 pub const INITIAL_MARKDOWN: &str = r#"# Welcome to LiteMark
 
-LiteMark is a native Markdown and text editor. Your notes are kept in the LiteMark Notes folder on your Desktop by default. Press `Ctrl+\` (`Cmd+\` on Mac) to show or hide the sidebar.
+LiteMark is a fast Markdown editor that works offline. This page is a normal note, so click anywhere and try things out.
 
-## Formatting
+On a Mac, press `Cmd` where this page says `Ctrl`.
 
-- **Bold**, *italic*, <u>underline</u>, and ~~strikethrough~~
-- Headings, lists, and task lists
-- [x] Open and save `.md` and `.txt` files
-- [x] Switch between the raw view and the WYSIWYG view
+## Start here
 
-> A quote.
+- [ ] Make a note with `Ctrl+N`
+- [ ] Switch between the formatted view and raw Markdown with `Ctrl+Shift+M`
+- [ ] Show or hide the sidebar with `Ctrl+\`
+- [ ] See every shortcut with `F1`
 
-```
+## Your notes
+
+Notes are plain `.md` files in the LiteMark Notes folder on your Desktop. To keep them somewhere else, choose **File → Change folder…**
+
+## Write
+
+- **Bold**, *italic*, <u>underline</u>, ~~strikethrough~~, ==highlight== and `inline code`
+- Paste or drop a picture into a note, then drag its corner to resize it
+- Paste a web address over selected text to turn it into a link
+
+> Formatting is saved as ordinary Markdown, so other apps can read it too.
+
+## Find
+
+| Press | To |
+| --- | --- |
+| `Ctrl+P` | Open a note by name |
+| `Ctrl+F` | Find in this note |
+| `Ctrl+Shift+F` | Search all notes |
+| `Ctrl+Shift+O` | Show the outline |
+
+## Link notes together
+
+Type `[[` and pick a note to link to it. Hold `Ctrl` and click a link to open it. The outline also lists the notes that link to the one you are reading.
+
+## Math and code
+
+Put a formula between `$$` signs:
+
+$$a^2 + b^2 = c^2$$
+
+Name the language of a code block to give it colors:
+
+```rust
 fn main() {
     println!("Hello from LiteMark!");
 }
