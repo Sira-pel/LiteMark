@@ -2551,15 +2551,35 @@ pub struct DisplayTextFastGuard<'a> {
     cache: Option<std::sync::MutexGuard<'a, InlineCache>>,
 }
 
-impl<'a> DisplayTextFastGuard<'a> {
+impl DisplayTextFastGuard<'_> {
+    /// The same texts, to share between threads while this guard is held.
+    #[inline]
+    pub fn texts(&self) -> DisplayTexts<'_> {
+        DisplayTexts {
+            doc: self.doc,
+            content: self.content,
+            cache: self.cache.as_deref(),
+        }
+    }
+}
+
+/// See [`DisplayTextFastGuard::texts`].
+#[derive(Clone, Copy)]
+pub struct DisplayTexts<'a> {
+    doc: &'a ParsedDocument,
+    content: &'a str,
+    cache: Option<&'a InlineCache>,
+}
+
+impl<'a> DisplayTexts<'a> {
     /// Best zero-parse display text slice of line `idx`: uses cached inline
     /// `display_text_owned` if already cached, else borrows zero-copy from
     /// `content` without invoking `pulldown-cmark`.
     #[inline]
-    pub fn display_text(&self, idx: usize) -> &str {
+    pub fn display_text(&self, idx: usize) -> &'a str {
         let line = self.doc.lines[idx];
         if line.needs_inline_resolve_standalone() {
-            if let Some(cache) = self.cache.as_deref() {
+            if let Some(cache) = self.cache {
                 if let Some((_, Some(inl))) = cache.entries.get(&idx) {
                     if let Some(owned) = inl.display_text_owned.as_deref() {
                         return owned;
@@ -5528,7 +5548,7 @@ impl ParsedDocument {
         let mut new_tables_meta = Vec::new();
         let mut new_table_rows = TableRows::default();
         let mut new_checkpoints = Vec::new();
-        let mut resync: Option<(usize, usize, usize, Shift, bool, bool)> = None;
+        let mut resync: Option<(usize, usize, usize, Shift, bool)> = None;
         // First try resyncing inside a long paragraph once the parse is more
         // than `MAX_SOFT_RUN_LINES` lines past the edit; if the line structure
         // just before that point changed, parse again without it.
@@ -5588,14 +5608,7 @@ impl ParsedDocument {
                                         line_delta: i as isize - k as isize,
                                     };
                                     if shift.state_eq(old_state, now) {
-                                        resync = Some((
-                                            i,
-                                            k,
-                                            cix,
-                                            shift,
-                                            now.table.is_some(),
-                                            now.open_fence.is_none(),
-                                        ));
+                                        resync = Some((i, k, cix, shift, now.table.is_some()));
                                         return Step::Stop;
                                     }
                                 }
@@ -5608,7 +5621,7 @@ impl ParsedDocument {
                     Step::Parse
                 },
             );
-            let Some((i, k, _, _, _, _)) = &resync else {
+            let Some((i, k, _, _, _)) = &resync else {
                 break;
             };
             let (i, k) = (*i, *k);
@@ -5635,13 +5648,14 @@ impl ParsedDocument {
         let inserted = new_lines.len();
         let old_generation = self.meta.generation;
         let old_removed_end = match resync {
-            Some((_, k, _, _, _, _)) => k,
+            Some((_, k, _, _, _)) => k,
             None => self.lines.len(),
         };
         let old_k_byte = match resync {
-            Some((_, k, _, _, _, _)) => self.lines[k].source_start(),
+            Some((_, k, _, _, _)) => self.lines[k].source_start(),
             None => text.len(),
         };
+        let old_open_block = open_code_block_at(&self.code_blocks, &self.lines, old_k_byte);
 
         // Compute dirty line bounds and pre-splice soft-break bounds only when
         // `InlineCache` has entries, trimming unchanged prefix/suffix lines
@@ -5732,7 +5746,7 @@ impl ParsedDocument {
                 .unwrap_or(0)
         };
         let old_table_end = match resync {
-            Some((_, k, _, _, _, _)) => self.meta.table_ranges.partition_point(|r| r.start < k),
+            Some((_, k, _, _, _)) => self.meta.table_ranges.partition_point(|r| r.start < k),
             None => self.tables.len(),
         };
 
@@ -5781,9 +5795,8 @@ impl ParsedDocument {
             }
         }
 
-        let (removed, old_fences, old_tables, shift, resync_in_table) = match resync {
-            Some((_, k, ix, shift, in_table, _)) => {
-                let old_fences = self.lines[restart..k].iter().any(is_fence);
+        let (removed, old_tables, shift, resync_in_table) = match resync {
+            Some((_, k, ix, shift, in_table)) => {
                 let old_tables = self.lines[restart..k]
                     .iter()
                     .filter(|l| is_table(l))
@@ -5818,11 +5831,10 @@ impl ParsedDocument {
                 } else {
                     checkpoints.splice(cut..ix, new_checkpoints);
                 }
-                (k - restart, old_fences, old_tables, shift, in_table)
+                (k - restart, old_tables, shift, in_table)
             }
             None => {
                 let removed = self.lines.len() - restart;
-                let old_fences = self.lines[restart..].iter().any(is_fence);
                 let old_tables = self.lines[restart..].iter().filter(|l| is_table(l)).count();
                 self.lines.truncate(restart);
                 self.lines.extend(new_lines);
@@ -5834,7 +5846,7 @@ impl ParsedDocument {
                     old_line: 0,
                     line_delta: 0,
                 };
-                (removed, old_fences, old_tables, shift, false)
+                (removed, old_tables, shift, false)
             }
         };
 
@@ -5933,39 +5945,14 @@ impl ParsedDocument {
             tr
         };
 
-        if old_fences || new_fences {
-            if matches!(resync, Some((_, _, _, _, _, true))) && restart_state.open_fence.is_none() {
-                let cb_lo = self
-                    .code_blocks
-                    .partition_point(|(open, _)| (open.start as usize) < restart_byte);
-                let cb_hi = self
-                    .code_blocks
-                    .partition_point(|(open, _)| (open.start as usize) < old_k_byte);
-                let next_start_byte = self
-                    .lines
-                    .get(restart + inserted)
-                    .map_or(text.len(), |l| l.source_start());
-                let local_blocks =
-                    code_blocks_of(&self.lines[restart..restart + inserted], next_start_byte);
-                if delta != 0 {
-                    for (open, close) in &mut self.code_blocks[cb_hi..] {
-                        shift.line_range(open);
-                        shift.line_range(close);
-                    }
-                }
-                self.code_blocks.splice(cb_lo..cb_hi, local_blocks);
-            } else {
-                self.code_blocks = code_blocks_of(&self.lines, text.len());
-            }
-        } else if delta != 0 {
-            // No fence line was replaced, so the blocks are the same ones and
-            // only their byte positions move (an unclosed block ends at the
-            // end of the text, which moves too).
-            for (open, close) in &mut self.code_blocks {
-                shift.line_range(open);
-                shift.line_range(close);
-            }
-        }
+        self.update_code_blocks(
+            text.len(),
+            restart..restart + inserted,
+            restart_byte,
+            resync
+                .is_some()
+                .then_some((old_k_byte, old_open_block, shift)),
+        );
 
         let mut image_lines = std::mem::take(&mut self.meta.image_lines);
         let img_first = image_lines.partition_point(|&idx| (idx as usize) < restart);
@@ -6180,6 +6167,70 @@ impl ParsedDocument {
         self.meta.last_byte_delta = delta;
         self.meta.ref_index = ref_index;
     }
+
+    /// Bring `code_blocks` up to date once `self.lines[window]` holds the
+    /// re-parsed lines, the first at `restart_byte`. `resync` says where the
+    /// unchanged lines after them started in the old text, the old block open
+    /// there (see [`open_code_block_at`]) and how they moved; it is `None`
+    /// when everything from the window on was parsed again.
+    ///
+    /// Only the re-parsed lines are scanned: blocks closed before them stay
+    /// and blocks after them only move. The result equals
+    /// `code_blocks_of(&self.lines, text_len)`.
+    fn update_code_blocks(
+        &mut self,
+        text_len: usize,
+        window: std::ops::Range<usize>,
+        restart_byte: usize,
+        resync: Option<(usize, Option<OpenCodeBlock>, Shift)>,
+    ) {
+        let lines = &self.lines;
+        let settled = closed_code_blocks_before(&self.code_blocks, restart_byte);
+        let mut scan = CodeBlockScan {
+            blocks: Vec::new(),
+            // Lines before the window are the ones the old blocks came from.
+            open: open_code_block_at(&self.code_blocks, lines, restart_byte)
+                .map(|block| (block.open, block.quote_depth)),
+        };
+        for j in window {
+            scan.on_line(&lines[j], || {
+                let end = lines
+                    .get(j + 1)
+                    .map_or(text_len, |next| next.source_start());
+                LineRange::from_rel(lines[j].source_start()..end)
+            });
+        }
+
+        let Some((old_tail_byte, old_open, shift)) = resync else {
+            self.code_blocks.truncate(settled);
+            self.code_blocks.extend(scan.finish(text_len));
+            return;
+        };
+        let mut tail = closed_code_blocks_before(&self.code_blocks, old_tail_byte);
+        match (scan.open.take(), old_open) {
+            (None, None) => {}
+            // Still inside a block: it closes where the old one did.
+            (Some((open, depth)), Some(old)) if depth == old.quote_depth => {
+                let mut close = old.close;
+                shift.line_range(&mut close);
+                scan.blocks.push((open, close));
+                tail += 1;
+            }
+            // The parser states agree here, so this is not expected. Fences
+            // would pair up differently from here on: start over.
+            _ => {
+                self.code_blocks = code_blocks_of(lines, text_len);
+                return;
+            }
+        }
+        if shift.delta != 0 {
+            for (open, close) in &mut self.code_blocks[tail..] {
+                shift.line_range(open);
+                shift.line_range(close);
+            }
+        }
+        self.code_blocks.splice(settled..tail, scan.blocks);
+    }
 }
 
 #[inline]
@@ -6289,6 +6340,41 @@ fn code_blocks_of(lines: &[ParsedLine], text_len: usize) -> Vec<(LineRange, Line
         });
     }
     scan.finish(text_len)
+}
+
+/// A fenced code block that is open at some line, and where it closes.
+#[derive(Clone, Copy)]
+struct OpenCodeBlock {
+    open: LineRange,
+    close: LineRange,
+    /// Blockquote depth of its opening line.
+    quote_depth: u8,
+}
+
+/// How many of `blocks` a line starting before `byte` closed.
+#[inline]
+fn closed_code_blocks_before(blocks: &[(LineRange, LineRange)], byte: usize) -> usize {
+    blocks.partition_point(|(_, close)| (close.start as usize) < byte)
+}
+
+/// The block that a [`CodeBlockScan`] has open when it reaches the line
+/// starting at `byte`. `lines` must be the ones `blocks` came from, at least
+/// up to that line.
+fn open_code_block_at(
+    blocks: &[(LineRange, LineRange)],
+    lines: &[ParsedLine],
+    byte: usize,
+) -> Option<OpenCodeBlock> {
+    let &(open, close) = blocks.get(closed_code_blocks_before(blocks, byte))?;
+    if open.start as usize >= byte {
+        return None;
+    }
+    let at = lines.partition_point(|l| l.source_start < open.start);
+    Some(OpenCodeBlock {
+        open,
+        close,
+        quote_depth: lines.get(at).map_or(0, |l| l.quote_depth),
+    })
 }
 
 /// Pairs fenced code block opening and closing lines, one line at a time.

@@ -2243,21 +2243,77 @@ fn wrapped_rows_from(
     }
 }
 
+/// Less text than this per thread is scanned faster than a thread starts.
+const RAW_BUILD_BYTES_PER_THREAD: usize = 512 * 1024;
+
+/// `content` cut into at most `parts` similar pieces, each but the last
+/// ending right after a line ending (never between the two bytes of a CRLF).
+/// The last piece ends at the end of `content` and may be empty.
+fn split_at_line_starts(content: &str, parts: usize) -> Vec<Range<usize>> {
+    let bytes = content.as_bytes();
+    let step = (bytes.len() / parts.max(1)).max(1);
+    let mut pieces = Vec::with_capacity(parts.max(1));
+    let mut start = 0usize;
+    while pieces.len() + 1 < parts {
+        let from = start + step;
+        let Some(rel) = bytes
+            .get(from..)
+            .and_then(|rest| memchr::memchr2(b'\n', b'\r', rest))
+        else {
+            break;
+        };
+        let at = from + rel;
+        let crlf = bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n');
+        let end = at + 1 + usize::from(crlf);
+        if end == bytes.len() {
+            break;
+        }
+        pieces.push(start..end);
+        start = end;
+    }
+    pieces.push(start..bytes.len());
+    pieces
+}
+
 impl RawRowIndex {
     pub fn build(content: &str, wrap_cols: usize, tab_width: usize, widths: &CharWidths) -> Self {
-        let (mut blocks, total_rows, total_lines) = scan_raw_blocks_range(
-            content,
-            0,
-            content.len(),
-            0,
-            0,
-            wrap_cols,
-            tab_width,
-            widths,
-            true,
-        )
-        .expect("full scan to EOF always completes");
-        blocks.shrink_to_fit();
+        let threads = crate::parallel::threads_for(content.len(), RAW_BUILD_BYTES_PER_THREAD);
+        // A few parts per thread, so one full of short lines doesn't hold up
+        // the others.
+        let parts = if threads < 2 { 1 } else { threads * 4 };
+        Self::build_in_parts(content, wrap_cols, tab_width, widths, threads, parts)
+    }
+
+    /// [`Self::build`], with `content` split at line starts into up to
+    /// `parts` pieces that are scanned on their own and joined.
+    fn build_in_parts(
+        content: &str,
+        wrap_cols: usize,
+        tab_width: usize,
+        widths: &CharWidths,
+        threads: usize,
+        parts: usize,
+    ) -> Self {
+        let scanned =
+            crate::parallel::map_ordered(split_at_line_starts(content, parts), threads, |part| {
+                let to_eof = part.end == content.len();
+                scan_raw_blocks_range(
+                    content, part.start, part.end, 0, 0, wrap_cols, tab_width, widths, to_eof,
+                )
+                .expect("a part ends at a line start or at EOF")
+            });
+        let mut blocks = Vec::with_capacity(scanned.iter().map(|(b, ..)| b.len()).sum());
+        let mut total_rows = 0usize;
+        let mut total_lines = 0u32;
+        for (part, rows, lines) in scanned {
+            blocks.extend(part.into_iter().map(|block| RawBlock {
+                row_start: saturating_u32(block.row_start as usize + total_rows),
+                line_start: block.line_start + total_lines,
+                ..block
+            }));
+            total_rows += rows;
+            total_lines += lines;
+        }
         Self {
             blocks,
             total_rows: total_rows.max(1),
@@ -2894,6 +2950,55 @@ fn count_wrapped(
     count
 }
 
+/// Wraps `line`, all ASCII, with every char (a tab too) as wide as `widths`
+/// says. Most of a row is certain to fit whatever its chars are, so only the
+/// chars near its end are checked one by one.
+fn wrap_ascii(
+    line: &[u8],
+    wrap_cols: usize,
+    widths: &CharWidths,
+    mut emit: impl FnMut((usize, usize)),
+) {
+    /// Fewer sure chars than this are not worth a division.
+    const MIN_RUN: usize = 8;
+    let width = |b: u8| usize::from(widths.ascii[(b & 0x7F) as usize]);
+    let mut pos = 0usize;
+    while pos < line.len() {
+        // `col` never passes `wrap_cols` in here: a run holds only as many
+        // chars as fit at the widest char's width.
+        let mut col = 0usize;
+        let mut i = pos;
+        loop {
+            let run = ((wrap_cols - col) / widths.ascii_max).min(line.len() - i);
+            if run < MIN_RUN {
+                break;
+            }
+            col += line[i..i + run].iter().map(|&b| width(b)).sum::<usize>();
+            i += run;
+        }
+        while i < line.len() {
+            let w = width(line[i]);
+            // A row takes at least one char, however narrow the pane is.
+            if col + w > wrap_cols && i > pos {
+                break;
+            }
+            col += w;
+            i += 1;
+        }
+        if i == line.len() {
+            emit((pos, i));
+            return;
+        }
+        // Break after the row's last space, or anywhere when it has none.
+        let next = line[pos..i]
+            .iter()
+            .rposition(|&b| matches!(b, b' ' | b'\t'..=b'\r'))
+            .map_or(i, |ws| pos + ws + 1);
+        emit((pos, next));
+        pos = next;
+    }
+}
+
 /// Streams the wrapped rows of `content[start..end]` to `emit` using byte
 /// positions only, so wrapping a long line allocates nothing.
 fn for_each_wrapped(
@@ -2918,35 +3023,17 @@ fn for_each_wrapped(
     // branches and lets LLVM drop array bounds checks on `ascii[(b & 0x7F)]`,
     // while power-of-two tab stops replace integer division with a bitmask.
     if bytes[start..end].is_ascii() {
+        let line = &bytes[start..end];
+        if tab_width == 0 || memchr::memchr(b'\t', line).is_none() {
+            wrap_ascii(line, wrap_cols, widths, |(s, e)| {
+                emit((start + s, start + e))
+            });
+            return;
+        }
         let ascii = &widths.ascii;
         let stop = tab_width * widths.unit;
         let mut pos = start;
-        if tab_width == 0 {
-            while pos < end {
-                let mut col = 0usize;
-                let mut i = pos;
-                let mut last_ws_end = 0usize;
-                while i < end {
-                    let b = bytes[i];
-                    let width = usize::from(ascii[(b & 0x7F) as usize]);
-                    if col + width > wrap_cols && i > pos {
-                        break;
-                    }
-                    col += width;
-                    i += 1;
-                    if b <= b' ' && (b == b' ' || (b'\t'..=b'\r').contains(&b)) {
-                        last_ws_end = i;
-                    }
-                }
-                if i == end {
-                    emit((pos, end));
-                    return;
-                }
-                let next = if last_ws_end != 0 { last_ws_end } else { i };
-                emit((pos, next));
-                pos = next;
-            }
-        } else if stop.is_power_of_two() {
+        if stop.is_power_of_two() {
             let mask = stop - 1;
             while pos < end {
                 let mut col = 0usize;
@@ -3223,6 +3310,97 @@ mod tests {
     }
 
     #[test]
+    fn ascii_wrap_matches_a_char_by_char_wrap() {
+        // The plain way to do it: check every char, remember the last space.
+        fn plain(line: &[u8], wrap_cols: usize, widths: &CharWidths) -> Vec<(usize, usize)> {
+            let mut rows = Vec::new();
+            let mut pos = 0;
+            while pos < line.len() {
+                let (mut col, mut i, mut after_space) = (0, pos, 0);
+                while i < line.len() {
+                    let w = widths.width(line[i] as char);
+                    if col + w > wrap_cols && i > pos {
+                        break;
+                    }
+                    col += w;
+                    i += 1;
+                    if (line[i - 1] as char).is_whitespace() {
+                        after_space = i;
+                    }
+                }
+                let next = match (i == line.len(), after_space) {
+                    (true, _) | (_, 0) => i,
+                    (_, space) => space,
+                };
+                rows.push((pos, next));
+                pos = next;
+            }
+            rows
+        }
+        let mut state = 0x0A5C_11F0_1234_0001u64;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n.max(1)
+        };
+        for case in 0..3000 {
+            let widest = [1, 2, 9, 120][next(4)];
+            let mut ascii = [1u16; 128];
+            for w in &mut ascii {
+                *w = 1 + next(widest) as u16;
+            }
+            let widths = CharWidths::from_ascii(ascii, 10, 8);
+            let spaces = [0, 3, 12][next(3)];
+            let line: String = (0..next(400))
+                .map(|_| match next(40) {
+                    0 => ['\t', '\x0B', '\x0C', '\x01', '\x1F'][next(5)],
+                    n if n <= spaces => ' ',
+                    _ => (b'!' + next(94) as u8) as char,
+                })
+                .collect();
+            for wrap_cols in [1, 7, 1 + next(200), 1 + next(3000)] {
+                let mut rows = Vec::new();
+                wrap_ascii(line.as_bytes(), wrap_cols, &widths, |row| rows.push(row));
+                assert_eq!(
+                    rows,
+                    plain(line.as_bytes(), wrap_cols, &widths),
+                    "case {case}: wrap {wrap_cols} of {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_split_only_at_line_starts() {
+        let mut state = 0x5B11_7000_0000_0007u64;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n.max(1)
+        };
+        for _ in 0..500 {
+            let text: String = (0..next(60))
+                .map(|_| ["\n", "\r", "\r\n", "a", "ក", "words here "][next(6)])
+                .collect();
+            for parts in [0, 1, 2, 3, 7, 200] {
+                let pieces = split_at_line_starts(&text, parts);
+                assert!(!pieces.is_empty() && pieces.len() <= parts.max(1));
+                assert_eq!(pieces[0].start, 0);
+                assert_eq!(pieces.last().unwrap().end, text.len());
+                for pair in pieces.windows(2) {
+                    assert_eq!(pair[0].end, pair[1].start);
+                    let (before, after) = text.split_at(pair[0].end);
+                    assert!(!pair[0].is_empty(), "{pieces:?} of {text:?}");
+                    assert!(before.ends_with(['\n', '\r']));
+                    assert!(!(before.ends_with('\r') && after.starts_with('\n')));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn raw_row_index_matches_full_raw_rows_across_random_edits() {
         let alphabet: Vec<&str> = vec![
             "a",
@@ -3294,7 +3472,17 @@ mod tests {
                 }
                 text.push_str(if line_i % 5 == 0 { "\r\n" } else { "\n" });
             }
-            let mut idx = RawRowIndex::build(&text, wrap_cols, tab_width, &widths);
+            // Scanned in parts, as a big note is, and then edited.
+            for parts in [2, 5, 33] {
+                let idx =
+                    RawRowIndex::build_in_parts(&text, wrap_cols, tab_width, &widths, 3, parts);
+                verify(&idx, &text, wrap_cols, tab_width);
+            }
+            let mut idx = if round % 3 == 0 {
+                RawRowIndex::build_in_parts(&text, wrap_cols, tab_width, &widths, 2, 9)
+            } else {
+                RawRowIndex::build(&text, wrap_cols, tab_width, &widths)
+            };
             verify(&idx, &text, wrap_cols, tab_width);
             for _ in 0..30 {
                 let mut a = next(text.len() + 1);

@@ -343,6 +343,118 @@ fn incremental_parse_matches_a_full_parse() {
     );
 }
 
+#[test]
+fn a_long_quoted_fence_closes_where_its_quote_now_ends() {
+    // The edit sits more than a checkpoint below the opening fence, so no
+    // fence line is parsed again, but the block still grows or shrinks.
+    for (from, to) in [("after", "> after"), ("> code 190\n", "code 190\n")] {
+        let mut text = String::from("intro\n\n> ```\n");
+        for i in 0..200 {
+            text.push_str(&format!("> code {i}\n"));
+        }
+        text.push_str("after\n\n");
+        for i in 0..200 {
+            text.push_str(&format!("# Heading {i}\n"));
+        }
+        let mut doc = parse_document(&text);
+        assert_eq!(doc.code_blocks.len(), 1);
+        let at = text.find(from).unwrap();
+        text.replace_range(at..at + from.len(), to);
+        doc.apply_edit(&text, at..at + from.len(), to.len());
+        assert_eq!(doc, parse_document(&text));
+    }
+}
+
+const FENCE_LINES: &[&str] = &[
+    "```",
+    "```rust",
+    "~~~",
+    "~~~~",
+    "> ```",
+    "> > ```",
+    "> ~~~",
+    "- ```",
+    "  ```",
+    "> code",
+    "> > code",
+    "plain",
+    "",
+    "- item",
+    "| a | b |",
+];
+
+/// Notes with few fences, far apart, so blocks span many checkpoints.
+fn fence_doc(rng: &mut Lcg) -> String {
+    let mut s = String::new();
+    for _ in 0..rng.next(7) {
+        s.push_str(FENCE_LINES[rng.next(FENCE_LINES.len())]);
+        s.push('\n');
+        let filler = ["> code", "> > code", "code", "", "- item"][rng.next(5)];
+        for _ in 0..rng.next(260) {
+            s.push_str(filler);
+            s.push('\n');
+        }
+    }
+    if rng.next(2) == 0 {
+        s.push_str(FENCE_LINES[rng.next(FENCE_LINES.len())]);
+    }
+    s
+}
+
+#[test]
+fn incremental_code_blocks_match_a_full_parse() {
+    let mut rng = Lcg(0xfe2c_e5ca_0000_0003);
+    let cases: usize = std::env::var("INCR_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(400);
+    let mut open_at_end = 0;
+    for case in 0..cases {
+        let mut text = fence_doc(&mut rng);
+        let mut doc = parse_document(&text);
+        for step in 0..12 {
+            // Often at the very end or start of a line, where fences change.
+            let mut at = match rng.next(5) {
+                0 => text.len(),
+                _ => floor(&text, rng.next(text.len() + 1)),
+            };
+            if rng.next(2) == 0 {
+                at = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            }
+            let end = match rng.next(3) {
+                0 => floor(&text, at + rng.next(12)).max(at),
+                1 => text[at..].find('\n').map_or(text.len(), |i| at + i),
+                _ => at,
+            };
+            let mut insert = String::new();
+            for _ in 0..rng.next(3) {
+                insert.push_str(match rng.next(4) {
+                    0 => "x",
+                    1 => "\n",
+                    2 => "> ",
+                    _ => FENCE_LINES[rng.next(FENCE_LINES.len())],
+                });
+            }
+            let mut next = text.clone();
+            next.replace_range(at..end, &insert);
+            doc.apply_edit(&next, at..end, insert.len());
+            let full = parse_document(&next);
+            assert_eq!(
+                doc.code_blocks, full.code_blocks,
+                "case {case} step {step}: edit {at}..{end} -> {insert:?} in {text:?}"
+            );
+            assert_eq!(doc, full, "case {case} step {step}");
+            open_at_end += usize::from(
+                full.code_blocks
+                    .last()
+                    .is_some_and(|(_, close)| close.end as usize == next.len()),
+            );
+            text = next;
+        }
+    }
+    assert!(open_at_end > cases, "only {open_at_end} unclosed blocks");
+}
+
 const PARA_LINES: &[&str] = &[
     "plain words here",
     "a **bold** word",

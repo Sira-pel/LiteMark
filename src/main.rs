@@ -13,6 +13,7 @@ mod editor_input;
 mod fxhash;
 mod markdown;
 mod model;
+mod parallel;
 mod services;
 mod single_instance;
 mod speed_test;

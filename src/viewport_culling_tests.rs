@@ -1258,3 +1258,37 @@ fn bench_large_note_redraw() {
         }
     }
 }
+
+/// Switching views measures the note for the new view's font and text column
+/// right away, instead of first for the old view's.
+#[std_test]
+fn switching_views_measures_the_note_once() {
+    let mut content = long_doc();
+    content.push_str(&"a long paragraph that wraps onto more than one row ".repeat(40));
+    for numbers in [false, true] {
+        let (view, mut cx) = harness(&content, ViewMode::Wysiwyg);
+        view.update(&mut cx, |app, _| app.settings.show_line_numbers = numbers);
+        redraw(&mut cx);
+        let measures = |cx: &VisualTestContext| {
+            view.read_with(cx, |app, _| {
+                app.editor_paint.borrow().layout_cache.whole_note_measures
+            })
+        };
+        for mode in [ViewMode::Raw, ViewMode::Wysiwyg, ViewMode::Raw] {
+            let before = measures(&cx);
+            view.update(&mut cx, |app, cx| {
+                app.handle_set_view_mode(mode);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(measures(&cx) - before, 1, "to {mode:?}, numbers {numbers}");
+            let switched = geometry(&view, &cx);
+            let (fresh, mut fresh_cx) = harness(&content, mode);
+            fresh.update(&mut fresh_cx, |app, _| {
+                app.settings.show_line_numbers = numbers;
+            });
+            redraw(&mut fresh_cx);
+            assert_same_relative_geometry(&switched, &geometry(&fresh, &fresh_cx));
+        }
+    }
+}
