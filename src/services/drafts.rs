@@ -12,7 +12,7 @@
 
 use crate::model::DiskVersion;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -276,29 +276,38 @@ enum DraftMsg {
 /// each draft only the newest write or removal is carried out.
 pub struct DraftWriter {
     tx: Option<mpsc::Sender<DraftMsg>>,
-    error: Arc<Mutex<Option<String>>>,
+    failures: Arc<Mutex<WriteFailures>>,
+}
+
+/// What went wrong on the writer's thread, for the window to pick up.
+#[derive(Default)]
+struct WriteFailures {
+    /// The latest error, write or removal.
+    error: Option<String>,
+    /// Drafts whose latest write failed.
+    unwritten: HashSet<String>,
 }
 
 impl DraftWriter {
     /// Start the writer for `dir`. With `None` (tests, or no config folder)
     /// nothing is ever written.
     pub fn spawn(dir: Option<PathBuf>) -> Self {
-        let error = Arc::new(Mutex::new(None));
+        let failures = Arc::new(Mutex::new(WriteFailures::default()));
         let Some(dir) = dir else {
-            return Self { tx: None, error };
+            return Self { tx: None, failures };
         };
         let (tx, rx) = mpsc::channel::<DraftMsg>();
-        let shared = error.clone();
+        let shared = failures.clone();
         let spawned = std::thread::Builder::new()
             .name("draft-writer".into())
             .spawn(move || run_writer(&dir, &rx, &shared));
         if spawned.is_err() {
             eprintln!("litemark: could not start the draft writer thread");
-            return Self { tx: None, error };
+            return Self { tx: None, failures };
         }
         Self {
             tx: Some(tx),
-            error,
+            failures,
         }
     }
 
@@ -329,7 +338,22 @@ impl DraftWriter {
 
     /// The latest write error since the last call, once.
     pub fn take_error(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|mut slot| slot.take())
+        self.failures.lock().ok()?.error.take()
+    }
+
+    /// Whether any draft's latest write failed.
+    pub fn has_unwritten(&self) -> bool {
+        self.failures
+            .lock()
+            .is_ok_and(|failures| !failures.unwritten.is_empty())
+    }
+
+    /// The drafts whose latest write failed, once: write them again.
+    pub fn take_unwritten(&self) -> HashSet<String> {
+        self.failures
+            .lock()
+            .map(|mut failures| std::mem::take(&mut failures.unwritten))
+            .unwrap_or_default()
     }
 }
 
@@ -338,7 +362,7 @@ impl DraftWriter {
 /// draft write.
 type BaseCache = HashMap<String, (Option<PathBuf>, Option<DiskVersion>, Option<DraftBase>)>;
 
-fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, error: &Mutex<Option<String>>) {
+fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, failures: &Mutex<WriteFailures>) {
     let mut bases: BaseCache = HashMap::new();
     while let Ok(first) = rx.recv() {
         // Latest operation per draft, in the order drafts were first seen.
@@ -361,7 +385,9 @@ fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, error: &Mutex<Option<St
             latest.insert(id, op);
         }
         for id in order {
-            let result = match latest.remove(&id).flatten() {
+            let snapshot = latest.remove(&id).flatten();
+            let is_write = snapshot.is_some();
+            let result = match snapshot {
                 Some(snap) => {
                     let base = base_for(&mut bases, &id, &snap);
                     let record = DraftRecord {
@@ -380,9 +406,13 @@ fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, error: &Mutex<Option<St
                     remove_draft(dir, &id)
                 }
             };
-            if let Err(err) = result {
-                if let Ok(mut slot) = error.lock() {
-                    *slot = Some(err.to_string());
+            if let Ok(mut failures) = failures.lock() {
+                failures.unwritten.remove(&id);
+                if let Err(err) = result {
+                    failures.error = Some(err.to_string());
+                    if is_write {
+                        failures.unwritten.insert(id);
+                    }
                 }
             }
         }

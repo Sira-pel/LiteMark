@@ -5795,6 +5795,15 @@ impl ParsedDocument {
             }
         }
 
+        let grows_by = new_lines.len().saturating_sub(old_removed_end - restart);
+        if grows_by > self.lines.capacity() - self.lines.len() {
+            let size = std::mem::size_of::<ParsedLine>();
+            let room =
+                crate::model::text_ops::lean_growth(self.lines.len() * size, grows_by * size);
+            if let Some(room) = room {
+                self.lines.reserve_exact(room.div_ceil(size));
+            }
+        }
         let (removed, old_tables, shift, resync_in_table) = match resync {
             Some((_, k, ix, shift, in_table)) => {
                 let old_tables = self.lines[restart..k]

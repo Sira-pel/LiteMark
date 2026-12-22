@@ -418,7 +418,7 @@ impl UndoHistory {
             .undo_caret()
             .min(content.len() - edit.inserted.len() + edit.deleted.len());
         let inserted = edit.deleted.into_string();
-        content.replace_range(start..end, &inserted);
+        replace_range_lean(content, start..end, &inserted);
         let replaced = (start..end, inserted.len());
         let caret = caret.min(content.len());
         let (undo_sel, redo_sel) = match edit.sels {
@@ -462,7 +462,7 @@ impl UndoHistory {
             .undo_caret()
             .min(content.len() - edit.inserted.len() + edit.deleted.len());
         let inserted = edit.deleted.into_string();
-        content.replace_range(start..end, &inserted);
+        replace_range_lean(content, start..end, &inserted);
         let replaced = (start..end, inserted.len());
         let caret = caret.min(content.len());
         let (undo_sel, redo_sel) = match edit.sels {
@@ -686,6 +686,72 @@ pub fn line_col(content: &str, offset: usize) -> (usize, usize) {
 /// [`line_col_near`] (always at a line start), the UTF-16 offset for the
 /// `*_utf16_near` functions. Lookups near the caret pass the last anchor
 /// back in and count only the bytes in between, not the whole prefix.
+/// Spare room for a buffer of `len` that has to grow by `extra`, or `None`
+/// to leave it to the standard doubling.
+///
+/// Doubling a big note's buffers on its first edit would set aside as much
+/// memory again as the note takes, most of it never used.
+pub fn lean_growth(len: usize, extra: usize) -> Option<usize> {
+    const BIG: usize = 1024 * 1024;
+    let needed = len.checked_add(extra)?;
+    (needed >= BIG).then(|| extra + needed / 16)
+}
+
+/// `String::replace_range`, growing a big note's buffer by [`lean_growth`].
+pub fn replace_range_lean(content: &mut String, range: Range<usize>, text: &str) {
+    let extra = text.len().saturating_sub(range.len());
+    if extra > content.capacity() - content.len() {
+        if let Some(room) = lean_growth(content.len(), extra) {
+            content.reserve_exact(room);
+        }
+    }
+    content.replace_range(range, text);
+}
+
+/// Words in `text[range]`, given `known`: another range of the same text and
+/// the words in it. When one end is the same, only the text between the two
+/// other ends is counted, so dragging out or extending a selection costs what
+/// it moved by and not its whole length.
+pub fn count_words_from(
+    text: &str,
+    range: Range<usize>,
+    known: Option<(&Range<usize>, usize)>,
+) -> usize {
+    let count = |range: Range<usize>| {
+        text.get(range)
+            .map_or(0, |text| text.split_whitespace().count())
+    };
+    let from_known = known.and_then(|(old, words)| {
+        // The end that moved, as the shorter and the longer range have it.
+        let (near, far) = if old.start == range.start {
+            (old.end.min(range.end), old.end.max(range.end))
+        } else if old.end == range.end {
+            (old.start.min(range.start), old.start.max(range.start))
+        } else {
+            return None;
+        };
+        if old.is_empty() || range.is_empty() || far - near >= range.len() {
+            return None;
+        }
+        let moved = text.get(near..far)?;
+        let grew = range.len() > old.len();
+        // The word across the end that the shorter range had, if any, is
+        // counted once in the longer range but in both of its parts.
+        let seam = if old.start == range.start { near } else { far };
+        let is_word = |ch: Option<char>| ch.is_some_and(|ch| !ch.is_whitespace());
+        let split = !moved.is_empty()
+            && is_word(text[..seam].chars().next_back())
+            && is_word(text[seam..].chars().next());
+        let moved = moved.split_whitespace().count();
+        if grew {
+            (words + moved).checked_sub(usize::from(split))
+        } else {
+            (words + usize::from(split)).checked_sub(moved)
+        }
+    });
+    from_known.unwrap_or_else(|| count(range))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CountAnchor {
     pub byte: usize,
@@ -3307,6 +3373,68 @@ mod tests {
             patched_count * 2 > total,
             "{patched_count}/{total} edits patched"
         );
+    }
+
+    #[test]
+    fn words_counted_from_the_last_selection_match_a_full_count() {
+        let mut state = 0x3E1E_C710_0000_0005u64;
+        let mut next = move |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n.max(1)
+        };
+        let mut reused = 0;
+        for case in 0..400 {
+            let text: String = (0..next(80))
+                .map(|_| [" ", "\n", "a", "bc", "é", "\u{a0}", "\u{2003}", "ក"][next(8)])
+                .collect();
+            let bounds: Vec<usize> = (0..=text.len())
+                .filter(|&i| text.is_char_boundary(i))
+                .collect();
+            let mut at = |from: usize| bounds[from + next(bounds.len() - from)];
+            let start = at(0);
+            let mut range = start..at(bounds.iter().position(|&b| b == start).unwrap());
+            let mut words = text[range.clone()].split_whitespace().count();
+            for step in 0..30 {
+                // Move one end, as dragging and Shift+arrows do.
+                let to = at(0);
+                let new = if step % 2 == 0 {
+                    range.start.min(to)..range.start.max(to)
+                } else {
+                    range.end.min(to)..range.end.max(to)
+                };
+                let got = count_words_from(&text, new.clone(), Some((&range, words)));
+                let want = text[new.clone()].split_whitespace().count();
+                assert_eq!(got, want, "case {case}: {range:?} to {new:?} of {text:?}");
+                assert_eq!(count_words_from(&text, new.clone(), None), want);
+                reused += usize::from(new.start == range.start || new.end == range.end);
+                (range, words) = (new, want);
+            }
+        }
+        assert!(reused > 1000);
+    }
+
+    #[test]
+    fn a_big_buffer_grows_by_a_little_and_a_small_one_doubles() {
+        let mut big = "x".repeat(4 * 1024 * 1024);
+        big.shrink_to_fit();
+        replace_range_lean(&mut big, 10..10, "one");
+        assert_eq!(&big[9..14], "xonex");
+        assert!(big.capacity() < 4 * 1024 * 1024 + 512 * 1024);
+        // The room left takes many more edits before it grows again.
+        let capacity = big.capacity();
+        for _ in 0..1000 {
+            replace_range_lean(&mut big, 10..10, "one");
+        }
+        assert_eq!(big.capacity(), capacity);
+
+        let mut small = String::from("héllo");
+        replace_range_lean(&mut small, 1..3, "e and more");
+        assert_eq!(small, "he and morello");
+        replace_range_lean(&mut small, 0..13, "");
+        assert_eq!(small, "o");
+        assert_eq!(lean_growth(10, 10), None);
     }
 
     #[test]

@@ -2578,7 +2578,7 @@ pub struct EditorElement<V: 'static> {
     /// scan per frame in Raw mode. `None` falls back to scanning.
     pub line_count: Option<usize>,
     pub cursor_line: Option<usize>,
-    pub find_hits: Rc<[Range<usize>]>,
+    pub find_hits: Rc<Vec<Range<usize>>>,
     pub active_find: Option<usize>,
     pub show_line_numbers: bool,
     pub word_wrap: bool,

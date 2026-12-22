@@ -614,7 +614,7 @@ impl LiteMarkApp {
             self.show_error(format!("Unsupported export format: {format}"));
             return;
         }
-        let (title, content) = (tab.title.clone(), tab.content.clone());
+        let title = tab.title.clone();
         let base_dir = tab
             .file_path
             .as_deref()
@@ -640,6 +640,7 @@ impl LiteMarkApp {
         let Some(dest) = pick_save_file(&default_name, ext) else {
             return;
         };
+        let content = tab.content.clone();
         // Embedding images reads and encodes files: keep that off the UI thread.
         let task = cx.background_executor().spawn({
             let dest = dest.clone();
@@ -726,7 +727,6 @@ impl LiteMarkApp {
             return;
         }
         let title = tab.title.clone();
-        let content = tab.content.clone();
         let file_type = tab.file_type;
         let base_dir = tab
             .file_path
@@ -746,6 +746,7 @@ impl LiteMarkApp {
         let Some(dest) = pick_save_file(&default_name, "pdf") else {
             return;
         };
+        let content = tab.content.clone();
 
         let pdf_settings = self.settings.pdf_export;
         self.pdf_exporting = true;

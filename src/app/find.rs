@@ -6,7 +6,7 @@ impl LiteMarkApp {
     pub(super) fn refresh_find(&mut self) {
         if !self.show_find_replace {
             // Don't search a hidden bar; reopening re-runs it.
-            self.find_hits = Vec::new().into();
+            self.find_hits = Rc::default();
             self.find_hits_key = None;
             self.find_index = None;
             self.not_found = false;
@@ -27,14 +27,11 @@ impl LiteMarkApp {
                 })
                 .flatten()
         });
-        self.find_hits = match patched {
-            Some(hits) => hits.into(),
-            None => self
-                .active_tab()
+        self.find_hits = Rc::new(patched.unwrap_or_else(|| {
+            self.active_tab()
                 .map(|tab| tab.find_hit_ranges(&self.find_term, self.match_case))
                 .unwrap_or_default()
-                .into(),
-        };
+        }));
         self.find_hits_key = self.active_tab().map(|tab| {
             (
                 tab.id.clone(),

@@ -447,16 +447,19 @@ impl LiteMarkApp {
         pred: impl Fn(&Path) -> bool,
     ) -> OptimisticClose {
         let prev_active = self.active_tab_id.clone();
+        // Moved out, not copied: a tab holds its whole text and undo history.
         let mut removed: Vec<(usize, DocumentTab)> = Vec::new();
-        let mut original_ix = 0usize;
-        self.tabs.retain(|tab| {
-            let keep = !tab.file_path.as_ref().is_some_and(|path| pred(path));
-            if !keep {
-                removed.push((original_ix, tab.clone()));
+        for (ix, tab) in std::mem::take(&mut self.tabs).into_iter().enumerate() {
+            if tab.file_path.as_ref().is_some_and(|path| pred(path)) {
+                removed.push((ix, tab));
+            } else {
+                self.tabs.push(tab);
             }
-            original_ix += 1;
-            keep
-        });
+        }
+        if removed.iter().any(|(_, tab)| tab.id == prev_active) {
+            self.drop_painted_document_data();
+            self.outline_cache = None;
+        }
         self.closed_tab_ids
             .extend(removed.iter().map(|(_, tab)| tab.id.clone()));
 

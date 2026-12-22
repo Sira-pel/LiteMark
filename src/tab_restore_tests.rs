@@ -309,6 +309,93 @@ fn deferred_tab_refuses_save_and_open_loaded_tab_finishes_it() {
 }
 
 #[std_test]
+fn a_big_tab_still_loading_takes_no_edits_and_is_never_shown_empty() {
+    let root = temp_workspace("defer-edit", &["a.md", "b.md"]);
+    let (a, b) = (root.join("a.md"), root.join("b.md"));
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("", cx));
+    view.update(cx, |app, cx| {
+        use_workspace(app, &root);
+        app.settings.open_tabs = vec![a.clone(), b.clone()];
+        app.settings.active_tab = Some(b.clone());
+        assert_eq!(app.restore_saved_tabs(false), 2);
+        app.async_read_bytes = 0; // every note counts as big
+        let a_id = app.tabs[0].id.clone();
+        app.activate_tab(a_id);
+        app.ensure_active_tab_loaded(cx);
+        assert!(app.tabs[0].deferred_load, "still being read");
+
+        app.dispatch_editor_input(EditorInput::Newline);
+        app.dispatch_editor_input(EditorInput::Indent);
+        app.dispatch_editor_input(EditorInput::Format("bold"));
+        app.handle_insert_table_size(2, 2, cx);
+        app.handle_table_edit_action("row_below", cx);
+        assert_eq!(app.tabs[0].content, "");
+        assert!(!app.tabs[0].is_modified, "nothing to save yet");
+
+        // Even one marked as edited has no text worth keeping: opening its
+        // file again reads the file.
+        app.tabs[0].is_modified = true;
+        app.open_recent(a.clone(), cx);
+        assert!(app.tabs[0].deferred_load);
+    });
+    cx.run_until_parked();
+    view.update(cx, |app, _cx| {
+        assert!(!app.tabs[0].deferred_load);
+        assert_eq!(app.tabs[0].content, "# a.md\n");
+        assert!(!app.tabs[0].is_modified);
+        app.dispatch_editor_input(EditorInput::Newline);
+        assert!(app.tabs[0].is_modified, "loaded notes take edits");
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[std_test]
+fn a_note_saved_while_its_file_is_read_again_keeps_the_saved_text() {
+    // Save after each step of the read in turn, so one of them falls between
+    // reading the old text and handing it over.
+    let mut raced = 0;
+    for save_after in 0..6 {
+        let root = temp_workspace(&format!("read-race-{save_after}"), &["a.md"]);
+        let a = root.join("a.md");
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("", cx));
+        view.update(cx, |app, cx| {
+            use_workspace(app, &root);
+            app.open_recent(a.clone(), cx);
+            assert_eq!(app.active_tab().unwrap().content, "# a.md\n");
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, cx| {
+            app.async_read_bytes = 0; // every note counts as big
+            app.open_recent(a.clone(), cx);
+            assert!(app.note_loading.is_some());
+        });
+        for _ in 0..save_after {
+            cx.executor().tick();
+        }
+        view.update(cx, |app, _cx| {
+            raced += usize::from(app.note_loading.is_some());
+            let id = app.active_tab_id.clone();
+            app.active_tab_mut().unwrap().edit(6..6, " edited");
+            app.save_tab(&id).unwrap();
+        });
+        cx.run_until_parked();
+        view.update(cx, |app, _cx| {
+            assert!(app.note_loading.is_none());
+            let tab = app.active_tab_mut().unwrap();
+            assert_eq!(tab.content, "# a.md edited\n", "saved after {save_after}");
+            assert!(!tab.is_modified);
+            tab.undo();
+            assert_eq!(tab.content, "# a.md\n", "the undo history is still there");
+        });
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "# a.md edited\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    assert!((2..6).contains(&raced), "{raced} saves while it was read");
+}
+
+#[std_test]
 fn clamped_zoom_skips_redundant_settings_save() {
     let mut cx = TestAppContext::single();
     let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("hi", cx));

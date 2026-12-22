@@ -287,7 +287,7 @@ pub struct LiteMarkApp {
     pub pending_link_focus: Option<TextInput>,
     /// Shared with the editor element, so a frame borrows the hits
     /// instead of copying every match.
-    pub find_hits: Rc<[Range<usize>]>,
+    pub find_hits: Rc<Vec<Range<usize>>>,
     pub find_index: Option<usize>,
     /// `(tab_id, revision, term, match_case)` that `find_hits` was computed for.
     find_hits_key: Option<(String, u64, String, bool)>,
@@ -856,7 +856,7 @@ impl LiteMarkApp {
             link_label_field,
             link_url_field,
             pending_link_focus: None,
-            find_hits: Vec::new().into(),
+            find_hits: Rc::default(),
             find_index: None,
             find_hits_key: None,
             applied_focus: None,
@@ -1101,7 +1101,7 @@ impl LiteMarkApp {
             link_label_field: Self::dummy_line_field(cx, "link-label-field"),
             link_url_field: Self::dummy_line_field(cx, "link-url-field"),
             pending_link_focus: None,
-            find_hits: Vec::new().into(),
+            find_hits: Rc::default(),
             find_index: None,
             find_hits_key: None,
             applied_focus: None,
