@@ -900,6 +900,11 @@ pub fn safe_rename(old_path: &Path, new_name: &str) -> io::Result<PathBuf> {
     };
     let target = parent.join(clean_name);
     if target != old_path && fs::symlink_metadata(&target).is_ok() {
+        if is_same_name_in_other_case(old_path, &target) {
+            fs::rename(old_path, &target)?;
+            fsync_parent(&target)?;
+            return Ok(target);
+        }
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "destination already exists",
@@ -910,6 +915,26 @@ pub fn safe_rename(old_path: &Path, new_name: &str) -> io::Result<PathBuf> {
         fsync_parent(&target)?;
     }
     Ok(target)
+}
+
+/// Whether `target` exists only because the file system ignores case (Windows,
+/// macOS) and so finds `path` under it. Then nothing is in the way of renaming
+/// `readme.md` to `Readme.md`.
+fn is_same_name_in_other_case(path: &Path, target: &Path) -> bool {
+    let (Some(old), Some(new), Some(folder)) =
+        (path.file_name(), target.file_name(), target.parent())
+    else {
+        return false;
+    };
+    let lower = |name: &std::ffi::OsStr| name.to_string_lossy().to_lowercase();
+    if lower(old) != lower(new) || !same_file::is_same_file(path, target).unwrap_or(false) {
+        return false;
+    }
+    // Where case counts, the two can be separate links to one file. Then the
+    // folder lists the new name too.
+    fs::read_dir(folder).is_ok_and(|mut entries| {
+        entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() != new))
+    })
 }
 
 pub fn next_available_filename(dir: &Path, desired: &str) -> String {
@@ -2302,6 +2327,40 @@ mod tests {
             .iter()
             .all(|file| !file.name.ends_with(TEMP_SUFFIX)));
         assert_eq!(listed.files.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_can_change_only_the_case() {
+        let dir = std::env::temp_dir().join(format!("litemark-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        fs::write(dir.join("readme.md"), "text").unwrap();
+
+        let file = safe_rename(&dir.join("readme.md"), "Readme.md").unwrap();
+        safe_rename(&dir.join("notes"), "Notes").unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "text");
+        let listed = fs::read_dir(&dir).unwrap();
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["Notes", "Readme.md"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Only where case counts can both names exist.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rename_keeps_a_file_that_differs_only_in_case() {
+        let dir = std::env::temp_dir().join(format!("litemark-case2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (lower, upper) = (dir.join("readme.md"), dir.join("Readme.md"));
+        fs::write(&lower, "text").unwrap();
+        // Even when it is a link to the same file.
+        fs::hard_link(&lower, &upper).unwrap();
+        let err = safe_rename(&lower, "Readme.md").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(lower.exists() && upper.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

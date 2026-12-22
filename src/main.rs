@@ -236,9 +236,7 @@ fn write_crash_report(dir: &std::path::Path, report: &str) -> std::io::Result<()
         .write(true)
         .truncate(too_big)
         .open(&path)?;
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
+    let secs = services::unix_now();
     writeln!(
         file,
         "[unix {secs}] LiteMark {} panicked: {report}",

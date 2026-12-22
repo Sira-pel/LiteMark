@@ -195,7 +195,7 @@ Yes. Notes export to PDF, HTML, Markdown or plain text.
 
 ## Building and contributing
 
-With Rust 1.85+:
+With Rust 1.92+:
 
 ```bash
 cargo run --release

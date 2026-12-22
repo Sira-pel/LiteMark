@@ -362,28 +362,17 @@ fn editor_mouse_down_clears_press_held() {
 }
 
 #[std_test]
-fn handle_mouse_down_out_clears_press_held() {
+fn cancel_drags_clears_the_drag_and_press_held() {
     let (view, mut cx) = harness(WORD);
     hold_press(&view, &mut cx);
     view.update(&mut cx, |app, _cx| {
         app.table_drag = Some(sample_drag());
-        app.handle_mouse_down_out();
+        assert!(app.cancel_drags());
+        assert!(!app.cancel_drags());
     });
     view.read_with(&cx, |app, _| {
         assert!(!app.table_drag_press_held);
         assert!(app.table_drag.is_none());
-    });
-}
-
-#[std_test]
-fn handle_window_deactivated_clears_press_held() {
-    let (view, mut cx) = harness(WORD);
-    hold_press(&view, &mut cx);
-    view.update(&mut cx, |app, _cx| {
-        app.handle_window_deactivated();
-    });
-    view.read_with(&cx, |app, _| {
-        assert!(!app.table_drag_press_held);
     });
 }
 

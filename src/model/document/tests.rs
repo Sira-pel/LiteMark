@@ -1597,6 +1597,19 @@ fn toggle_at_word_end_arms_instead_of_wrapping_the_word() {
     assert!(doc.pending_formats.bold);
 }
 
+/// A press can rewrite only text behind the caret. This one used to overflow
+/// when it placed the caret again.
+#[test]
+fn toggle_that_rewrites_only_text_behind_the_caret_leaves_it_in_place() {
+    let text = "\u{17d2}*`\u{1798}`*`\u{17c2}\u{179a}`\nl*o*\u{179a}";
+    let mut doc = DocumentTab::new("t".into(), "test.md".into(), text.into(), None, None);
+    doc.caret.move_to(14);
+    doc.apply_format_in_mode("italic", ViewMode::Wysiwyg);
+    assert_ne!(doc.content, text);
+    assert_eq!(doc.content[..14], text[..14]);
+    assert_eq!(doc.caret.range, 14..14, "{:?}", doc.content);
+}
+
 /// Select-all then an inline toggle formats each block inside its prefix,
 /// leaves code blocks alone, and a second press removes the format from
 /// everything without touching the other formats.

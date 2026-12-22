@@ -371,7 +371,7 @@ fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, error: &Mutex<Option<St
                         text: snap.text,
                         has_bom: snap.has_bom,
                         base,
-                        saved_at: unix_now(),
+                        saved_at: super::unix_now(),
                     };
                     write_draft(dir, &id, &record)
                 }
@@ -448,13 +448,6 @@ fn base_for(bases: &mut BaseCache, id: &str, snap: &DraftSnapshot) -> Option<Dra
         (snap.path.clone(), snap.disk_version.clone(), base),
     );
     base
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

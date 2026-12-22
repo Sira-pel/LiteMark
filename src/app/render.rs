@@ -1555,7 +1555,7 @@ impl Render for LiteMarkApp {
                 }),
             )
             .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
-                if this.handle_mouse_down_out() {
+                if this.cancel_drags() {
                     cx.notify();
                 }
             }))

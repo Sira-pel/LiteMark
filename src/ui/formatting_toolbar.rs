@@ -68,315 +68,156 @@ where
     let on_overflow = props.on_toggle_overflow;
     let on_heading = props.on_toggle_heading;
     let formats = props.active_formats;
-    let is_narrow = props.is_narrow;
+    let wide = !props.is_narrow;
 
-    if !is_narrow {
-        // Big window layout: 3 zones
-        // Zone 1: File Edit View on the left
-        // Zone 2: Centered full format toolbar in the middle
-        // Zone 3: Settings gear locked on the far right
-        div()
-            .id("formatting-toolbar")
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(sz::TOOLBAR)
-            .px(px(TOOLBAR_PX_PAD))
-            .bg(theme.bg_toolbar)
-            .border_b_1()
-            .border_color(theme.border_primary)
-            .flex_shrink_0()
-            .child(
-                div()
-                    .flex_1()
-                    .flex_basis(px(0.0))
-                    .flex()
-                    .items_center()
-                    .child(props.menu_bar_element),
-            )
-            .child(
-                div()
-                    .id("toolbar-format-icons")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(TOOLBAR_ICON_GAP))
-                    // 1 & 2: Undo / Redo
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-undo",
-                            "rotate-ccw",
-                            "Undo (Ctrl+Z)",
-                            false,
-                            theme,
-                            move |_, _, cx| f("undo", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-redo",
-                            "rotate-cw",
-                            "Redo (Ctrl+Y)",
-                            false,
-                            theme,
-                            move |_, _, cx| f("redo", cx),
-                        )
-                    })
+    let format_button = |id, icon, tooltip, active, command: &'static str| {
+        let f = on_format.clone();
+        icon_button(id, icon, tooltip, active, theme, move |_, _, cx| {
+            f(command, cx)
+        })
+    };
+
+    // Three zones: the menus on the left, the format buttons centered and the
+    // settings gear on the right. A narrow window (< 640px) leaves out the
+    // buttons its overflow menu has.
+    div()
+        .id("formatting-toolbar")
+        .relative()
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(sz::TOOLBAR)
+        .px(px(TOOLBAR_PX_PAD))
+        .bg(theme.bg_toolbar)
+        .border_b_1()
+        .border_color(theme.border_primary)
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex_1()
+                .flex_basis(px(0.0))
+                .flex()
+                .items_center()
+                .child(props.menu_bar_element),
+        )
+        .child(
+            div()
+                .id("toolbar-format-icons")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(TOOLBAR_ICON_GAP))
+                .child(format_button(
+                    "tb-undo",
+                    "rotate-ccw",
+                    "Undo (Ctrl+Z)",
+                    false,
+                    "undo",
+                ))
+                .child(format_button(
+                    "tb-redo",
+                    "rotate-cw",
+                    "Redo (Ctrl+Y)",
+                    false,
+                    "redo",
+                ))
+                .child(divider(theme))
+                .when(wide, |bar| {
+                    bar.child(heading_button(
+                        theme,
+                        formats,
+                        props.show_heading_menu,
+                        on_heading,
+                    ))
                     .child(divider(theme))
-                    // 3: Headings dropdown (H1 / H2 / H3)
-                    .child({
-                        let h = on_heading.clone();
-                        heading_button(theme, formats, props.show_heading_menu, move |cx| h(cx))
-                    })
+                })
+                .child(format_button(
+                    "tb-bold",
+                    "bold",
+                    "Bold (Ctrl+B)",
+                    formats.bold,
+                    "bold",
+                ))
+                .child(format_button(
+                    "tb-italic",
+                    "italic",
+                    "Italic (Ctrl+I)",
+                    formats.italic,
+                    "italic",
+                ))
+                .child(format_button(
+                    "tb-underline",
+                    "underline",
+                    "Underline (Ctrl+U)",
+                    formats.underline,
+                    "underline",
+                ))
+                .child(icon_button(
+                    "tb-link",
+                    "link",
+                    "Insert Link (Ctrl+K)",
+                    formats.link,
+                    theme,
+                    move |_, _, cx| on_link(cx),
+                ))
+                .when(wide, |bar| {
+                    bar.child(icon_button(
+                        "tb-search",
+                        "search",
+                        "Find & Replace (Ctrl+F)",
+                        false,
+                        theme,
+                        move |_, _, cx| on_find(cx),
+                    ))
                     .child(divider(theme))
-                    // 6, 7, 8, 9, 10: Bold, Italic, Underline (Ctrl+U), Link, Search
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-bold",
-                            "bold",
-                            "Bold (Ctrl+B)",
-                            formats.bold,
-                            theme,
-                            move |_, _, cx| f("bold", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-italic",
-                            "italic",
-                            "Italic (Ctrl+I)",
-                            formats.italic,
-                            theme,
-                            move |_, _, cx| f("italic", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-underline",
-                            "underline",
-                            "Underline (Ctrl+U)",
-                            formats.underline,
-                            theme,
-                            move |_, _, cx| f("underline", cx),
-                        )
-                    })
-                    .child({
-                        let l = on_link.clone();
-                        icon_button(
-                            "tb-link",
-                            "link",
-                            "Insert Link (Ctrl+K)",
-                            formats.link,
-                            theme,
-                            move |_, _, cx| l(cx),
-                        )
-                    })
-                    .child({
-                        let s = on_find.clone();
-                        icon_button(
-                            "tb-search",
-                            "search",
-                            "Find & Replace (Ctrl+F)",
-                            false,
-                            theme,
-                            move |_, _, cx| s(cx),
-                        )
-                    })
-                    .child(divider(theme))
-                    // 11, 12, 13, 14: Bullet, Numbered, Checklist, Table
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-ul",
-                            "list",
-                            "Bullet List",
-                            formats.ul,
-                            theme,
-                            move |_, _, cx| f("ul", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-ol",
-                            "list-ordered",
-                            "Numbered List",
-                            formats.ol,
-                            theme,
-                            move |_, _, cx| f("ol", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-task",
-                            "square-check",
-                            "Checklist",
-                            formats.checklist,
-                            theme,
-                            move |_, _, cx| f("checklist", cx),
-                        )
-                    })
-                    .child({
-                        let t = on_table.clone();
-                        icon_button(
-                            "tb-table",
-                            "table",
-                            "Table",
-                            props.show_table_menu || formats.table,
-                            theme,
-                            move |_, _, cx| t(cx),
-                        )
-                    })
-                    // 15: More (⋯)
-                    .child({
-                        let ov = on_overflow.clone();
-                        icon_button(
-                            "tb-more",
-                            "ellipsis",
-                            "More Formatting",
-                            props.show_overflow_menu,
-                            theme,
-                            move |_, _, cx| ov(cx),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex_basis(px(0.0))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(props.settings_gear_element),
-            )
-    } else {
-        // Super small window layout (< 640px): 3 zones with centered format tools
-        // Zone 1: [ ≡ ] on the left
-        // Zone 2: [ ↶ ] [ ↷ ] | [ B ] [ I ] [ U ] [ 🔗 ] [ ⋯ ] centered in the middle
-        // Zone 3: [ ⚙ ] on the far right
-        div()
-            .id("formatting-toolbar")
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(sz::TOOLBAR)
-            .px(px(TOOLBAR_PX_PAD))
-            .bg(theme.bg_toolbar)
-            .border_b_1()
-            .border_color(theme.border_primary)
-            .flex_shrink_0()
-            .child(
-                div()
-                    .flex_1()
-                    .flex_basis(px(0.0))
-                    .flex()
-                    .items_center()
-                    .child(props.menu_bar_element),
-            )
-            .child(
-                div()
-                    .id("toolbar-format-icons")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(TOOLBAR_ICON_GAP))
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-undo",
-                            "rotate-ccw",
-                            "Undo (Ctrl+Z)",
-                            false,
-                            theme,
-                            move |_, _, cx| f("undo", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-redo",
-                            "rotate-cw",
-                            "Redo (Ctrl+Y)",
-                            false,
-                            theme,
-                            move |_, _, cx| f("redo", cx),
-                        )
-                    })
-                    .child(divider(theme))
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-bold",
-                            "bold",
-                            "Bold (Ctrl+B)",
-                            formats.bold,
-                            theme,
-                            move |_, _, cx| f("bold", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-italic",
-                            "italic",
-                            "Italic (Ctrl+I)",
-                            formats.italic,
-                            theme,
-                            move |_, _, cx| f("italic", cx),
-                        )
-                    })
-                    .child({
-                        let f = on_format.clone();
-                        icon_button(
-                            "tb-underline",
-                            "underline",
-                            "Underline (Ctrl+U)",
-                            formats.underline,
-                            theme,
-                            move |_, _, cx| f("underline", cx),
-                        )
-                    })
-                    .child({
-                        let l = on_link.clone();
-                        icon_button(
-                            "tb-link",
-                            "link",
-                            "Insert Link (Ctrl+K)",
-                            formats.link,
-                            theme,
-                            move |_, _, cx| l(cx),
-                        )
-                    })
-                    .child({
-                        let ov = on_overflow.clone();
-                        icon_button(
-                            "tb-more",
-                            "ellipsis",
-                            "More Formatting",
-                            props.show_overflow_menu,
-                            theme,
-                            move |_, _, cx| ov(cx),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex_basis(px(0.0))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(props.settings_gear_element),
-            )
-    }
+                    .child(format_button(
+                        "tb-ul",
+                        "list",
+                        "Bullet List",
+                        formats.ul,
+                        "ul",
+                    ))
+                    .child(format_button(
+                        "tb-ol",
+                        "list-ordered",
+                        "Numbered List",
+                        formats.ol,
+                        "ol",
+                    ))
+                    .child(format_button(
+                        "tb-task",
+                        "square-check",
+                        "Checklist",
+                        formats.checklist,
+                        "checklist",
+                    ))
+                    .child(icon_button(
+                        "tb-table",
+                        "table",
+                        "Table",
+                        props.show_table_menu || formats.table,
+                        theme,
+                        move |_, _, cx| on_table(cx),
+                    ))
+                })
+                .child(icon_button(
+                    "tb-more",
+                    "ellipsis",
+                    "More Formatting",
+                    props.show_overflow_menu,
+                    theme,
+                    move |_, _, cx| on_overflow(cx),
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex_basis(px(0.0))
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(props.settings_gear_element),
+        )
 }
 
 /// Heading levels offered in the dropdown and the narrow overflow menu:
@@ -539,19 +380,10 @@ pub fn build_overflow_menu_items(
 
     // On super small window (< 640px), Headings and Lists collapse into the overflow menu
     if is_narrow {
-        for (label, icon, shortcut, cmd) in HEADING_LEVELS {
-            let f = on_format.clone();
-            let c = on_close.clone();
-            items.push(MenuItem::action(
-                label,
-                Some(icon),
-                Some(shortcut),
-                move |_, cx| {
-                    f(cmd, cx);
-                    c(cx);
-                },
-            ));
-        }
+        items.extend(build_heading_menu_items(
+            on_format.clone(),
+            on_close.clone(),
+        ));
         items.push(MenuItem::divider());
 
         let f4 = on_format.clone();
