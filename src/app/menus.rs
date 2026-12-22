@@ -521,7 +521,7 @@ impl LiteMarkApp {
                 Some(cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
                         this.editor_paint.borrow_mut().images.mark_recheck_due();
-                    } else if this.handle_window_deactivated() {
+                    } else if this.cancel_drags() {
                         cx.notify();
                     }
                 }));

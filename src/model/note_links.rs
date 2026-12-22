@@ -11,6 +11,7 @@
 //! thread and keeps the index.
 
 use crate::fxhash::FxHashMap;
+use crate::markdown::engine::is_escaped_at;
 use crate::markdown::image::{has_url_scheme, percent_decode};
 use crate::model::FileType;
 use std::borrow::Cow;
@@ -545,17 +546,6 @@ fn snippet(line: &str, at: usize) -> String {
         shown.push('…');
     }
     shown
-}
-
-/// Whether byte `at` is preceded by an odd number of consecutive backslashes.
-pub(crate) fn is_escaped_at(bytes: &[u8], at: usize) -> bool {
-    bytes[..at]
-        .iter()
-        .rev()
-        .take_while(|&&b| b == b'\\')
-        .count()
-        % 2
-        == 1
 }
 
 /// The wiki link `[[Name#Heading|alias]]` around byte `at` of `text`: its

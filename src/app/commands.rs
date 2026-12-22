@@ -53,20 +53,10 @@ impl LiteMarkApp {
         }
     }
 
-    pub(super) fn handle_window_deactivated(&mut self) -> bool {
-        let mut changed = self.cancel_image_drag();
-        if self.table_drag.take().is_some() {
-            changed = true;
-        }
-        changed | self.clear_table_drag_press()
-    }
-
-    pub(super) fn handle_mouse_down_out(&mut self) -> bool {
-        let mut changed = self.cancel_image_drag();
-        if self.table_drag.take().is_some() {
-            changed = true;
-        }
-        changed | self.clear_table_drag_press()
+    /// End any picture or table drag: the window lost focus, or the mouse was
+    /// pressed outside the editor. True if there was something to end.
+    pub(super) fn cancel_drags(&mut self) -> bool {
+        self.cancel_image_drag() | self.table_drag.take().is_some() | self.clear_table_drag_press()
     }
 
     /// Pointer left the window. Only a no-button exit ends the press:
@@ -83,14 +73,7 @@ impl LiteMarkApp {
         if event.pressed_button.is_some() {
             return false;
         }
-        let mut changed = self.cancel_image_drag();
-        if self.table_drag.take().is_some() {
-            changed = true;
-        }
-        if self.table_hot.take().is_some() {
-            changed = true;
-        }
-        changed | self.clear_table_drag_press()
+        self.cancel_drags() | self.table_hot.take().is_some()
     }
 
     pub(super) fn handle_close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -174,9 +157,7 @@ impl LiteMarkApp {
     /// `manual` checks ignore the auto-check setting, the once-per-interval
     /// limit and an earlier dismissal, and always report the outcome.
     pub(super) fn run_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = unix_now();
         if !manual
             && (!self.settings.check_for_updates
                 || !check_is_due(self.settings.last_update_check, now))
@@ -1418,7 +1399,7 @@ impl LiteMarkApp {
         if let Some(item) = cx.read_from_clipboard() {
             // A picture with no text goes into the note's assets folder.
             if let Some(image) = clipboard_image(&item) {
-                if self.paste_clipboard_image(image, note_assets::unix_now(), cx) {
+                if self.paste_clipboard_image(image, unix_now(), cx) {
                     self.close_link_editor();
                     return;
                 }

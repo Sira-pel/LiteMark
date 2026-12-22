@@ -451,7 +451,7 @@ pub(crate) fn note_link_trigger(content: &str, caret: Range<usize>) -> Option<Ra
     let before = &content[..at];
     if !before.ends_with("[[")
         || before.ends_with("[[[")
-        || crate::model::note_links::is_escaped_at(before.as_bytes(), at - 2)
+        || crate::markdown::engine::is_escaped_at(before.as_bytes(), at - 2)
     {
         return None;
     }
