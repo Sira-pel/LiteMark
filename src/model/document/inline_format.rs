@@ -908,7 +908,8 @@ impl DocumentTab {
                     let mut target_pos = None;
                     for (r, repl, sel, p_start) in &edits {
                         if cur < r.start {
-                            target_pos = Some(mapped + (cur - orig_pos));
+                            // Added first: a caret before the first edit is before `orig_pos`.
+                            target_pos = Some(mapped + cur - orig_pos);
                             break;
                         }
                         mapped += r.start - orig_pos;
@@ -920,13 +921,7 @@ impl DocumentTab {
                         mapped += repl.len();
                         orig_pos = r.end;
                     }
-                    let pos = target_pos.unwrap_or_else(|| {
-                        if cur < min_start {
-                            cur
-                        } else {
-                            mapped + cur.saturating_sub(orig_pos)
-                        }
-                    });
+                    let pos = target_pos.unwrap_or(mapped + cur.saturating_sub(orig_pos));
                     self.caret.move_to(floor_boundary(&self.content, pos));
                 } else {
                     // A selection edge inside a rewritten span lands on the selected
