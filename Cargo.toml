@@ -42,9 +42,10 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 trash = "5"
 # Same version gpui uses. Reads picture sizes and decodes the pictures in notes.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-# Same version and features gpui uses: draws SVG pictures within size limits,
-# which gpui's own loader doesn't have.
-resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+# Draws SVG pictures within size limits, which gpui's own loader doesn't have.
+# Newer than gpui's: the first version that survives an SVG whose parts refer to
+# each other in a loop. Same features.
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ureq = { version = "2", default-features = false, features = ["gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

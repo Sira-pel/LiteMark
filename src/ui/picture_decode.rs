@@ -185,12 +185,14 @@ fn decode_svg(path: &Path) -> Result<Arc<RenderImage>, ImageCacheError> {
 }
 
 /// Draw an SVG, as BGRA pixels.
-fn draw_svg(text: &str) -> Result<RgbaImage, usvg::Error> {
-    let tree = usvg::Tree::from_str(text, &SVG_OPTIONS)?;
-    let scale = svg_scale(&tree);
+fn draw_svg(text: &str) -> Result<RgbaImage, ImageCacheError> {
+    let too_large = || ImageCacheError::Asset("the SVG needs too much memory".into());
+    let tree = usvg::Tree::from_str(text, &SVG_OPTIONS)
+        .map_err(|err| ImageCacheError::Asset(err.to_string().into()))?;
+    let scale = svg_scale(&tree).ok_or_else(too_large)?;
     let side = |v: f32| ((v * scale) as u32).max(1);
     let (w, h) = (side(tree.size().width()), side(tree.size().height()));
-    let mut pixmap = Pixmap::new(w, h).ok_or(usvg::Error::InvalidSize)?;
+    let mut pixmap = Pixmap::new(w, h).ok_or_else(too_large)?;
     let transform = Transform::from_scale(scale, scale);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
@@ -205,7 +207,7 @@ fn draw_svg(text: &str) -> Result<RgbaImage, usvg::Error> {
             }
         }
     }
-    RgbaImage::from_raw(w, h, pixels).ok_or(usvg::Error::InvalidSize)
+    RgbaImage::from_raw(w, h, pixels).ok_or_else(too_large)
 }
 
 /// SVG settings: system fonts, loaded once a picture has text, and no files
@@ -241,16 +243,21 @@ static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
     }
 });
 
-/// Twice the SVG's size, or smaller where that breaks a limit.
-fn svg_scale(tree: &usvg::Tree) -> f32 {
+/// Twice the SVG's size, or smaller where that breaks a limit. `None` if it
+/// needs too much memory at any size.
+fn svg_scale(tree: &usvg::Tree) -> Option<f32> {
     let longest = tree.size().width().max(tree.size().height());
-    let scale = SVG_SCALE.min(MAX_SVG_DIM / longest);
-    let need = svg_bytes(tree, scale);
-    if need <= MAX_PICTURE_BYTES as f64 {
-        return scale;
+    let mut scale = SVG_SCALE.min(MAX_SVG_DIM / longest);
+    // Memory grows about with the square of the scale. Not exactly, since sizes
+    // are rounded up to whole pixels, so a small picture can take a few tries.
+    for _ in 0..20 {
+        let need = svg_bytes(tree, scale);
+        if need <= MAX_PICTURE_BYTES as f64 {
+            return Some(scale);
+        }
+        scale *= 0.99 * (MAX_PICTURE_BYTES as f64 / need).sqrt() as f32;
     }
-    // Everything measured grows with the square of the scale.
-    scale * (MAX_PICTURE_BYTES as f64 / need).sqrt() as f32
+    None
 }
 
 /// Bytes `resvg` holds at once while it draws `tree` at `scale`, never less
@@ -258,31 +265,36 @@ fn svg_scale(tree: &usvg::Tree) -> f32 {
 /// on a layer of their own and a pattern on a tile of its full size, and none
 /// of those has to fit in the picture.
 fn svg_bytes(tree: &usvg::Tree, scale: f32) -> f64 {
-    let size = tree.size();
-    let pixels = f64::from(size.width() * scale) * f64::from(size.height() * scale);
-    let canvas = Canvas::new(Transform::from_scale(scale, scale), pixels);
-    4.0 * (pixels + canvas.inside(tree.root()))
+    let side = |v: f32| f64::from(v * scale).max(1.0);
+    let size = (side(tree.size().width()), side(tree.size().height()));
+    let canvas = Canvas::new(Transform::from_scale(scale, scale), size);
+    4.0 * (canvas.pixels() + canvas.inside(tree.root()))
 }
 
-/// What a part of an SVG is drawn on. Sizes are in pixels.
+/// What a part of an SVG is drawn on. Sizes are width and height in pixels.
 #[derive(Clone, Copy)]
 struct Canvas {
     transform: Transform,
-    pixels: f64,
-    /// Layers are cut off at five times the picture's width and height.
-    largest_layer: f64,
+    size: (f64, f64),
+    /// Layers are cut off at this size.
+    largest_layer: (f64, f64),
     /// A clip draws its layers at the full size of what it clips.
     full_size_layers: bool,
 }
 
 impl Canvas {
-    fn new(transform: Transform, pixels: f64) -> Self {
+    /// The canvas of a whole SVG: its layers can be five times as wide and high.
+    fn new(transform: Transform, size: (f64, f64)) -> Self {
         Self {
             transform,
-            pixels,
-            largest_layer: pixels * 25.0,
+            size,
+            largest_layer: (size.0 * 5.0, size.1 * 5.0),
             full_size_layers: false,
         }
+    }
+
+    fn pixels(self) -> f64 {
+        self.size.0 * self.size.1
     }
 
     /// Pixels held on top of this canvas while the children of `group` are
@@ -304,7 +316,7 @@ impl Canvas {
             // Another SVG inside this one is drawn as a picture of its own.
             usvg::Node::Image(image) => match image.kind() {
                 usvg::ImageKind::SVG(tree) => {
-                    self.pixels + Self::new(self.transform, self.pixels).inside(tree.root())
+                    self.pixels() + Self::new(self.transform, self.size).inside(tree.root())
                 }
                 _ => 0.0,
             },
@@ -318,13 +330,14 @@ impl Canvas {
         };
         let (sx, sy) = self.transform.pre_concat(pattern.transform()).get_scale();
         let rect = pattern.rect();
-        let pixels = f64::from(rect.width() * sx) * f64::from(rect.height() * sy);
+        // A tile is whole pixels, and its content is stretched to fill it.
+        let (width, height) = ((rect.width() * sx).round(), (rect.height() * sy).round());
         let tile = Self {
-            transform: Transform::from_scale(sx, sy),
-            pixels,
+            transform: Transform::from_scale(width / rect.width(), height / rect.height()),
+            size: (width.into(), height.into()),
             ..self
         };
-        pixels + tile.inside(pattern.root())
+        tile.pixels() + tile.inside(pattern.root())
     }
 
     fn group(mut self, group: &usvg::Group) -> f64 {
@@ -332,17 +345,28 @@ impl Canvas {
         if !group.should_isolate() {
             return self.inside(group);
         }
+        if !group.filters().is_empty() && !self.straighten() {
+            return 0.0;
+        }
         let mut layer = self;
         if !self.full_size_layers {
-            let bounds = group.layer_bounding_box().transform(self.transform);
-            layer.pixels = rect_pixels(bounds).min(self.largest_layer);
+            // With a border of two pixels on every side.
+            let bounds = group.layer_bounding_box();
+            let bounds = bounds.and_then(|bounds| bounds.transform(self.transform));
+            layer.size = bounds.map_or((0.0, 0.0), |bounds| {
+                let (width, height) = self.largest_layer;
+                (
+                    (f64::from(bounds.width()) + 4.0).min(width),
+                    (f64::from(bounds.height()) + 4.0).min(height),
+                )
+            });
         }
         // Held with the layer: its content while that is drawn, then a picture
         // and a mask for every clip and mask in turn, with their own content.
         let mut held = layer.inside(group);
         let mut copies = 0.0;
         for clip in std::iter::successors(group.clip_path(), |clip| clip.clip_path()) {
-            copies += 2.0 * layer.pixels;
+            copies += 2.0 * layer.pixels();
             let clip_canvas = Self {
                 full_size_layers: true,
                 ..layer
@@ -350,40 +374,47 @@ impl Canvas {
             held = held.max(copies + clip_canvas.inside(clip.root()));
         }
         for mask in std::iter::successors(group.mask(), |mask| mask.mask()) {
-            copies += 2.0 * layer.pixels;
+            copies += 2.0 * layer.pixels();
             held = held.max(copies + layer.inside(mask.root()));
         }
         for filter in group.filters() {
-            held = held.max(self.filter(filter));
+            held = held.max(layer.filter(filter));
         }
-        layer.pixels + held
+        layer.pixels() + held
     }
 
-    /// A filter keeps the result of every step. They cover the area the filter
-    /// names, however far that reaches outside the picture.
+    /// Filters work on an upright layer that is turned or skewed when it is
+    /// done, so the cut-off is turned the other way and can grow. False when
+    /// the group is squashed flat, which draws nothing.
+    fn straighten(&mut self) -> bool {
+        let t = self.transform;
+        let (sx, sy) = (t.sx.hypot(t.ky), t.kx.hypot(t.sy));
+        let turn = Transform::from_row(t.sx / sx, t.ky / sx, t.kx / sy, t.sy / sy, 0.0, 0.0);
+        let Some(back) = turn.invert() else {
+            return false;
+        };
+        let (width, height) = self.largest_layer;
+        let side = |a: f32, b: f32| f64::from(a.abs()) * width + f64::from(b.abs()) * height + 2.0;
+        self.largest_layer = (side(back.sx, back.kx), side(back.ky, back.sy));
+        self.transform = Transform::from_scale(sx, sy);
+        true
+    }
+
+    /// Pixels a filter on this layer holds: the result of every step, a copy of
+    /// the layer and up to three more for the step it is at.
     fn filter(self, filter: &usvg::filter::Filter) -> f64 {
-        let area = rect_pixels(filter.rect().transform(self.transform));
-        let (sx, sy) = self.transform.get_scale();
         let canvas = Self {
-            transform: Transform::from_scale(sx, sy),
-            pixels: area,
-            largest_layer: area,
+            largest_layer: self.size,
             full_size_layers: false,
+            ..self
         };
         let pictures = filter.primitives().iter().map(|step| match step.kind() {
             usvg::filter::Kind::Image(image) => canvas.inside(image.root()),
             _ => 0.0,
         });
         let steps = filter.primitives().len() as f64;
-        area * (steps + 3.0) + pictures.fold(0.0, f64::max)
+        self.pixels() * (steps + 4.0) + pictures.fold(0.0, f64::max)
     }
-}
-
-/// Pixels a layer over `rect` takes, with a border of two on every side.
-fn rect_pixels(rect: Option<usvg::NonZeroRect>) -> f64 {
-    rect.map_or(0.0, |r| {
-        (f64::from(r.width()) + 4.0) * (f64::from(r.height()) + 4.0)
-    })
 }
 
 #[cfg(test)]
@@ -483,8 +514,8 @@ mod tests {
     fn an_svg_is_scaled_to_the_memory_its_layers_need() {
         let scale = |body: &str| {
             let tree = usvg::Tree::from_str(&svg(1000, 1000, body), &SVG_OPTIONS).unwrap();
-            let scale = svg_scale(&tree);
-            assert!(svg_bytes(&tree, scale) <= MAX_PICTURE_BYTES as f64 * 1.01);
+            let scale = svg_scale(&tree).unwrap();
+            assert!(svg_bytes(&tree, scale) <= MAX_PICTURE_BYTES as f64);
             scale
         };
         // Drawn far outside the picture too, so its layer is 25 times as large.
@@ -542,6 +573,65 @@ mod tests {
             [0, 0, 255, 255]
         );
         assert_eq!(image(&other.0.display().to_string()), [0, 0, 0, 0]);
+    }
+
+    // Reading or drawing these without end overflows the stack, which ends the
+    // whole app.
+    #[test]
+    fn an_svg_whose_parts_refer_to_each_other_in_a_loop_is_harmless() {
+        let shape = |attrs: &str| format!(r#"<rect width="9" height="9" {attrs}/>"#);
+        // a uses b, b uses c and c uses a.
+        let ring = |tag: &str, attr: &str| {
+            let part = |id: &str, next: &str| {
+                let inside = shape(&format!(r##"{attr}="url(#{next})""##));
+                format!(r#"<{tag} id="{id}" width="4" height="4">{inside}</{tag}>"#)
+            };
+            let used = shape(&format!(r##"{attr}="url(#a)""##));
+            part("a", "b") + &part("b", "c") + &part("c", "a") + &used
+        };
+        let plain = shape("");
+        // A pattern takes on the fill of the group it is written in.
+        let in_its_own_group = format!(
+            r##"<g fill="url(#p)"><pattern id="p" width="4" height="4"
+                patternUnits="userSpaceOnUse">{plain}</pattern>{plain}</g>"##
+        );
+        let styled = format!(
+            r##"<style>.x {{ mask: url(#b) }} mask > .y {{ mask: url(#a) }}</style>
+                <mask id="a">{}</mask><mask id="b">{}</mask>{}"##,
+            shape(r#"class="x""#),
+            shape(r#"class="y""#),
+            shape(r##"mask="url(#a)""##),
+        );
+        let filters = format!(
+            r##"<filter id="a"><feImage href="#x"/></filter>
+                <filter id="b"><feImage href="#y"/></filter>{}{}"##,
+            shape(r##"id="x" filter="url(#b)""##),
+            shape(r##"id="y" filter="url(#a)""##),
+        );
+        for body in [
+            ring("mask", "mask"),
+            ring("clipPath", "clip-path"),
+            ring("pattern", "fill"),
+            in_its_own_group,
+            styled,
+            filters,
+        ] {
+            assert_eq!(draw_svg(&svg(20, 20, &body)).unwrap().width(), 40);
+        }
+    }
+
+    #[test]
+    fn a_filter_on_a_turned_group_counts_its_whole_layer() {
+        // Upright, the layer is larger than the picture it is cut off at.
+        let bytes = |transform: &str| {
+            let body = format!(
+                r##"<filter id="f"><feOffset dx="1"/></filter><g filter="url(#f)"
+                    transform="{transform}"><rect x="-9999" y="-9999" width="99999" height="99999"/></g>"##
+            );
+            let tree = usvg::Tree::from_str(&svg(100, 100, &body), &SVG_OPTIONS).unwrap();
+            svg_bytes(&tree, 1.0)
+        };
+        assert!(bytes("rotate(45)") > 1.9 * bytes("rotate(0)"));
     }
 
     #[test]
