@@ -40,8 +40,11 @@ self_cell = "1"
 unicode-segmentation = "1.12"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 trash = "5"
-# Same version gpui uses; only reads image headers for their size.
+# Same version gpui uses. Reads picture sizes and decodes the pictures in notes.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# Same version and features gpui uses: draws SVG pictures within size limits,
+# which gpui's own loader doesn't have.
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ureq = { version = "2", default-features = false, features = ["gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

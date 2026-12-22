@@ -3279,6 +3279,7 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "raw-window-handle",
+ "resvg",
  "rfd",
  "rust-embed",
  "rustls",

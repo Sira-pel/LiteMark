@@ -4833,7 +4833,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                                     .bg(surface)
                                                     .text_color(muted)
                                                     .text_size(font_size)
-                                                    .child("Image not found")
+                                                    .child("Can't show this image")
                                                     .into_any_element()
                                             });
                                         let mut element = div()
@@ -5102,7 +5102,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                                     .bg(surface)
                                                     .text_color(muted)
                                                     .text_size(font_size)
-                                                    .child("Image not found")
+                                                    .child("Can't show this image")
                                                     .into_any_element()
                                             });
                                         // A box of exactly this size; see the lone picture.

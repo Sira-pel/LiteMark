@@ -10,9 +10,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    point, px, size, App, AppContext, Asset, AssetLogger, Bounds, Context, ElementId, Entity,
-    ImageAssetLoader, ImageCacheError, Pixels, RenderImage, Resource, SharedString, Window,
+    point, px, size, App, AppContext, Bounds, Context, ElementId, Entity, ImageCacheError, Pixels,
+    RenderImage, SharedString, Window,
 };
+
+use crate::ui::picture_decode::{decode_picture, MAX_RASTER_DIM};
 
 /// Tallest an image block grows, before zoom.
 pub const MAX_IMAGE_HEIGHT: Pixels = px(480.0);
@@ -174,7 +176,7 @@ pub const DEFAULT_IMAGE_CACHE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
     path: PathBuf,
-    /// Longest decoded pixel dimension bucket (`0` for animated/SVG/unscaled).
+    /// Longest decoded pixel dimension bucket (the largest for GIF, WebP and SVG).
     max_dim: u32,
 }
 
@@ -225,13 +227,12 @@ pub fn bucket_max_dim(width: Pixels, height: Pixels, scale_factor: f32) -> u32 {
     } else if longest <= 1024.0 {
         1024
     } else {
-        2048
+        MAX_RASTER_DIM
     }
 }
 
-/// True for formats that are always single-frame static rasters and safe to
-/// decode + downscale with `image`. Animated GIF/WebP and SVG stay on GPUI's
-/// native `ImageAssetLoader`.
+/// True for formats that are always single-frame static rasters, which are
+/// decoded at the size they are shown at. GIF, WebP and SVG are decoded once.
 fn is_static_raster_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -241,34 +242,6 @@ fn is_static_raster_path(path: &Path) -> bool {
                 "png" | "jpg" | "jpeg" | "bmp"
             )
         })
-}
-
-/// Decode a static raster image from `path`, downscaling it to fit inside
-/// `max_dim x max_dim` when larger, and convert RGBA pixels to GPUI's BGRA
-/// layout.
-pub fn decode_downscaled_raster(
-    path: &Path,
-    max_dim: u32,
-) -> Result<Arc<RenderImage>, ImageCacheError> {
-    let reader = image::ImageReader::open(path).map_err(|e| ImageCacheError::Io(Arc::new(e)))?;
-    let reader = reader
-        .with_guessed_format()
-        .map_err(|e| ImageCacheError::Io(Arc::new(e)))?;
-    let mut img = reader.decode().map_err(|e| {
-        ImageCacheError::Io(Arc::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            e.to_string(),
-        )))
-    })?;
-    if max_dim > 0 && (img.width() > max_dim || img.height() > max_dim) {
-        img = img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle);
-    }
-    let mut rgba = img.to_rgba8();
-    // GPUI RenderImage frames use BGRA pixel ordering.
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
 }
 
 fn render_image_bytes(img: &RenderImage) -> usize {
@@ -326,10 +299,14 @@ impl NoteImageCache {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        let static_raster = is_static_raster_path(path);
+        let max_dim = if is_static_raster_path(path) {
+            max_dim
+        } else {
+            MAX_RASTER_DIM
+        };
         let key = CacheKey {
             path: path.to_path_buf(),
-            max_dim: if static_raster { max_dim } else { 0 },
+            max_dim,
         };
         let now = self.bump_tick();
         let frame = self.frame;
@@ -355,14 +332,9 @@ impl NoteImageCache {
         );
 
         let path_owned = path.to_path_buf();
-        let bg_task = if static_raster {
-            cx.background_executor()
-                .spawn(async move { decode_downscaled_raster(&path_owned, max_dim) })
-        } else {
-            let fut =
-                AssetLogger::<ImageAssetLoader>::load(Resource::Path(Arc::from(path_owned)), cx);
-            cx.background_executor().spawn(fut)
-        };
+        let bg_task = cx
+            .background_executor()
+            .spawn(async move { decode_picture(&path_owned, max_dim) });
 
         let fallback = self.fallback_size(&key, now);
         let cache_weak = cx.entity().downgrade();
@@ -1350,26 +1322,6 @@ mod tests {
     }
 
     #[test]
-    fn decode_downscaled_raster_shrinks_oversized_png_and_converts_bgra() {
-        let dir =
-            std::env::temp_dir().join(format!("litemark-img-downscale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let png = dir.join("big.png");
-        let img = image::RgbaImage::from_pixel(400, 200, image::Rgba([255, 10, 20, 255]));
-        img.save(&png).unwrap();
-
-        let rendered = decode_downscaled_raster(&png, 100).expect("decode png");
-        let sz = rendered.size(0);
-        assert_eq!(sz.width.0, 100);
-        assert_eq!(sz.height.0, 50);
-        let bytes = rendered.as_bytes(0).expect("frame bytes");
-        // RGBA [255, 10, 20, 255] must be stored as BGRA [20, 10, 255, 255].
-        assert_eq!(&bytes[0..4], &[20, 10, 255, 255]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn note_image_cache_evicts_lru_entries_when_budget_exceeded_and_invalidates_path() {
         let dir = std::env::temp_dir().join(format!("litemark-img-lru-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1398,9 +1350,9 @@ mod tests {
                 max_dim: 256,
             },
         );
-        let r1 = decode_downscaled_raster(&p1, 256);
-        let r2 = decode_downscaled_raster(&p2, 256);
-        let r3 = decode_downscaled_raster(&p3, 256);
+        let r1 = decode_picture(&p1, 256);
+        let r2 = decode_picture(&p2, 256);
+        let r3 = decode_picture(&p3, 256);
         cx.update(|cx| {
             cache.update(cx, |c, cx| {
                 // Nothing here was drawn recently, so all of it is evictable.
@@ -1458,7 +1410,7 @@ mod tests {
     /// Fills `cache` with one decoded 32x32 (4096-byte) entry per key, last
     /// drawn in `frame`.
     fn put_loaded(c: &mut NoteImageCache, key: &CacheKey, frame: u64, cx: &mut App) {
-        let r = decode_downscaled_raster(&key.path, 256);
+        let r = decode_picture(&key.path, 256);
         c.next_load_gen += 1;
         let g = c.next_load_gen;
         let t = c.bump_tick();
@@ -1554,7 +1506,7 @@ mod tests {
 
                 // The big size lands and is drawn; the small one stops being
                 // drawn and is released two frames later.
-                let r = decode_downscaled_raster(&big.path, 1024);
+                let r = decode_picture(&big.path, 1024);
                 c.finish_load(&big, 99, r, None, cx);
                 let live: HashSet<PathBuf> = [p[0].clone()].into_iter().collect();
                 for frame in 2..=4 {

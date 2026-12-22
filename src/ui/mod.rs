@@ -11,6 +11,7 @@ pub mod menu_bar;
 pub mod modals;
 pub mod note_images;
 pub mod outline;
+pub mod picture_decode;
 pub mod primitives;
 pub mod quick_open;
 pub mod settings_menu;
