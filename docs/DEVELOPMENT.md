@@ -2,7 +2,7 @@
 
 ## Build from source
 
-Requires Rust 1.85 or newer (stable). Dependencies in the lockfile use the 2024 edition, so an older toolchain will not compile this tree.
+Requires Rust 1.92 or newer (stable). A dependency in the lockfile (`krilla`, the PDF writer) needs it, so an older toolchain will not compile this tree.
 
 ```bash
 sudo apt update
