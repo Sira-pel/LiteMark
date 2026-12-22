@@ -162,9 +162,11 @@ impl LiteMarkApp {
         then: impl FnOnce(&mut Self, Result<LoadedNote, String>, &mut Context<Self>) + 'static,
     ) {
         // A note already open with unsaved edits keeps them: opening it only
-        // switches to it, so its file is not read at all.
+        // switches to it, so its file is not read at all. (A tab that is
+        // still waiting for its text has none to keep.)
         if self.tabs.iter().any(|tab| {
             (tab.is_modified || self.saves_in_flight.contains(&tab.id))
+                && !tab.deferred_load
                 && tab.file_path.as_deref() == Some(path.as_path())
         }) {
             then(self, Ok(LoadedNote::from_raw(String::new())), cx);
@@ -184,6 +186,18 @@ impl LiteMarkApp {
         self.start_big_read(job, cx);
     }
 
+    /// Which text the open, loaded tab for `path` shows, if there is one and
+    /// it has no edits that reading the file must not touch.
+    fn open_text_version(&self, path: &Path) -> Option<(String, u64, Option<DiskVersion>)> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.file_path.as_deref() == Some(path))
+            .filter(|tab| {
+                !tab.deferred_load && !tab.is_modified && !self.saves_in_flight.contains(&tab.id)
+            })
+            .map(|tab| (tab.id.clone(), tab.revision, tab.disk_version.clone()))
+    }
+
     fn start_big_read(&mut self, (path, then): PendingRead, cx: &mut Context<Self>) {
         let name = path
             .file_name()
@@ -191,6 +205,7 @@ impl LiteMarkApp {
             .unwrap_or_default();
         self.note_loading = Some(path.clone());
         self.show_toast(format!("Opening {name}…"), cx);
+        let open_before = self.open_text_version(&path);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -201,6 +216,13 @@ impl LiteMarkApp {
                 .await;
             this.update(cx, |this, cx| {
                 this.note_loading = None;
+                // Edited and saved in its open tab while it loaded: what was
+                // read may be the text from before that. Read it again.
+                let open_now = this.open_text_version(&path);
+                if open_now.is_some() && open_now != open_before {
+                    this.start_big_read((path, then), cx);
+                    return;
+                }
                 // Renamed or trashed while it loaded: opening it would point
                 // a tab at a path that is gone, and saving would recreate it.
                 let result = result.and_then(|loaded| {

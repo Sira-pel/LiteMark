@@ -386,6 +386,10 @@ impl HeightEstimates {
     const UNSET: u16 = u16::MAX;
     const OVERFLOW: u16 = u16::MAX - 1;
     const BLOCK_SIZE: usize = 128;
+    /// Fewer lines than this are measured faster than a thread starts.
+    const FILL_LINES_PER_THREAD: usize = 16_384;
+    /// Lines a thread takes at a time.
+    const FILL_CHUNK_LINES: usize = 4096;
 
     fn quantize(px: f32) -> i32 {
         (px * Self::SCALE)
@@ -498,11 +502,19 @@ impl HeightEstimates {
     }
 
     /// Compute every uncomputed slot in the stale range with `estimate(line)`.
-    fn fill_stale(&mut self, mut estimate: impl FnMut(usize) -> f32) {
+    fn fill_stale(&mut self, estimate: impl Fn(usize) -> f32 + Sync) {
         let Some(range) = self.stale.take() else {
             return;
         };
         let end = range.end.min(self.slots.len());
+        let threads = crate::parallel::threads_for(
+            end.saturating_sub(range.start),
+            Self::FILL_LINES_PER_THREAD,
+        );
+        if threads > 1 {
+            self.fill_on_threads(range.start..end, threads, estimate);
+            return;
+        }
         let mut changed = false;
         for i in range.start..end {
             if self.slots[i] == Self::UNSET {
@@ -521,6 +533,46 @@ impl HeightEstimates {
         if changed {
             self.prefix_dirty = true;
         }
+    }
+
+    /// [`Self::fill_stale`] for a range long enough to share between threads:
+    /// opening a big note, switching views, or a new width or font size.
+    fn fill_on_threads(
+        &mut self,
+        range: Range<usize>,
+        threads: usize,
+        estimate: impl Fn(usize) -> f32 + Sync,
+    ) {
+        let first = range.start;
+        let parts: Vec<_> = self.slots[range]
+            .chunks_mut(Self::FILL_CHUNK_LINES)
+            .enumerate()
+            .collect();
+        let filled = crate::parallel::map_ordered(parts, threads, |(part, slots)| {
+            let base = first + part * Self::FILL_CHUNK_LINES;
+            let mut sum_q = 0i64;
+            let mut overflow = Vec::new();
+            for (offset, slot) in slots.iter_mut().enumerate() {
+                if *slot != Self::UNSET {
+                    continue;
+                }
+                let q = Self::quantize(estimate(base + offset));
+                sum_q += i64::from(q);
+                if (0..i32::from(Self::OVERFLOW)).contains(&q) {
+                    *slot = q as u16;
+                } else {
+                    *slot = Self::OVERFLOW;
+                    overflow.push((base + offset, q));
+                }
+            }
+            (sum_q, overflow)
+        });
+        for (sum_q, overflow) in filled {
+            self.sum_q += sum_q;
+            self.overflow.extend(overflow);
+        }
+        self.blocks_dirty = true;
+        self.prefix_dirty = true;
     }
 
     /// Update one slot's exact height in `O(1)`.
@@ -837,6 +889,9 @@ pub struct LayoutCache {
     /// for `(content_width_bits, font_size_bits, word_wrap)` in `estimate_key`.
     estimate: HeightEstimates,
     estimate_key: (u32, u32, bool),
+    /// The heights were measured anew since the last `prepaint`, so what it
+    /// corrects in them must not move the scroll position.
+    heights_reset: bool,
     /// Content width used in the last `prepaint`, shared with `request_layout`.
     content_width: Pixels,
     /// The height an extra redraw was last asked for, so each new height
@@ -850,7 +905,10 @@ pub struct LayoutCache {
     /// The same for code lines, which are drawn in the monospace font.
     mono_widths: Rc<CharWidths>,
     /// The fonts and size the widths were measured for.
-    widths_key: Option<(SharedString, SharedString, u32)>,
+    widths_key: Option<WidthsKey>,
+    /// The widths used before these. The two views use different fonts, so
+    /// switching between them doesn't measure every char again.
+    prev_widths: Option<(WidthsKey, Rc<CharWidths>, Rc<CharWidths>)>,
     /// Width of a `0` in the prose font, by `(font family, size bits)`.
     char_width: Option<(SharedString, u32, Pixels)>,
     /// WYSIWYG: each table's width-cache key, for a parse generation and a
@@ -867,6 +925,9 @@ pub struct LayoutCache {
     /// How many times a line was laid out around its formulas.
     #[cfg(test)]
     pub(crate) math_line_layouts: usize,
+    /// How many times the whole note was measured, in either view.
+    #[cfg(test)]
+    pub(crate) whole_note_measures: usize,
     /// WYSIWYG: code block lexer states, so a code line is coloured without
     /// lexing its whole block.
     code: super::code_colors::CodeColorCache,
@@ -925,6 +986,9 @@ fn same_line_moved(cached: &ResolvedLine, now: &ResolvedLine) -> bool {
     line.source_end = now.line.source_end;
     line == now.line && cached.inline == now.inline
 }
+
+/// What [`CharWidths`] are measured for: text font, code font, and size bits.
+type WidthsKey = (SharedString, SharedString, u32);
 
 /// Each table's width-cache key, by the table's source range.
 type TableKeys = std::collections::HashMap<Range<usize>, u64>;
@@ -992,6 +1056,51 @@ impl LayoutCache {
         self.generation = meta.generation;
     }
 
+    /// Estimate the height of every line `estimate` has none for, from the
+    /// text it shows wrapped to `content_width`.
+    fn fill_estimate(
+        &mut self,
+        parsed: &ParsedDocument,
+        content: &str,
+        font_size: Pixels,
+        content_width: Pixels,
+        word_wrap: bool,
+    ) {
+        #[cfg(test)]
+        if !parsed.lines.is_empty() && self.estimate.stale == Some(0..parsed.lines.len()) {
+            self.whole_note_measures += 1;
+        }
+        let shown = parsed.display_text_fast_guard(content);
+        let shown = shown.texts();
+        let (widths, mono_widths) = (&*self.widths, &*self.mono_widths);
+        self.estimate.fill_stale(|i| {
+            let line = &parsed.lines[i];
+            let kind = line.kind();
+            if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
+                return 0.0;
+            }
+            let (row_fs, line_h, top_gap, indent_x) = parsed_line_metrics(line, font_size);
+            let row_wrap_cols =
+                wysiwyg_line_wrap_cols(word_wrap, content_width, indent_x, row_fs, font_size);
+            let wrapped = if row_wrap_cols == usize::MAX {
+                1
+            } else {
+                let widths = if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
+                    mono_widths
+                } else {
+                    widths
+                };
+                visual_row_count_single_line_measured(
+                    shown.display_text(i),
+                    row_wrap_cols,
+                    0,
+                    widths,
+                )
+            };
+            f32::from(top_gap + line_h * wrapped as f32)
+        });
+    }
+
     /// Drop the WYSIWYG per-line rows and height estimate (Raw mode doesn't
     /// use them). `reset` keeps their capacity for reuse; this frees it. The
     /// next WYSIWYG layout rebuilds them from scratch.
@@ -1009,22 +1118,28 @@ impl LayoutCache {
 
     /// Use `widths` (measured for `key`), dropping every row split with other
     /// widths.
-    fn set_widths(
-        &mut self,
-        key: (SharedString, SharedString, u32),
-        widths: impl FnOnce() -> (CharWidths, CharWidths),
-    ) {
+    fn set_widths(&mut self, key: WidthsKey, widths: impl FnOnce() -> (CharWidths, CharWidths)) {
         if self.widths_key.as_ref() == Some(&key) {
             return;
         }
-        let (text, mono) = widths();
-        self.widths = Rc::new(text);
-        self.mono_widths = Rc::new(mono);
-        self.widths_key = Some(key);
+        let (text, mono) = match self.prev_widths.take() {
+            Some((prev_key, text, mono)) if prev_key == key => (text, mono),
+            _ => {
+                let (text, mono) = widths();
+                (Rc::new(text), Rc::new(mono))
+            }
+        };
+        let old_text = std::mem::replace(&mut self.widths, text);
+        let old_mono = std::mem::replace(&mut self.mono_widths, mono);
+        self.prev_widths = self
+            .widths_key
+            .replace(key)
+            .map(|old_key| (old_key, old_text, old_mono));
         self.lines.clear();
         self.math_lines.clear();
         self.gap_units.clear();
         self.estimate.reset(self.estimate.len());
+        self.heights_reset = true;
         self.raw_rows = None;
     }
 
@@ -1069,6 +1184,10 @@ impl LayoutCache {
             .is_none_or(|(key, ..)| key != content_key)
         {
             self.raw_code.clear();
+        }
+        #[cfg(test)]
+        {
+            self.whole_note_measures += 1;
         }
         let index = Rc::new(RawRowIndex::build(
             content,
@@ -2463,7 +2582,7 @@ pub struct EditorElement<V: 'static> {
     /// scan per frame in Raw mode. `None` falls back to scanning.
     pub line_count: Option<usize>,
     pub cursor_line: Option<usize>,
-    pub find_hits: Rc<[Range<usize>]>,
+    pub find_hits: Rc<Vec<Range<usize>>>,
     pub active_find: Option<usize>,
     pub show_line_numbers: bool,
     pub word_wrap: bool,
@@ -2558,6 +2677,150 @@ impl<V: 'static> EditorElement<V> {
             (px(0.0), px(24.0))
         }
     }
+
+    /// Width of a `0` in the text font, which the gutter is sized by.
+    fn zero_width(&self, cache: &mut LayoutCache, window: &mut Window) -> Pixels {
+        let size = f32::from(self.font_size).to_bits();
+        if let Some((family, cached_size, width)) = &cache.char_width {
+            if *family == self.font_family && *cached_size == size {
+                return *width;
+            }
+        }
+        let sample = window.text_system().shape_line(
+            "0".into(),
+            self.font_size,
+            &[TextRun {
+                len: 1,
+                font: font(self.font_family.clone()),
+                color: self.text_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        );
+        let width = sample.width.max(px(1.0));
+        cache.char_width = Some((self.font_family.clone(), size, width));
+        width
+    }
+
+    /// Have `cache` wrap with the widths of the fonts this view uses.
+    fn use_view_widths(&self, cache: &mut LayoutCache, window: &mut Window) {
+        cache.set_widths(
+            (
+                self.font_family.clone(),
+                self.mono_font_family.clone(),
+                f32::from(self.font_size).to_bits(),
+            ),
+            || self.measure_char_widths(window),
+        );
+    }
+
+    /// Widths of the chars in the text font and in the code font.
+    fn measure_char_widths(&self, window: &mut Window) -> (CharWidths, CharWidths) {
+        let font_size = self.font_size;
+        // Widths round up, so a long row never comes out wider than the
+        // budget it was packed to.
+        let width_of = |window: &mut Window, font: &Font, text: &str| {
+            let shaped = window.text_system().shape_line(
+                text.to_string().into(),
+                font_size,
+                &[TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color: self.text_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            );
+            (f32::from(shaped.width) * WIDTH_UNITS_PER_PX).ceil() as u16
+        };
+        let table = |window: &mut Window, fonts: &[Font]| {
+            // The widest of the given fonts for each char.
+            let widest = |window: &mut Window, text: &str| {
+                fonts
+                    .iter()
+                    .map(|f| width_of(window, f, text))
+                    .max()
+                    .unwrap_or(1)
+            };
+            let mut ascii = [0u16; 128];
+            for c in 32u8..127 {
+                ascii[c as usize] = widest(window, &(c as char).to_string());
+            }
+            let zero = ascii[b'0' as usize];
+            ascii[9] = zero;
+            // Khmer letters are wider than Latin ones.
+            let samples = ["ក", "ញ", "ម", "ស", "ខ", "ឆ", "ឃ", "ត"];
+            let total: u32 = samples.iter().map(|c| u32::from(widest(window, c))).sum();
+            let khmer = total.div_ceil(samples.len() as u32) as u16;
+            CharWidths::from_ascii(ascii, widest(window, "n"), zero).with_khmer(khmer)
+        };
+        let base_font = font(self.font_family.clone());
+        let mono_font = font(self.mono_font_family.clone());
+        let mut bold = base_font.clone();
+        bold.weight = FontWeight::BOLD;
+        let mut italic = base_font.clone();
+        italic.style = FontStyle::Italic;
+        (
+            table(window, &[base_font.clone(), bold, italic]),
+            table(window, std::slice::from_ref(&mono_font)),
+        )
+    }
+
+    /// Where the gutter and the text go in an editor `width` wide.
+    fn text_column(&self, width: Pixels, char_width: Pixels, line_count: usize) -> TextColumn {
+        let inset = gutter_pad(width);
+        let (gutter_box, gutter) = self.gutter(char_width, line_count, inset);
+        let available_width = (width - gutter - px(48.0)).max(px(32.0));
+        let (content_width, x_offset) = if self.centered {
+            let max_w = self
+                .max_measure
+                .unwrap_or(available_width)
+                .min(available_width);
+            let mut offset = ((available_width - max_w) / 2.0).max(px(0.0));
+            if !self.numbered() {
+                // The text column should sit on the pane's true midpoint, so
+                // both margins match. Keep 24px on the right when narrow.
+                let centered = (width - max_w) / 2.0 - gutter;
+                let room = width - px(24.0) - gutter - max_w;
+                offset = centered.min(room).max(px(0.0));
+            }
+            (max_w, offset)
+        } else {
+            (available_width, px(0.0))
+        };
+        let wrap_cols = if self.word_wrap {
+            (f32::from(content_width) * WIDTH_UNITS_PER_PX).floor() as usize
+        } else {
+            usize::MAX
+        };
+        TextColumn {
+            inset,
+            gutter_box,
+            gutter,
+            content_width,
+            x_offset,
+            wrap_cols: wrap_cols.max(1),
+        }
+    }
+}
+
+/// How an editor pane is divided; see [`EditorElement::text_column`].
+struct TextColumn {
+    /// Space on each side of a line number.
+    inset: Pixels,
+    /// Width of the painted line-number column (zero when numbers are off).
+    gutter_box: Pixels,
+    /// Where text starts, before `x_offset`.
+    gutter: Pixels,
+    content_width: Pixels,
+    /// Extra left margin that centers the text.
+    x_offset: Pixels,
+    /// `content_width` as a wrap budget, `usize::MAX` without word wrap.
+    wrap_cols: usize,
 }
 
 pub struct Prepaint {
@@ -2648,6 +2911,17 @@ fn gutter_pad(editor_width: Pixels) -> Pixels {
 }
 
 impl<V: EntityInputHandler + EditorContentSource> EditorElement<V> {
+    /// Lines the gutter has to number.
+    fn gutter_line_count(&self, cx: &App) -> usize {
+        if !self.parsed.lines.is_empty() {
+            return self.parsed.lines.len();
+        }
+        self.line_count.unwrap_or_else(|| {
+            let content = self.entity.read(cx).editor_content();
+            logical_line_number(content, content.len())
+        })
+    }
+
     /// The ```math blocks and multi-line `$$` blocks that `intervals` reach,
     /// with each interval widened to start at its block's opening line, and
     /// the formulas ready to draw
@@ -2795,12 +3069,19 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut paint_borrow = self.paint.borrow_mut();
-        let wrap_cols = if self.word_wrap {
-            paint_borrow.wrap_cols
-        } else {
-            usize::MAX
-        };
         paint_borrow.layout_cache.keep_for(&self.parsed);
+        // Measure for the fonts and the text column this view will be painted
+        // with. Going by the ones painted last would, right after a view
+        // switch, measure the whole note once wrong and once more right.
+        self.use_view_widths(&mut paint_borrow.layout_cache, window);
+        let mut wrap_cols = usize::MAX;
+        if let Some(painted) = paint_borrow.bounds {
+            let char_width = self.zero_width(&mut paint_borrow.layout_cache, window);
+            let line_count = self.gutter_line_count(cx);
+            let column = self.text_column(painted.size.width, char_width, line_count);
+            wrap_cols = column.wrap_cols;
+            paint_borrow.layout_cache.content_width = column.content_width;
+        }
         let estimated_height = if self.view_mode == ViewMode::Wysiwyg {
             paint_borrow.layout_cache.raw_rows = None;
             paint_borrow.layout_cache.raw_code.clear();
@@ -2831,44 +3112,16 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                 if cache.estimate_key != key || cache.estimate.len() != self.parsed.lines.len() {
                     cache.estimate.reset(self.parsed.lines.len());
                     cache.estimate_key = key;
+                    cache.heights_reset = true;
                 }
-                let word_wrap = self.word_wrap;
-                let fast_guard = self.parsed.display_text_fast_guard(content);
-                let LayoutCache {
-                    estimate,
-                    widths,
-                    mono_widths,
-                    ..
-                } = cache;
-                estimate.fill_stale(|i| {
-                    let line = &self.parsed.lines[i];
-                    let kind = line.kind();
-                    if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
-                        return 0.0;
-                    }
-                    let (row_fs, line_h, top_gap, indent_x) = parsed_line_metrics(line, font_size);
-                    let row_wrap_cols = wysiwyg_line_wrap_cols(
-                        word_wrap,
-                        est_content_w,
-                        indent_x,
-                        row_fs,
-                        font_size,
-                    );
-                    let wrapped = if row_wrap_cols == usize::MAX {
-                        1
-                    } else {
-                        let widths =
-                            if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
-                                &*mono_widths
-                            } else {
-                                &*widths
-                            };
-                        let disp = fast_guard.display_text(i);
-                        visual_row_count_single_line_measured(disp, row_wrap_cols, 0, widths)
-                    };
-                    f32::from(top_gap + line_h * wrapped as f32)
-                });
-                (px(16.0 + estimate.total()) + px(32.0)).max(px(64.0))
+                cache.fill_estimate(
+                    &self.parsed,
+                    content,
+                    font_size,
+                    est_content_w,
+                    self.word_wrap,
+                );
+                (px(16.0 + cache.estimate.total()) + px(32.0)).max(px(64.0))
             }
         } else {
             paint_borrow.layout_cache.release_wysiwyg();
@@ -2912,129 +3165,17 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             .update(cx, |cache, _| cache.begin_frame());
         let base_font = font(self.font_family.clone());
         let mono_font = font(self.mono_font_family.clone());
-        let char_width = {
-            let cached = self
-                .paint
-                .borrow()
-                .layout_cache
-                .char_width
-                .as_ref()
-                .filter(|(family, size, _)| {
-                    *family == self.font_family && *size == f32::from(self.font_size).to_bits()
-                })
-                .map(|(_, _, width)| *width);
-            match cached {
-                Some(width) => width,
-                None => {
-                    let sample = window.text_system().shape_line(
-                        "0".into(),
-                        self.font_size,
-                        &[TextRun {
-                            len: 1,
-                            font: base_font.clone(),
-                            color: self.text_color,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        }],
-                        None,
-                    );
-                    let width = sample.width.max(px(1.0));
-                    self.paint.borrow_mut().layout_cache.char_width = Some((
-                        self.font_family.clone(),
-                        f32::from(self.font_size).to_bits(),
-                        width,
-                    ));
-                    width
-                }
-            }
-        };
-        let font_size = self.font_size;
-        let measure = |window: &mut Window| {
-            // Widths round up, so a long row never comes out wider than the
-            // budget it was packed to.
-            let width_of = |window: &mut Window, font: &Font, text: &str| {
-                let shaped = window.text_system().shape_line(
-                    text.to_string().into(),
-                    font_size,
-                    &[TextRun {
-                        len: text.len(),
-                        font: font.clone(),
-                        color: self.text_color,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    }],
-                    None,
-                );
-                (f32::from(shaped.width) * WIDTH_UNITS_PER_PX).ceil() as u16
-            };
-            let table = |window: &mut Window, fonts: &[Font]| {
-                // The widest of the given fonts for each char.
-                let widest = |window: &mut Window, text: &str| {
-                    fonts
-                        .iter()
-                        .map(|f| width_of(window, f, text))
-                        .max()
-                        .unwrap_or(1)
-                };
-                let mut ascii = [0u16; 128];
-                for c in 32u8..127 {
-                    ascii[c as usize] = widest(window, &(c as char).to_string());
-                }
-                let zero = ascii[b'0' as usize];
-                ascii[9] = zero;
-                // Khmer letters are wider than Latin ones.
-                let samples = ["ក", "ញ", "ម", "ស", "ខ", "ឆ", "ឃ", "ត"];
-                let total: u32 = samples.iter().map(|c| u32::from(widest(window, c))).sum();
-                let khmer = total.div_ceil(samples.len() as u32) as u16;
-                CharWidths::from_ascii(ascii, widest(window, "n"), zero).with_khmer(khmer)
-            };
-            let mut bold = base_font.clone();
-            bold.weight = FontWeight::BOLD;
-            let mut italic = base_font.clone();
-            italic.style = FontStyle::Italic;
-            (
-                table(window, &[base_font.clone(), bold, italic]),
-                table(window, std::slice::from_ref(&mono_font)),
-            )
-        };
+        let char_width = self.zero_width(&mut self.paint.borrow_mut().layout_cache, window);
         // The parse is cached per revision, so this is O(1) per redraw.
-        let line_count = if !self.parsed.lines.is_empty() {
-            self.parsed.lines.len()
-        } else if let Some(count) = self.line_count {
-            count
-        } else {
-            let content = self.entity.read(cx).editor_content();
-            logical_line_number(content, content.len())
-        };
-        let inset = gutter_pad(bounds.size.width);
-        let (gutter_box, gutter) = self.gutter(char_width, line_count, inset);
-        let available_width = (bounds.size.width - gutter - px(48.0)).max(px(32.0));
-        let (content_width, x_offset) = if self.centered {
-            let max_w = self
-                .max_measure
-                .unwrap_or(available_width)
-                .min(available_width);
-            let mut offset = ((available_width - max_w) / 2.0).max(px(0.0));
-            if !self.numbered() {
-                // The text column should sit on the pane's true midpoint, so
-                // both margins match. Keep 24px on the right when narrow.
-                let width = bounds.size.width;
-                let centered = (width - max_w) / 2.0 - gutter;
-                let room = width - px(24.0) - gutter - max_w;
-                offset = centered.min(room).max(px(0.0));
-            }
-            (max_w, offset)
-        } else {
-            (available_width, px(0.0))
-        };
-        let wrap_cols = if self.word_wrap {
-            (f32::from(content_width) * WIDTH_UNITS_PER_PX).floor() as usize
-        } else {
-            usize::MAX
-        };
-        let wrap_cols = wrap_cols.max(1);
+        let line_count = self.gutter_line_count(cx);
+        let TextColumn {
+            inset,
+            gutter_box,
+            gutter,
+            content_width,
+            x_offset,
+            wrap_cols,
+        } = self.text_column(bounds.size.width, char_width, line_count);
         let base_line_height = self.font_size * 1.65;
         let focused = self.focus.is_focused(window);
         let clip = window.content_mask().bounds;
@@ -3049,14 +3190,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
 
         let mut layout_cache = std::mem::take(&mut self.paint.borrow_mut().layout_cache);
         layout_cache.keep_for(&self.parsed);
-        layout_cache.set_widths(
-            (
-                self.font_family.clone(),
-                self.mono_font_family.clone(),
-                f32::from(self.font_size).to_bits(),
-            ),
-            || measure(window),
-        );
+        self.use_view_widths(&mut layout_cache, window);
         let mut rows = std::mem::take(&mut self.paint.borrow_mut().rows);
         rows.clear();
         let colors = self.colors();
@@ -3413,7 +3547,8 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             layout_cache.estimate.reset(n_lines);
             layout_cache.estimate_key = est_key;
         }
-        let can_anchor_scroll = !est_reset && {
+        let heights_reset = std::mem::take(&mut layout_cache.heights_reset) || est_reset;
+        let can_anchor_scroll = !heights_reset && {
             let p = self.paint.borrow();
             p.painted_view_mode == ViewMode::Wysiwyg
                 && p.painted_generation == self.parsed.meta.generation
@@ -3421,38 +3556,13 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         };
         {
             let content = self.entity.read(cx).editor_content();
-            let font_size = self.font_size;
-            let word_wrap = self.word_wrap;
-            let fast_guard = self.parsed.display_text_fast_guard(content);
-            let LayoutCache {
-                estimate,
-                widths,
-                mono_widths,
-                ..
-            } = &mut layout_cache;
-            estimate.fill_stale(|i| {
-                let line = &self.parsed.lines[i];
-                let kind = line.kind();
-                if matches!(kind, LineKind::TableDelimiter | LineKind::SetextUnderline) {
-                    return 0.0;
-                }
-                let (row_fs, line_h, top_gap, indent_x) = parsed_line_metrics(line, font_size);
-                let row_wrap_cols =
-                    wysiwyg_line_wrap_cols(word_wrap, content_width, indent_x, row_fs, font_size);
-                let wrapped = if row_wrap_cols == usize::MAX {
-                    1
-                } else {
-                    let widths =
-                        if matches!(kind, LineKind::CodeLine | LineKind::Frontmatter { .. }) {
-                            &*mono_widths
-                        } else {
-                            &*widths
-                        };
-                    let disp = fast_guard.display_text(i);
-                    visual_row_count_single_line_measured(disp, row_wrap_cols, 0, widths)
-                };
-                f32::from(top_gap + line_h * wrapped as f32)
-            });
+            layout_cache.fill_estimate(
+                &self.parsed,
+                content,
+                self.font_size,
+                content_width,
+                self.word_wrap,
+            );
         }
         let doc_top = bounds.top() + px(16.0);
         let can_anchor_scroll = can_anchor_scroll && clip.top() > doc_top;
@@ -7503,6 +7613,34 @@ mod tests {
                 "step {step}"
             );
         }
+    }
+
+    #[test]
+    fn heights_filled_on_threads_match_heights_filled_on_one() {
+        use super::HeightEstimates;
+        let height = |i: usize| match i % 1000 {
+            0 => 5000.0 + i as f32,
+            1 => -3.0,
+            _ => 18.0 + (i % 37) as f32 * 1.7,
+        };
+        let n = 3 * HeightEstimates::FILL_CHUNK_LINES + 77;
+        let (mut one, mut many) = (HeightEstimates::default(), HeightEstimates::default());
+        for est in [&mut one, &mut many] {
+            est.reset(n);
+            // Heights known before the fill are kept, tall ones too.
+            est.set_slot(5000, 12.5);
+            est.set_slot(5001, 9000.0);
+        }
+        one.fill_stale(height);
+        many.stale = None;
+        many.fill_on_threads(0..n, 3, height);
+        one.ensure_prefix();
+        many.ensure_prefix();
+        assert_eq!(one.slots, many.slots);
+        assert_eq!(one.overflow, many.overflow);
+        assert_eq!(one.sum_q, many.sum_q);
+        assert_eq!(one.block_sums, many.block_sums);
+        assert_eq!(one.block_prefix, many.block_prefix);
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod editor_input;
 mod fxhash;
 mod markdown;
 mod model;
+mod parallel;
 mod services;
 mod single_instance;
 mod speed_test;
@@ -96,7 +97,22 @@ static GLOBAL: heap_counter::Counting = heap_counter::Counting;
 #[exclude = "windows/*"]
 struct Assets;
 
-/// The bundled fonts, deflated by `build.rs`: 1.26 MB off the binary.
+/// One bundled font as it is stored in the binary.
+#[cfg(target_os = "linux")]
+macro_rules! bundled_font {
+    ($name:literal) => {
+        include_bytes!(concat!("../assets/fonts/", $name))
+    };
+}
+#[cfg(not(target_os = "linux"))]
+macro_rules! bundled_font {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".deflate"))
+    };
+}
+
+/// The bundled fonts. Everywhere but on Linux they are deflated by
+/// `build.rs`: 1.26 MB off the binary.
 ///
 /// Unpacking them (about 2.6 MB) at launch costs nothing measurable. On
 /// Windows, gpui hands the bytes to DirectWrite's in-memory loader with no
@@ -105,25 +121,28 @@ struct Assets;
 /// measured with 6 interleaved launches each: time to window 358 vs 367 ms,
 /// idle working set 187.0 vs 188.7 MB, private 161.7 vs 162.3 MB
 /// (compressed vs plain `include_bytes!`), all within run-to-run noise.
-const COMPRESSED_FONTS: &[&[u8]] = &[
-    include_bytes!(concat!(env!("OUT_DIR"), "/Ubuntu-R.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/Ubuntu-RI.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/Ubuntu-M.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/Ubuntu-B.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/Ubuntu-BI.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/UbuntuMono-R.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/UbuntuMono-RI.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/UbuntuMono-B.ttf.deflate")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/UbuntuMono-BI.ttf.deflate")),
-    include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/NotoSansKhmer-Regular.ttf.deflate"
-    )),
+///
+/// On Linux gpui keeps the bytes it is given for as long as the app runs, so
+/// unpacked copies would hold 2.6 MB of memory. The plain fonts are used right
+/// from the binary instead: only the parts that are read take memory, and the
+/// system can drop those again.
+const BUNDLED_FONTS: &[&[u8]] = &[
+    bundled_font!("Ubuntu-R.ttf"),
+    bundled_font!("Ubuntu-RI.ttf"),
+    bundled_font!("Ubuntu-M.ttf"),
+    bundled_font!("Ubuntu-B.ttf"),
+    bundled_font!("Ubuntu-BI.ttf"),
+    bundled_font!("UbuntuMono-R.ttf"),
+    bundled_font!("UbuntuMono-RI.ttf"),
+    bundled_font!("UbuntuMono-B.ttf"),
+    bundled_font!("UbuntuMono-BI.ttf"),
+    bundled_font!("NotoSansKhmer-Regular.ttf"),
 ];
 
+#[cfg(not(target_os = "linux"))]
 include!(concat!(env!("OUT_DIR"), "/font_lengths.rs"));
 
-/// Index into [`COMPRESSED_FONTS`] for the bundled faces.
+/// Index into [`BUNDLED_FONTS`] for the bundled faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BundledFont {
     Regular = 0,
@@ -139,19 +158,23 @@ pub(crate) enum BundledFont {
     Khmer = 9,
 }
 
-/// Decompress one bundled TrueType font on demand (used by PDF export).
+/// One bundled TrueType font on demand (used by PDF export).
 pub(crate) fn load_bundled_font_bytes(face: BundledFont) -> Option<Vec<u8>> {
-    let idx = face as usize;
-    decompress_bundled_font(COMPRESSED_FONTS[idx], BUNDLED_FONT_LENS[idx]).map(|c| c.into_owned())
+    unpack_bundled_font(face as usize).map(|font| font.into_owned())
 }
 
-fn decompress_bundled_font(
-    compressed: &[u8],
-    uncompressed_len: usize,
-) -> Option<std::borrow::Cow<'static, [u8]>> {
+#[cfg(target_os = "linux")]
+fn unpack_bundled_font(idx: usize) -> Option<std::borrow::Cow<'static, [u8]>> {
+    BUNDLED_FONTS
+        .get(idx)
+        .map(|font| std::borrow::Cow::Borrowed(*font))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unpack_bundled_font(idx: usize) -> Option<std::borrow::Cow<'static, [u8]>> {
     use std::io::Read;
-    let mut decoder = flate2::read::DeflateDecoder::new(compressed);
-    let mut out = vec![0u8; uncompressed_len];
+    let mut decoder = flate2::read::DeflateDecoder::new(*BUNDLED_FONTS.get(idx)?);
+    let mut out = vec![0u8; *BUNDLED_FONT_LENS.get(idx)?];
     decoder
         .read_exact(&mut out)
         .ok()
@@ -159,34 +182,18 @@ fn decompress_bundled_font(
 }
 
 fn load_bundled_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
-    // Khmer is a PDF fallback. Leave it compressed until an export needs it.
-    let total = BundledFont::Khmer as usize;
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, 4)
-        .min(total.max(1));
-    if workers <= 1 {
-        return COMPRESSED_FONTS[..total]
-            .iter()
-            .zip(BUNDLED_FONT_LENS)
-            .filter_map(|(compressed, len)| decompress_bundled_font(compressed, len))
-            .collect();
-    }
-    let mut slots: Vec<Option<std::borrow::Cow<'static, [u8]>>> = vec![None; total];
-    let chunk_size = total.div_ceil(workers);
-    std::thread::scope(|scope| {
-        for (chunk_idx, slot_chunk) in slots.chunks_mut(chunk_size).enumerate() {
-            let start = chunk_idx * chunk_size;
-            scope.spawn(move || {
-                for (offset, slot) in slot_chunk.iter_mut().enumerate() {
-                    let idx = start + offset;
-                    *slot = decompress_bundled_font(COMPRESSED_FONTS[idx], BUNDLED_FONT_LENS[idx]);
-                }
-            });
-        }
-    });
-    slots.into_iter().flatten().collect()
+    // Khmer is a PDF fallback. Leave it packed until an export needs it.
+    let faces: Vec<usize> = (0..BundledFont::Khmer as usize).collect();
+    // Unpacking is worth a few threads at launch; borrowing is not.
+    let threads = if cfg!(target_os = "linux") {
+        1
+    } else {
+        parallel::threads_for(faces.len(), 1).min(4)
+    };
+    parallel::map_ordered(faces, threads, unpack_bundled_font)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 struct EmbeddedAssets;
@@ -244,7 +251,25 @@ fn write_crash_report(dir: &std::path::Path, report: &str) -> std::io::Result<()
     )
 }
 
+/// Share two heaps between all threads. By default glibc gives nearly every
+/// thread its own, and each keeps some freed memory for itself: 2 to 3 MB in
+/// all, with the graphics driver's threads.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn share_heaps() {
+    extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_ARENA_MAX: i32 = -8;
+    // SAFETY: glibc's own function with the signature from <malloc.h>. It
+    // locks what it changes, and a value it refuses changes nothing.
+    unsafe {
+        mallopt(M_ARENA_MAX, 2);
+    }
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    share_heaps();
     install_crash_log();
     // `litemark --speed-test` runs the built-in speed test, prints the
     // results and quits. It runs beside an open LiteMark instead of handing

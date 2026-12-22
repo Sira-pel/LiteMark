@@ -4,17 +4,28 @@ use super::*;
 
 impl LiteMarkApp {
     /// Words in the active tab's selection, or `None` when nothing is
-    /// selected. Cached until the tab, its text or the selection changes.
+    /// selected. Cached until the tab, its text or the selection changes; a
+    /// selection with one end moved is counted from the last one.
     fn selection_word_count(&mut self) -> Option<usize> {
         let tab = self.tabs.iter().find(|t| t.id == self.active_tab_id)?;
         let range = tab.selection_range();
-        if let Some((id, revision, cached_range, words)) = &self.selection_words {
-            if *id == tab.id && *revision == tab.revision && *cached_range == range {
+        let last = self
+            .selection_words
+            .as_ref()
+            .filter(|(id, revision, ..)| *id == tab.id && *revision == tab.revision);
+        if let Some((_, _, last_range, words)) = last {
+            if *last_range == range {
                 return *words;
             }
         }
-        let text = tab.content.get(range.clone()).unwrap_or("");
-        let words = (!text.is_empty()).then(|| text.split_whitespace().count());
+        let selected = tab
+            .content
+            .get(range.clone())
+            .is_some_and(|text| !text.is_empty());
+        let words = selected.then(|| {
+            let known = last.and_then(|(_, _, range, words)| Some((range, (*words)?)));
+            crate::model::text_ops::count_words_from(&tab.content, range.clone(), known)
+        });
         self.selection_words = Some((tab.id.clone(), tab.revision, range, words));
         words
     }

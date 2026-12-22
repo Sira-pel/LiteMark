@@ -1100,7 +1100,9 @@ impl DocumentTab {
         let redo_caret_override = self.next_redo_caret.take();
         let undo_sel = self.next_undo_sel.take();
         let redo_sel = self.next_redo_sel.take();
-        if self.is_read_only() {
+        // A tab whose file is still being read has no text yet. An edit now
+        // would mark the empty stand-in as unsaved work on that file.
+        if self.is_read_only() || self.deferred_load {
             return;
         }
         let opens_span_group = std::mem::take(&mut self.next_edit_opens_span_group);
@@ -1153,7 +1155,7 @@ impl DocumentTab {
             new_text,
         );
         self.carry_count_anchors_past(&range);
-        self.content.replace_range(range, new_text);
+        super::text_ops::replace_range_lean(&mut self.content, range, new_text);
         self.shrink_content_if_bloated();
         let cursor = snap_off_ending_interior(&self.content, cursor_at);
         self.revision = self.revision.wrapping_add(1);
@@ -1359,15 +1361,31 @@ impl DocumentTab {
         }
     }
 
-    /// Keep the anchors that an edit of `range` leaves valid: text before
-    /// the edit doesn't change. A line anchor must sit strictly before it,
-    /// since inserting an LF right after a lone CR moves that line start.
+    /// Keep the anchors across an edit of `range`, which is about to happen:
+    /// text before it doesn't change. One that isn't before the edit moves
+    /// back to where it is, or the next lookup would count from byte 0. A
+    /// line anchor must sit strictly before the edit, since inserting an LF
+    /// right after a lone CR moves that line start.
     fn carry_count_anchors_past(&mut self, range: &Range<usize>) {
         let anchors = self.count_anchors();
+        let line = anchors.line.and_then(|a| {
+            if a.byte < range.start {
+                return Some(a);
+            }
+            let before = range.start.checked_sub(1)?;
+            Some(line_col_near(&self.content, before, Some(a)).1)
+        });
+        let utf16 = anchors.utf16.map(|a| {
+            if a.byte <= range.start {
+                a
+            } else {
+                offset_to_utf16_near(&self.content, range.start, Some(a)).1
+            }
+        });
         self.count_anchors.set(CountAnchors {
             revision: self.revision.wrapping_add(1),
-            line: anchors.line.filter(|a| a.byte < range.start),
-            utf16: anchors.utf16.filter(|a| a.byte <= range.start),
+            line,
+            utf16,
         });
     }
 

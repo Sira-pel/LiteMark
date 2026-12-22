@@ -1258,3 +1258,81 @@ fn bench_large_note_redraw() {
         }
     }
 }
+
+/// Switching views measures the note for the new view's font and text column
+/// right away, instead of first for the old view's.
+#[std_test]
+fn switching_views_measures_the_note_once() {
+    let mut content = long_doc();
+    content.push_str(&"a long paragraph that wraps onto more than one row ".repeat(40));
+    for numbers in [false, true] {
+        let (view, mut cx) = harness(&content, ViewMode::Wysiwyg);
+        view.update(&mut cx, |app, _| app.settings.show_line_numbers = numbers);
+        redraw(&mut cx);
+        let measures = |cx: &VisualTestContext| {
+            view.read_with(cx, |app, _| {
+                app.editor_paint.borrow().layout_cache.whole_note_measures
+            })
+        };
+        for mode in [ViewMode::Raw, ViewMode::Wysiwyg, ViewMode::Raw] {
+            let before = measures(&cx);
+            view.update(&mut cx, |app, cx| {
+                app.handle_set_view_mode(mode);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(measures(&cx) - before, 1, "to {mode:?}, numbers {numbers}");
+            let switched = geometry(&view, &cx);
+            let (fresh, mut fresh_cx) = harness(&content, mode);
+            fresh.update(&mut fresh_cx, |app, _| {
+                app.settings.show_line_numbers = numbers;
+            });
+            redraw(&mut fresh_cx);
+            assert_same_relative_geometry(&switched, &geometry(&fresh, &fresh_cx));
+        }
+    }
+}
+
+/// Zoom, alignment and wrap changes measure every line again. The heights of pictures
+/// far above, filled in after that, are not a change to scroll along with.
+#[std_test]
+fn zooming_below_pictures_keeps_the_scroll_position() {
+    let pictures = "![a](a.png) ![b](b.png) ![c](c.png) ![d](d.png)\n\n".repeat(20);
+    let doc = format!("# Pictures\n\n{pictures}\n{}", long_doc());
+    let changes: [fn(&mut LiteMarkApp); 3] = [
+        |app| app.settings.zoom_level = 110,
+        |app| app.settings.word_wrap = !app.settings.word_wrap,
+        |app| {
+            app.settings.content_alignment = match app.settings.content_alignment {
+                ContentAlignment::Centered => ContentAlignment::Left,
+                ContentAlignment::Left => ContentAlignment::Centered,
+            }
+        },
+    ];
+    for alignment in [ContentAlignment::Centered, ContentAlignment::Left] {
+        for (ix, change) in changes.iter().enumerate() {
+            let (view, mut cx) = harness(&doc, ViewMode::Wysiwyg);
+            view.update(&mut cx, |app, _| app.settings.content_alignment = alignment);
+            redraw(&mut cx);
+            // Below every picture, with plenty of text on both sides.
+            view.update(&mut cx, |app, _| {
+                let max = app.editor_scroll.max_offset().y;
+                app.editor_scroll.set_offset(point(px(0.0), -max / 2.0));
+            });
+            redraw(&mut cx);
+            redraw(&mut cx);
+            let scroll_y = |cx: &VisualTestContext| {
+                view.read_with(cx, |app, _| f32::from(app.editor_scroll.offset().y))
+            };
+            let before = scroll_y(&cx);
+            view.update(&mut cx, |app, _| change(app));
+            redraw(&mut cx);
+            redraw(&mut cx);
+            let moved = scroll_y(&cx) - before;
+            assert!(
+                moved.abs() < 100.0,
+                "change {ix}, {alignment:?}: scrolled by {moved}"
+            );
+        }
+    }
+}
