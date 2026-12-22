@@ -2,7 +2,7 @@
 
 ## Build from source
 
-Requires Rust 1.92 or newer (stable). A dependency in the lockfile (`krilla`, the PDF writer) needs it, so an older toolchain will not compile this tree.
+Requires Rust 1.100 or newer (stable). GPUI needs it, so an older toolchain will not compile this tree.
 
 ```bash
 sudo apt update
@@ -16,7 +16,7 @@ cargo run --release
 
 ## Runtime requirements (Linux)
 
-- A GPU with a Vulkan driver (`libvulkan1`).
+- A GPU with a Vulkan driver (`libvulkan1`), or else one with OpenGL ES (`libegl1`).
 - X11 or Wayland (`libwayland-client0` on Wayland).
 - `libxcb1`, `libxkbcommon0`, and `libxkbcommon-x11-0`.
 - Fontconfig (`libfontconfig1`) and FreeType (`libfreetype6`).

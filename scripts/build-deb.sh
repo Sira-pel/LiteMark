@@ -121,7 +121,8 @@ else
     esac
   done
 fi
-RECOMMENDS="xdg-desktop-portal, xdg-desktop-portal-gnome | xdg-desktop-portal-gtk"
+# libegl1 draws the window on machines without a Vulkan driver.
+RECOMMENDS="libegl1, xdg-desktop-portal, xdg-desktop-portal-gnome | xdg-desktop-portal-gtk"
 
 # 5. Generate Debian control file
 INSTALLED_SIZE=$(du -sk "$STAGING_DIR" | cut -f1)
