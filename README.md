@@ -97,7 +97,7 @@ Windows and macOS builds are produced by CI and have had little hands-on testing
 - Find and replace, with match case.
 
 **Organizing**
-- Notes sidebar: create, rename, duplicate, move and trash notes and folders. Notes live in `~/Documents/LiteMark` by default.
+- Notes sidebar: create, rename, duplicate, move and trash notes and folders. Notes live in `LiteMark Notes` on your Desktop by default.
 - Tabs, restored the next time you open the app.
 
 **Files**
@@ -177,7 +177,7 @@ Yes. LiteMark is free and open source under the MIT license, with no paid tier.
 Yes. It needs no account and no internet connection. The only network request is an optional update check, which you can turn off.
 
 **Where are my notes stored?**
-As ordinary Markdown (`.md`) files in `~/Documents/LiteMark` by default. If `~/Documents/Notes` already exists, LiteMark uses it as the default. Use **File → Change folder…** to choose a different location. You can open, back up or sync your notes folder with any tool.
+As ordinary Markdown (`.md`) files in a `LiteMark Notes` folder on your Desktop by default. If LiteMark can't write to the Desktop, it uses `LiteMark Notes` in your home folder. Notes that an earlier version kept in `~/Documents/LiteMark` or `~/Documents/Notes` stay there and are still used. Use **File → Change folder…** to choose a different location. You can open, back up or sync your notes folder with any tool.
 
 **Can LiteMark handle very large Markdown files?**
 Yes. It is tested with notes up to about 15 MB in both raw and WYSIWYG view.
