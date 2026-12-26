@@ -15,8 +15,8 @@ pub const MAX_CONTENT_HITS: usize = 200;
 /// Content hits kept from one note, so a note that repeats the query
 /// doesn't push every other note out of the list.
 pub const MAX_HITS_PER_NOTE: usize = 3;
-/// Largest note the content search reads. Bigger files are skipped.
-pub const MAX_SEARCH_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest note the content search reads: every note that can be opened.
+pub const MAX_SEARCH_BYTES: u64 = crate::services::fs_service::MAX_NOTE_BYTES;
 /// How many characters of a matching line are shown.
 const SNIPPET_CHARS: usize = 140;
 /// How many characters of context to keep before the first match.
@@ -770,6 +770,38 @@ mod tests {
             "sequential {sequential_time:?} ({sequential} hits), pooled {:?} ({pooled} hits)",
             t.elapsed()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ten 15 MB notes, the worst kind of folder for the search and the index:
+    /// `cargo test --release -- --ignored big_note_scan_timing --nocapture`
+    #[test]
+    #[ignore]
+    fn big_note_scan_timing() {
+        use crate::model::note_links::{build_link_index_with_names, LinkIndex, NoteNames};
+        use crate::services::fs_service::read_note_to_scan;
+        let dir = std::env::temp_dir().join(format!("litemark-big-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = "Some **bold** text, a [link](https://example.com) and [[n1]] in it\n";
+        let text = line.repeat(15_000_000 / line.len());
+        let list: Vec<PathBuf> = (0..10).map(|i| dir.join(format!("n{i}.md"))).collect();
+        for path in &list {
+            std::fs::write(path, &text).unwrap();
+        }
+        drop(text);
+        let peak = || crate::speed_test::memory().map(|m| m.peak);
+        println!("before: peak {:?}", peak());
+        let read = |p: &Path| read_note_to_scan(p, || false);
+        let t = std::time::Instant::now();
+        let hits = search_contents(&list, &dir, "not in there", read, || false, 3, 200).len();
+        println!("search: {:?}, {hits} hits, peak {:?}", t.elapsed(), peak());
+        let names = std::sync::Arc::new(NoteNames::new(list.iter().map(PathBuf::as_path)));
+        let before = std::sync::Arc::new(LinkIndex::default());
+        let t = std::time::Instant::now();
+        let index = build_link_index_with_names(&list, &before, names, &Default::default(), read);
+        println!("index: {:?}, peak {:?}", t.elapsed(), peak());
+        assert!(!index.backlinks(&list[1]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

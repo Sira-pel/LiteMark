@@ -139,6 +139,31 @@ fn contents_search_runs_in_the_background_and_lists_lines() {
 }
 
 #[std_test]
+fn contents_search_finds_text_at_the_end_of_a_big_note() {
+    let fixture = Fixture::new("big");
+    let line = "plain words in a long note\n";
+    let lines = 5_000_000 / line.len();
+    let text = line.repeat(lines) + "the treasure is here\n";
+    std::fs::write(fixture.root.join("big.md"), text).unwrap();
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    view.update(cx, |app, cx| {
+        app.open_quick_open(QuickMode::Contents, cx);
+        app.quick_open_query_changed("treasure".into(), cx);
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    view.read_with(cx, |app, _| {
+        let open = app.quick_open.as_ref().unwrap();
+        assert!(!open.searching);
+        assert_eq!(open.contents.len(), 1);
+        assert_eq!(open.contents[0].name, "big.md");
+        assert_eq!(open.contents[0].line, lines + 1);
+    });
+}
+
+#[std_test]
 fn a_stale_search_is_dropped_when_the_query_changes() {
     let fixture = Fixture::new("stale");
     let mut cx = TestAppContext::single();

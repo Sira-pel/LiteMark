@@ -28,6 +28,9 @@ const SNIPPET_LEAD_CHARS: usize = 30;
 /// Backlinks kept for one note, so a note everything links to doesn't
 /// build a huge list.
 pub const MAX_BACKLINKS: usize = 200;
+/// Links kept from one note. The index stays in memory, so a huge note that
+/// is nothing but links must not fill it.
+pub const MAX_LINKS_PER_NOTE: usize = 50_000;
 
 /// How a link names its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +59,8 @@ pub struct NoteLink {
 /// The links in `text` that may point at another note: relative Markdown
 /// links and wiki links, outside code. Web links, mail links, pictures and
 /// links to a heading of the same note are left out.
+///
+/// Stops after the line that brings the count to [`MAX_LINKS_PER_NOTE`].
 pub fn note_links(text: &str) -> Vec<NoteLink> {
     // An opened note drops its byte order mark, so offsets and columns are
     // taken without it too; it would also hide a fence on the first line.
@@ -102,6 +107,9 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
                 link.line = line_ix as u32;
                 link.col = (link.range.start - start) as u32;
                 link.snippet = snippet(plain, at);
+            }
+            if out.len() >= MAX_LINKS_PER_NOTE {
+                break;
             }
         }
     }
@@ -1240,11 +1248,11 @@ const INDEX_THREADS: usize = 4;
 /// text, or `None` for one that is too big or unreadable. Runs on a
 /// background thread; the reads are spread over a few threads.
 #[cfg(test)]
-pub fn build_link_index(
+pub fn build_link_index<T: AsRef<str>>(
     notes: &[PathBuf],
     previous: &HashMap<PathBuf, SourceLinks>,
     force: &HashSet<PathBuf>,
-    read: impl Fn(&Path) -> Option<String> + Sync,
+    read: impl Fn(&Path) -> Option<T> + Sync,
 ) -> LinkIndex {
     let names = Arc::new(NoteNames::new(notes.iter().map(PathBuf::as_path)));
     let (sources, _) = scan_sources(notes, previous, force, &read);
@@ -1254,12 +1262,12 @@ pub fn build_link_index(
 /// Incremental app-facing build that reuses a pre-built shared [`NoteNames`]
 /// and, when the note set and every note's links are unchanged, returns
 /// `previous` itself (no relink, no copy of its maps).
-pub fn build_link_index_with_names(
+pub fn build_link_index_with_names<T: AsRef<str>>(
     notes: &[PathBuf],
     previous: &Arc<LinkIndex>,
     names: Arc<NoteNames>,
     force: &HashSet<PathBuf>,
-    read: impl Fn(&Path) -> Option<String> + Sync,
+    read: impl Fn(&Path) -> Option<T> + Sync,
 ) -> Arc<LinkIndex> {
     let (sources, any_reread) = scan_sources(notes, &previous.sources, force, &read);
     if !any_reread
@@ -1271,11 +1279,11 @@ pub fn build_link_index_with_names(
     Arc::new(LinkIndex::from_sources_shared(sources, names))
 }
 
-fn scan_sources(
+fn scan_sources<T: AsRef<str>>(
     notes: &[PathBuf],
     previous: &HashMap<PathBuf, SourceLinks>,
     force: &HashSet<PathBuf>,
-    read: &(impl Fn(&Path) -> Option<String> + Sync),
+    read: &(impl Fn(&Path) -> Option<T> + Sync),
 ) -> (HashMap<PathBuf, SourceLinks>, bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let any_changed = AtomicBool::new(false);
@@ -1292,7 +1300,9 @@ fn scan_sources(
             }
         }
         any_changed.store(true, Ordering::Relaxed);
-        let links = read(path).map(|text| note_links(&text)).unwrap_or_default();
+        let links = read(path)
+            .map(|text| note_links(text.as_ref()))
+            .unwrap_or_default();
         let links = if links.is_empty() {
             empty_links()
         } else {
@@ -1763,6 +1773,12 @@ mod tests {
         // One row per line, and a note's link to itself isn't listed.
         assert_eq!(back.iter().map(|b| b.line).collect::<Vec<_>>(), vec![0, 1]);
         assert!(index.backlinks(Path::new("/w/a.md")).is_empty());
+    }
+
+    #[test]
+    fn links_kept_from_one_note_are_capped() {
+        let links = note_links(&"[[a]]\n".repeat(MAX_LINKS_PER_NOTE + 10));
+        assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
     }
 
     #[test]

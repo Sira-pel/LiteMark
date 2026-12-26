@@ -101,6 +101,22 @@ fn the_index_lists_the_notes_that_link_here() {
 }
 
 #[std_test]
+fn the_index_reads_links_in_a_big_note() {
+    let fixture = Fixture::new("big");
+    let text = "plain words in a long note\n".repeat(200_000) + "See [[beta plan]].\n";
+    assert!(text.len() as u64 > crate::services::fs_service::SCAN_TOGETHER_BYTES);
+    std::fs::write(fixture.path("big.md"), text).unwrap();
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    open(&view, fixture.path("projects/beta plan.md"), cx);
+    view.read_with(cx, |app, _cx| {
+        let big = fixture.path("big.md");
+        let link = app.active_backlinks().iter().find(|b| b.source == big);
+        assert_eq!(link.map(|b| (b.line, b.col)), Some((200_000, 4)));
+    });
+}
+
+#[std_test]
 fn a_saved_link_shows_up_after_the_next_build() {
     let fixture = Fixture::new("save");
     let mut cx = TestAppContext::single();

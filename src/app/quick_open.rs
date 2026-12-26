@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::model::quick_open::*;
-use std::borrow::Cow;
+use crate::services::fs_service::{read_note_to_scan, ScannedNote};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
@@ -242,8 +242,11 @@ impl LiteMarkApp {
                         &root,
                         &search_query,
                         |path: &Path| match unsaved.get(path) {
-                            Some(text) => Some(Cow::Borrowed(text.as_str())),
-                            None => read_searchable(path).map(Cow::Owned),
+                            Some(text) => Some(SearchText::Unsaved(text)),
+                            None => {
+                                read_note_to_scan(path, || stale.load(Ordering::SeqCst) != ticket)
+                                    .map(SearchText::File)
+                            }
                         },
                         || stale.load(Ordering::SeqCst) != ticket,
                         MAX_HITS_PER_NOTE,
@@ -384,8 +387,18 @@ impl LiteMarkApp {
     }
 }
 
-/// A note's text for the content search, or `None` for one that is too big,
-/// binary or unreadable.
-fn read_searchable(path: &Path) -> Option<String> {
-    crate::services::fs_service::read_note_with_limit(path, MAX_SEARCH_BYTES).ok()
+/// A note's text for the content search: the unsaved text of an open tab, or
+/// the file.
+enum SearchText<'a> {
+    Unsaved(&'a str),
+    File(ScannedNote),
+}
+
+impl AsRef<str> for SearchText<'_> {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::Unsaved(text) => text,
+            Self::File(note) => note.as_ref(),
+        }
+    }
 }
