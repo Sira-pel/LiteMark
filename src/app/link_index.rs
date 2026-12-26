@@ -14,10 +14,6 @@ use crate::model::note_links::{
 use std::collections::HashSet;
 use std::time::Instant;
 
-/// Notes bigger than this are left out of the index (the same cap the
-/// content search uses).
-const MAX_INDEXED_BYTES: u64 = crate::model::quick_open::MAX_SEARCH_BYTES;
-
 /// The link index and the state of its next build.
 pub(crate) struct LinkState {
     pub index: Arc<LinkIndex>,
@@ -143,8 +139,7 @@ impl LiteMarkApp {
                 .background_executor()
                 .spawn(async move {
                     build_link_index_with_names(&notes, &previous, names, &force, |path| {
-                        crate::services::fs_service::read_note_with_limit(path, MAX_INDEXED_BYTES)
-                            .ok()
+                        crate::services::fs_service::read_note_to_scan(path, || false)
                     })
                 })
                 .await;

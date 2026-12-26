@@ -317,6 +317,9 @@ pub struct LiteMarkApp {
     pdf_opening: Option<PathBuf>,
     /// PDFs to open after that one.
     pdf_queue: std::collections::VecDeque<PathBuf>,
+    /// Unsaved text of big open notes, shared with the content search, by
+    /// tab id with the revision and length it was copied at.
+    pub(crate) search_text_cache: std::collections::HashMap<String, (u64, usize, Arc<str>)>,
     /// A PDF export is currently running in the background.
     pdf_exporting: bool,
     pub available_update: Option<ReleaseInfo>,
@@ -877,6 +880,7 @@ impl LiteMarkApp {
             update_check_running: false,
             pdf_opening: None,
             pdf_queue: Default::default(),
+            search_text_cache: Default::default(),
             pdf_exporting: false,
             available_update: None,
             pending_find_focus: false,
@@ -1122,6 +1126,7 @@ impl LiteMarkApp {
             update_check_running: false,
             pdf_opening: None,
             pdf_queue: Default::default(),
+            search_text_cache: Default::default(),
             pdf_exporting: false,
             available_update: None,
             pending_find_focus: false,

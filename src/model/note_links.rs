@@ -28,6 +28,9 @@ const SNIPPET_LEAD_CHARS: usize = 30;
 /// Backlinks kept for one note, so a note everything links to doesn't
 /// build a huge list.
 pub const MAX_BACKLINKS: usize = 200;
+/// Links kept from one note. The index stays in memory, so a huge note that
+/// is nothing but links must not fill it.
+pub const MAX_LINKS_PER_NOTE: usize = 50_000;
 
 /// How a link names its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +59,8 @@ pub struct NoteLink {
 /// The links in `text` that may point at another note: relative Markdown
 /// links and wiki links, outside code. Web links, mail links, pictures and
 /// links to a heading of the same note are left out.
+///
+/// Keeps at most [`MAX_LINKS_PER_NOTE`], also when one line holds more.
 pub fn note_links(text: &str) -> Vec<NoteLink> {
     // An opened note drops its byte order mark, so offsets and columns are
     // taken without it too; it would also hide a fence on the first line.
@@ -89,7 +94,7 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
             continue;
         }
         let before = out.len();
-        links_in_line(body, start, &mut out);
+        links_in_line(body, start, &mut out, MAX_LINKS_PER_NOTE);
         if out.len() > before {
             // The plain line is made once for all of its links, and each
             // snippet only walks a short window of it, so a long line with
@@ -102,6 +107,9 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
                 link.line = line_ix as u32;
                 link.col = (link.range.start - start) as u32;
                 link.snippet = snippet(plain, at);
+            }
+            if out.len() >= MAX_LINKS_PER_NOTE {
+                break;
             }
         }
     }
@@ -158,8 +166,12 @@ fn is_indented_code(line: &str) -> bool {
             .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
-/// Collect the links of one line (no line ending) that starts at byte `base`.
-fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>) {
+/// Collect the links of one line (no line ending) that starts at byte `base`,
+/// until `out` holds `limit` of them.
+fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
     let b = line.as_bytes();
     // Most lines in a workspace contain no `[` at all; skip them in one SIMD scan.
     let Some(first_bracket) = memchr::memchr(b'[', b) else {
@@ -174,7 +186,9 @@ fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>) {
         }
     }
     let mut i = 0;
-    while i < b.len() {
+    // One long line can hold millions of links, so the limit is checked as
+    // they are found, not once the line is done.
+    while i < b.len() && out.len() < limit {
         let Some(rel) = memchr::memchr3(b'[', b'\\', b'`', &b[i..]) else {
             break;
         };
@@ -1240,11 +1254,11 @@ const INDEX_THREADS: usize = 4;
 /// text, or `None` for one that is too big or unreadable. Runs on a
 /// background thread; the reads are spread over a few threads.
 #[cfg(test)]
-pub fn build_link_index(
+pub fn build_link_index<T: AsRef<str>>(
     notes: &[PathBuf],
     previous: &HashMap<PathBuf, SourceLinks>,
     force: &HashSet<PathBuf>,
-    read: impl Fn(&Path) -> Option<String> + Sync,
+    read: impl Fn(&Path) -> Option<T> + Sync,
 ) -> LinkIndex {
     let names = Arc::new(NoteNames::new(notes.iter().map(PathBuf::as_path)));
     let (sources, _) = scan_sources(notes, previous, force, &read);
@@ -1254,12 +1268,12 @@ pub fn build_link_index(
 /// Incremental app-facing build that reuses a pre-built shared [`NoteNames`]
 /// and, when the note set and every note's links are unchanged, returns
 /// `previous` itself (no relink, no copy of its maps).
-pub fn build_link_index_with_names(
+pub fn build_link_index_with_names<T: AsRef<str>>(
     notes: &[PathBuf],
     previous: &Arc<LinkIndex>,
     names: Arc<NoteNames>,
     force: &HashSet<PathBuf>,
-    read: impl Fn(&Path) -> Option<String> + Sync,
+    read: impl Fn(&Path) -> Option<T> + Sync,
 ) -> Arc<LinkIndex> {
     let (sources, any_reread) = scan_sources(notes, &previous.sources, force, &read);
     if !any_reread
@@ -1271,11 +1285,11 @@ pub fn build_link_index_with_names(
     Arc::new(LinkIndex::from_sources_shared(sources, names))
 }
 
-fn scan_sources(
+fn scan_sources<T: AsRef<str>>(
     notes: &[PathBuf],
     previous: &HashMap<PathBuf, SourceLinks>,
     force: &HashSet<PathBuf>,
-    read: &(impl Fn(&Path) -> Option<String> + Sync),
+    read: &(impl Fn(&Path) -> Option<T> + Sync),
 ) -> (HashMap<PathBuf, SourceLinks>, bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let any_changed = AtomicBool::new(false);
@@ -1292,7 +1306,9 @@ fn scan_sources(
             }
         }
         any_changed.store(true, Ordering::Relaxed);
-        let links = read(path).map(|text| note_links(&text)).unwrap_or_default();
+        let links = read(path)
+            .map(|text| note_links(text.as_ref()))
+            .unwrap_or_default();
         let links = if links.is_empty() {
             empty_links()
         } else {
@@ -1763,6 +1779,31 @@ mod tests {
         // One row per line, and a note's link to itself isn't listed.
         assert_eq!(back.iter().map(|b| b.line).collect::<Vec<_>>(), vec![0, 1]);
         assert!(index.backlinks(Path::new("/w/a.md")).is_empty());
+    }
+
+    #[test]
+    fn links_kept_from_one_note_are_capped() {
+        let links = note_links(&"[[a]]\n".repeat(MAX_LINKS_PER_NOTE + 10));
+        assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
+    }
+
+    /// The cap holds inside a line too: a note that is one long line of links
+    /// used to keep every one of them.
+    #[test]
+    fn links_on_one_long_line_are_capped() {
+        let line = "[[a]] [b](b.md) ".repeat(MAX_LINKS_PER_NOTE);
+        let links = note_links(&line);
+        assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
+        // The ones kept are the first, with their places and snippets filled in.
+        assert_eq!(links[0].range, 0..5);
+        assert_eq!(links[1].range, 6..15);
+        let last = links.last().unwrap();
+        assert_eq!(last.line, 0);
+        assert!(!last.snippet.is_empty());
+
+        // A short line after the cap adds nothing.
+        let links = note_links(&format!("{line}\n[[c]]\n"));
+        assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
     }
 
     #[test]

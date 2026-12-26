@@ -907,6 +907,69 @@ pub fn read_note_with_limit(path: &Path, max_bytes: u64) -> Result<String, Strin
     String::from_utf8(bytes).map_err(|_| "This file isn't UTF-8 text.".into())
 }
 
+/// Notes bigger than this are read one at a time by [`read_note_to_scan`].
+pub const SCAN_TOGETHER_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Held while a big note is scanned, by whichever scan is reading it.
+static BIG_SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A note's text for a background scan. A big note keeps other big notes
+/// from being read until it is dropped.
+pub struct ScannedNote {
+    // Declared first, so the text is freed before the next big note is read.
+    text: String,
+    _turn: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+impl AsRef<str> for ScannedNote {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+/// Read a note for a scan over the whole workspace (content search, link
+/// index), or `None` for one that can't be opened. The scans read on several
+/// threads: small notes are read side by side, big ones one at a time, so a
+/// folder of big notes costs the memory of one. `stop` is asked again after
+/// waiting for a turn, so an outdated scan doesn't read what it waited for.
+pub fn read_note_to_scan(path: &Path, stop: impl Fn() -> bool) -> Option<ScannedNote> {
+    let len = fs::metadata(path).ok()?.len();
+    read_note_to_scan_measured(path, len, stop)
+}
+
+/// [`read_note_to_scan`] for a note measured at `len` bytes. A note that has
+/// grown past [`SCAN_TOGETHER_BYTES`] since then is read again as a big one,
+/// instead of being left out of the scan.
+fn read_note_to_scan_measured(
+    path: &Path,
+    len: u64,
+    stop: impl Fn() -> bool,
+) -> Option<ScannedNote> {
+    let mut big = len > SCAN_TOGETHER_BYTES;
+    loop {
+        let (turn, limit) = if big {
+            let turn = BIG_SCAN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (Some(turn), MAX_NOTE_BYTES)
+        } else {
+            (None, SCAN_TOGETHER_BYTES)
+        };
+        if stop() {
+            return None;
+        }
+        match read_note_with_limit(path, limit) {
+            Ok(text) => return Some(ScannedNote { text, _turn: turn }),
+            Err(_) if !big && grown_past_small(path) => big = true,
+            Err(_) => return None,
+        }
+    }
+}
+
+fn grown_past_small(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.len() > SCAN_TOGETHER_BYTES)
+}
+
 /// Quick metadata-only check that `path` exists, is a regular file, and fits
 /// under `MAX_NOTE_BYTES` (used when deferring background session tabs).
 pub fn can_open_note_path(path: &Path) -> bool {
@@ -3037,6 +3100,58 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(names.len(), 2, "no temp files left");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn big_notes_are_scanned_one_at_a_time() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let dir = std::env::temp_dir().join(format!("litemark-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (big, small) = (dir.join("big.md"), dir.join("small.md"));
+        fs::write(&big, "x".repeat(SCAN_TOGETHER_BYTES as usize + 1)).unwrap();
+        fs::write(&small, "small").unwrap();
+
+        let first = read_note_to_scan(&big, || false).expect("a big note is read");
+        assert_eq!(first.as_ref().len() as u64, SCAN_TOGETHER_BYTES + 1);
+        // A small note doesn't wait for the big one.
+        assert_eq!(
+            read_note_to_scan(&small, || false).unwrap().as_ref(),
+            "small"
+        );
+        let (tx, rx) = channel();
+        let path = big.clone();
+        let waiting = std::thread::spawn(move || {
+            // Outdated by the time its turn comes: not read.
+            let outdated = read_note_to_scan(&path, || true).is_none();
+            tx.send(outdated).unwrap();
+        });
+        let wait = std::time::Duration::from_millis(100);
+        assert_eq!(rx.recv_timeout(wait), Err(RecvTimeoutError::Timeout));
+        drop(first);
+        assert!(rx.recv().unwrap());
+        waiting.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A note measured as small that has grown past the limit for small notes
+    /// before it is read is still scanned, as a big one.
+    #[test]
+    fn a_note_that_grew_since_it_was_measured_is_still_scanned() {
+        let dir = std::env::temp_dir().join(format!("litemark-scan-grew-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grew.md");
+        let text = "y".repeat(SCAN_TOGETHER_BYTES as usize + 10);
+        fs::write(&path, &text).unwrap();
+
+        // Measured while it was still a few bytes long.
+        let note = read_note_to_scan_measured(&path, 5, || false).expect("still read");
+        assert_eq!(note.as_ref().len(), text.len());
+        // It holds the big notes' turn, so other big notes wait for it.
+        assert!(note._turn.is_some());
+        drop(note);
         let _ = fs::remove_dir_all(&dir);
     }
 
