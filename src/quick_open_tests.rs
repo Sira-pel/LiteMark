@@ -319,3 +319,39 @@ fn an_oversized_dirty_note_does_not_fall_back_to_its_smaller_file() {
         assert!(open.contents.is_empty());
     });
 }
+
+/// A big note with unsaved edits is copied for the search once per change,
+/// not on every search, and a later edit is still what gets searched.
+#[std_test]
+fn a_big_unsaved_note_is_copied_once_per_change() {
+    let fixture = Fixture::new("big-unsaved");
+    let mut cx = TestAppContext::single();
+    let (view, cx) = app_in(&fixture, &mut cx);
+    view.update(cx, |app, _cx| {
+        let path = fixture.root.join("alpha.md");
+        app.open_loaded_tab("alpha.md".into(), String::new(), Some(path.clone()), None);
+        let big = crate::services::fs_service::SCAN_TOGETHER_BYTES as usize + 1;
+        let tab = app.active_tab_mut().unwrap();
+        tab.content = "a".repeat(big);
+        tab.revision += 1;
+        tab.is_modified = true;
+
+        let (_, first) = app.content_search_snapshot();
+        let (_, second) = app.content_search_snapshot();
+        assert!(Arc::ptr_eq(&first[&path], &second[&path]));
+
+        // An edit makes a new copy with the new text.
+        let tab = app.active_tab_mut().unwrap();
+        tab.content = "b".repeat(big);
+        tab.revision += 1;
+        let (_, edited) = app.content_search_snapshot();
+        assert!(!Arc::ptr_eq(&first[&path], &edited[&path]));
+        assert!(edited[&path].starts_with('b'));
+
+        // Saved: nothing is kept for it any more.
+        app.active_tab_mut().unwrap().is_modified = false;
+        let (_, saved) = app.content_search_snapshot();
+        assert!(!saved.contains_key(&path));
+        assert!(app.search_text_cache.is_empty());
+    });
+}

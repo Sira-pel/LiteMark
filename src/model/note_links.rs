@@ -60,7 +60,7 @@ pub struct NoteLink {
 /// links and wiki links, outside code. Web links, mail links, pictures and
 /// links to a heading of the same note are left out.
 ///
-/// Stops after the line that brings the count to [`MAX_LINKS_PER_NOTE`].
+/// Keeps at most [`MAX_LINKS_PER_NOTE`], also when one line holds more.
 pub fn note_links(text: &str) -> Vec<NoteLink> {
     // An opened note drops its byte order mark, so offsets and columns are
     // taken without it too; it would also hide a fence on the first line.
@@ -94,7 +94,7 @@ pub fn note_links(text: &str) -> Vec<NoteLink> {
             continue;
         }
         let before = out.len();
-        links_in_line(body, start, &mut out);
+        links_in_line(body, start, &mut out, MAX_LINKS_PER_NOTE);
         if out.len() > before {
             // The plain line is made once for all of its links, and each
             // snippet only walks a short window of it, so a long line with
@@ -166,8 +166,12 @@ fn is_indented_code(line: &str) -> bool {
             .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
-/// Collect the links of one line (no line ending) that starts at byte `base`.
-fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>) {
+/// Collect the links of one line (no line ending) that starts at byte `base`,
+/// until `out` holds `limit` of them.
+fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
     let b = line.as_bytes();
     // Most lines in a workspace contain no `[` at all; skip them in one SIMD scan.
     let Some(first_bracket) = memchr::memchr(b'[', b) else {
@@ -182,7 +186,9 @@ fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>) {
         }
     }
     let mut i = 0;
-    while i < b.len() {
+    // One long line can hold millions of links, so the limit is checked as
+    // they are found, not once the line is done.
+    while i < b.len() && out.len() < limit {
         let Some(rel) = memchr::memchr3(b'[', b'\\', b'`', &b[i..]) else {
             break;
         };
@@ -1778,6 +1784,25 @@ mod tests {
     #[test]
     fn links_kept_from_one_note_are_capped() {
         let links = note_links(&"[[a]]\n".repeat(MAX_LINKS_PER_NOTE + 10));
+        assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
+    }
+
+    /// The cap holds inside a line too: a note that is one long line of links
+    /// used to keep every one of them.
+    #[test]
+    fn links_on_one_long_line_are_capped() {
+        let line = "[[a]] [b](b.md) ".repeat(MAX_LINKS_PER_NOTE);
+        let links = note_links(&line);
+        assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
+        // The ones kept are the first, with their places and snippets filled in.
+        assert_eq!(links[0].range, 0..5);
+        assert_eq!(links[1].range, 6..15);
+        let last = links.last().unwrap();
+        assert_eq!(last.line, 0);
+        assert!(!last.snippet.is_empty());
+
+        // A short line after the cap adds nothing.
+        let links = note_links(&format!("{line}\n[[c]]\n"));
         assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
     }
 

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::model::quick_open::*;
-use crate::services::fs_service::{read_note_to_scan, ScannedNote};
+use crate::services::fs_service::{read_note_to_scan, ScannedNote, SCAN_TOGETHER_BYTES};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
@@ -242,7 +242,7 @@ impl LiteMarkApp {
                         &root,
                         &search_query,
                         |path: &Path| match unsaved.get(path) {
-                            Some(text) => Some(SearchText::Unsaved(text)),
+                            Some(text) => Some(SearchText::Unsaved(&text[..])),
                             None => {
                                 read_note_to_scan(path, || stale.load(Ordering::SeqCst) != ticket)
                                     .map(SearchText::File)
@@ -359,13 +359,18 @@ impl LiteMarkApp {
     }
 
     /// Keep workspace order and snapshot a dirty tab only if it will be searched.
-    fn content_search_snapshot(&self) -> (Vec<PathBuf>, HashMap<PathBuf, String>) {
-        let dirty: HashMap<&Path, &str> = self
+    /// The text of a big note is copied once per change and shared with
+    /// every search after that, so the UI thread doesn't copy megabytes on
+    /// each search.
+    pub(super) fn content_search_snapshot(&mut self) -> (Vec<PathBuf>, HashMap<PathBuf, Arc<str>>) {
+        let mut cached = std::mem::take(&mut self.search_text_cache);
+        let mut kept = HashMap::new();
+        let dirty: HashMap<&Path, &DocumentTab> = self
             .tabs
             .iter()
             .filter(|tab| !tab.deferred_load && tab.file_type != FileType::Pdf)
             .filter(|tab| tab.is_modified || self.saves_in_flight.contains(&tab.id))
-            .filter_map(|tab| Some((tab.file_path.as_deref()?, tab.content.as_str())))
+            .filter_map(|tab| Some((tab.file_path.as_deref()?, tab)))
             .collect();
         let mut unsaved = HashMap::new();
         let files = self
@@ -374,15 +379,32 @@ impl LiteMarkApp {
             .iter()
             .filter(|file| file.file_type != FileType::Pdf)
             .filter_map(|file| {
-                if let Some(&text) = dirty.get(file.path.as_path()) {
+                if let Some(&tab) = dirty.get(file.path.as_path()) {
+                    let text = tab.content.as_str();
                     if text.len() as u64 > MAX_SEARCH_BYTES {
                         return None;
                     }
-                    unsaved.insert(file.path.clone(), text.to_owned());
+                    let shared = if text.len() as u64 > SCAN_TOGETHER_BYTES {
+                        let shared = match cached.remove(&tab.id) {
+                            Some((revision, len, shared))
+                                if revision == tab.revision && len == text.len() =>
+                            {
+                                shared
+                            }
+                            _ => Arc::from(text),
+                        };
+                        kept.insert(tab.id.clone(), (tab.revision, text.len(), shared.clone()));
+                        shared
+                    } else {
+                        Arc::from(text)
+                    };
+                    unsaved.insert(file.path.clone(), shared);
                 }
                 Some(file.path.clone())
             })
             .collect();
+        // Notes that were saved or closed since drop their copies.
+        self.search_text_cache = kept;
         (files, unsaved)
     }
 }
