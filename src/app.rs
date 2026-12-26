@@ -389,6 +389,8 @@ impl LiteMarkApp {
     pub fn new(initial_file: Option<PathBuf>, ephemeral: bool, cx: &mut Context<Self>) -> Self {
         // A speed test the app crashed or was killed in left its note behind.
         crate::speed_test::remove_stale_run_dirs_in_background(crate::speed_test::note_base());
+        // Asked before the first save can create the file.
+        let settings_saved_before = EditorSettings::saved_before();
         let mut settings = EditorSettings::load();
         // A file opened from the file manager is for a quick read: no sidebar,
         // whatever the saved preference (which stays untouched).
@@ -406,7 +408,7 @@ impl LiteMarkApp {
         let notes_dir = match settings.workspace_folder.clone().filter(|p| p.is_dir()) {
             Some(dir) => dir,
             None => {
-                let dir = get_or_create_notes_dir();
+                let dir = get_or_create_notes_dir(settings_saved_before);
                 if initial_file.is_none() && !ephemeral {
                     seed_welcome_note(&dir);
                 }

@@ -17,7 +17,7 @@ Read `features/README.md` before driving. Drive one mapped feature per proof unl
 | Run | `cargo build` then `target/debug/litemark` (optional path argument). There is no `rust-toolchain.toml`: `.github/workflows/ci.yml` uses `dtolnay/rust-toolchain@stable`, and `release.yml` pins a fixed version. `Cargo.lock` pins `ar_archive_writer` 0.5.3 (`rust-version = 1.88.0`). |
 | Drive | `control-litemark` scripts in this skill. Markdown goes through `scripts/render_dump.sh` (ignored test `markdown::render_dump::dump_render_tree`). Window journeys run `scripts/refuse-gui.sh` and stop. |
 | Observe | Dump lines (`line[n]`, `segment[n][m]`, `cell[n][m]`, `row[n][m]`), `cargo` exit codes, and `LITEMARK_ELAPSED_US` for the large fixture. |
-| Isolate | **Headless dump:** yes — it only reads the fixture path and writes the output path. **GUI:** no. `get_or_create_notes_dir` uses `dirs::document_dir()/LiteMark` (or an existing `Notes` folder there) and the app seeds `Welcome.md`. Do not start a second instance, and do not start the one this kit did not isolate. |
+| Isolate | **Headless dump:** yes — it only reads the fixture path and writes the output path. **GUI:** no. `get_or_create_notes_dir` uses `dirs::desktop_dir()/LiteMark Notes` (or existing notes in `LiteMark` or `Notes` under `dirs::document_dir()`) and the app seeds `Welcome.md`. Do not start a second instance, and do not start the one this kit did not isolate. |
 
 ## Launch
 
@@ -250,7 +250,7 @@ All scripts are executable. Source `env.sh` in the same shell before calling the
 
 These limits stay in the kit. They are why a window journey is not a proof.
 
-- The GUI is not launched. `get_or_create_notes_dir` in `src/services/fs_service.rs` uses `dirs::document_dir()/LiteMark` (or an existing `Notes` folder there) and there is no override, so a start would write `Welcome.md` into the user documents directory. `scripts/refuse-gui.sh` prints the exact line (its `path=` still says `Notes`) `reason=notes_dir_unisolated path=dirs::document_dir()/Notes symbol=get_or_create_notes_dir file=src/services/fs_service.rs`.
+- The GUI is not launched. `get_or_create_notes_dir` in `src/services/fs_service.rs` uses `dirs::desktop_dir()/LiteMark Notes` (or existing notes in `LiteMark` or `Notes` under `dirs::document_dir()`) and there is no override, so a start would write `Welcome.md` into the user's folders. `scripts/refuse-gui.sh` prints the exact line (its `path=` still says `document_dir()/Notes`) `reason=notes_dir_unisolated path=dirs::document_dir()/Notes symbol=get_or_create_notes_dir file=src/services/fs_service.rs`.
 - No Vulkan ICD is installed at `/usr/share/vulkan/icd.d`. `mesa-vulkan-drivers` is not an allowed install for this kit. `scripts/refuse-gui.sh` prints the exact line `reason=vulkan_icd_missing path=/usr/share/vulkan/icd.d`. The script then prints `command=not-run target/debug/litemark` and exits 2.
 - Images are not a separate node in the dump. `![Alt text](https://example.com/note.png)` stays a paragraph. The exact line is `line[0] kind=Paragraph source=0..41 display="![Alt text](https://example.com/note.png)"`. Its plain text needs no inline style records.
 - A `cargo` earlier on PATH that exits 0 is out of scope. The kit runs whatever `cargo` PATH resolves. It does not identify a replaced cargo binary.

@@ -41,30 +41,142 @@ unsafe extern "C" {
 
 pub const INITIAL_MARKDOWN: &str = r#"# Welcome to LiteMark
 
-LiteMark is a native Markdown and text editor. The default notes folder is `~/Documents/LiteMark`. Press `Ctrl+\` (`Cmd+\` on Mac) to show or hide the sidebar.
+LiteMark is a fast Markdown editor that works offline. This page is a normal note, so click anywhere and try things out.
 
-## Formatting
+On a Mac, press `Cmd` where this page says `Ctrl`.
 
-- **Bold**, *italic*, <u>underline</u>, and ~~strikethrough~~
-- Headings, lists, and task lists
-- [x] Open and save `.md` and `.txt` files
-- [x] Switch between the raw view and the WYSIWYG view
+## Start here
 
-> A quote.
+- [ ] Make a note with `Ctrl+N`
+- [ ] Switch between the formatted view and raw Markdown with `Ctrl+Shift+M`
+- [ ] Show or hide the sidebar with `Ctrl+\`
+- [ ] See every shortcut with `F1`
 
-```
+## Your notes
+
+Notes are plain `.md` files in your notes folder, which the sidebar shows by name. To keep them somewhere else, choose **File → Change folder…**
+
+## Write
+
+- **Bold**, *italic*, <u>underline</u>, ~~strikethrough~~, ==highlight== and `inline code`
+- Paste or drop a picture into a note, then drag its corner to resize it
+- Paste a web address over selected text to turn it into a link
+
+> Formatting is saved as ordinary Markdown, so other apps can read it too.
+
+## Find
+
+| Press | To |
+| --- | --- |
+| `Ctrl+P` | Open a note by name |
+| `Ctrl+F` | Find in this note |
+| `Ctrl+Shift+F` | Search all notes |
+| `Ctrl+Shift+O` | Show the outline |
+
+## Link notes together
+
+Type `[[` and pick a note to link to it. Hold `Ctrl` and click a link to open it. The outline also lists the notes that link to the one you are reading.
+
+## Math and code
+
+Put a formula between `$$` signs:
+
+$$a^2 + b^2 = c^2$$
+
+Name the language of a code block to give it colors:
+
+```rust
 fn main() {
     println!("Hello from LiteMark!");
 }
 ```
 "#;
 
-pub fn get_or_create_notes_dir() -> PathBuf {
-    let base = dirs::document_dir()
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Documents"));
-    let notes = crate::model::workspace::default_notes_dir(&base);
-    let _ = fs::create_dir_all(&notes);
-    notes
+/// Name of the default notes folder. "Notes" is in it so the folder isn't
+/// mistaken for the app's own shortcut on the Desktop.
+const DEFAULT_NOTES_FOLDER: &str = "LiteMark Notes";
+
+/// The notes folder used when the user hasn't chosen one: `LiteMark Notes` on
+/// the Desktop, or in the home folder when there is no Desktop or it can't be
+/// written to. Documents is avoided because Windows' Controlled Folder Access
+/// (Ransomware protection) blocks unknown apps from it. Notes that earlier
+/// versions kept there are still used.
+///
+/// `saved_before`: settings were saved by an earlier start. On macOS the
+/// Desktop and Documents each ask for permission the first time they are
+/// read, and a fresh install has no old notes there to find, so it only
+/// asks for the Desktop.
+pub fn get_or_create_notes_dir(saved_before: bool) -> PathBuf {
+    let home = dirs::home_dir().unwrap_or_default();
+    // Some Linux setups have no Desktop folder: don't make one for the notes.
+    let desktop = dirs::desktop_dir()
+        .or_else(|| Some(home.join("Desktop")))
+        .filter(|dir| dir.is_dir());
+    let documents = (saved_before || !cfg!(target_os = "macos"))
+        .then(|| dirs::document_dir().unwrap_or_else(|| home.join("Documents")));
+    pick_notes_dir(desktop.as_deref(), &home, documents.as_deref())
+}
+
+fn pick_notes_dir(desktop: Option<&Path>, home: &Path, documents: Option<&Path>) -> PathBuf {
+    let new_dirs: Vec<PathBuf> = desktop
+        .into_iter()
+        .chain([home])
+        .map(|base| base.join(DEFAULT_NOTES_FOLDER))
+        .collect();
+    let old_dirs: Vec<PathBuf> = documents
+        .into_iter()
+        .flat_map(|base| [base.join("Notes"), base.join("LiteMark")])
+        .collect();
+    // A folder that already holds something wins, so notes never seem to
+    // vanish. Empty ones may be left over from a blocked first start.
+    if let Some(dir) = new_dirs.iter().chain(&old_dirs).find(|d| has_content(d)) {
+        return dir.clone();
+    }
+    new_dirs
+        .iter()
+        .find(|dir| create_writable_dir(dir))
+        .unwrap_or(&new_dirs[0])
+        .clone()
+}
+
+/// Whether `dir` has any entry besides files the system makes by itself
+/// (`.DS_Store`, `desktop.ini` and other hidden files). A folder that exists
+/// but can't be listed counts too: it may hold notes.
+fn has_content(dir: &Path) -> bool {
+    dir.is_dir()
+        && fs::read_dir(dir).map_or(true, |mut entries| {
+            entries.any(|entry| entry.map_or(true, |entry| !is_system_clutter(&entry.file_name())))
+        })
+}
+
+/// A file the system or a file manager leaves in folders by itself.
+fn is_system_clutter(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.')
+        || name.eq_ignore_ascii_case("desktop.ini")
+        || name.eq_ignore_ascii_case("thumbs.db")
+}
+
+/// Create `dir` and check that a file can be written in it. A folder made
+/// here is removed again when it can't.
+fn create_writable_dir(dir: &Path) -> bool {
+    let existed = dir.is_dir();
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".litemark-write-test-{:x}", random_suffix()));
+    let writable = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    if writable {
+        let _ = fs::remove_file(&probe);
+    } else if !existed {
+        // Only removes an empty folder.
+        let _ = fs::remove_dir(dir);
+    }
+    writable
 }
 
 pub fn seed_welcome_note(notes_dir: &Path) {
@@ -1426,6 +1538,99 @@ pub fn pick_directory() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fresh `Desktop`, home and `Documents` paths for `pick_notes_dir`.
+    fn notes_dir_bases(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let home = std::env::temp_dir().join(format!("litemark-pick-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("Desktop")).unwrap();
+        fs::create_dir_all(home.join("Documents")).unwrap();
+        (home.join("Desktop"), home.clone(), home.join("Documents"))
+    }
+
+    #[test]
+    fn new_installs_keep_notes_on_the_desktop() {
+        let (desktop, home, documents) = notes_dir_bases("fresh");
+        // Left empty by an earlier version that couldn't write to Documents.
+        fs::create_dir(documents.join("LiteMark")).unwrap();
+        let dir = pick_notes_dir(Some(&desktop), &home, Some(&documents));
+        assert_eq!(dir, desktop.join("LiteMark Notes"));
+        // The write test leaves nothing behind.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn existing_notes_in_documents_stay_the_default() {
+        for name in ["Notes", "LiteMark"] {
+            let (desktop, home, documents) = notes_dir_bases(&format!("old-{name}"));
+            let old = documents.join(name);
+            fs::create_dir(&old).unwrap();
+            fs::write(old.join("a.md"), "a").unwrap();
+            assert_eq!(pick_notes_dir(Some(&desktop), &home, Some(&documents)), old);
+            assert!(!desktop.join("LiteMark Notes").exists());
+            let _ = fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn a_folder_with_only_system_files_is_not_kept_as_notes() {
+        let (desktop, home, documents) = notes_dir_bases("clutter");
+        // A file manager left these in a folder an earlier version made.
+        let old = documents.join("LiteMark");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join(".DS_Store"), "x").unwrap();
+        fs::write(old.join("desktop.ini"), "x").unwrap();
+        let dir = pick_notes_dir(Some(&desktop), &home, Some(&documents));
+        assert_eq!(dir, desktop.join("LiteMark Notes"));
+
+        // A note in it makes it the notes folder again.
+        fs::remove_dir(&dir).unwrap();
+        fs::write(old.join("a.md"), "a").unwrap();
+        assert_eq!(pick_notes_dir(Some(&desktop), &home, Some(&documents)), old);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn without_a_desktop_the_notes_go_in_the_home_folder() {
+        let (desktop, home, documents) = notes_dir_bases("no-desktop");
+        fs::remove_dir(&desktop).unwrap();
+        let dir = pick_notes_dir(None, &home, Some(&documents));
+        assert_eq!(dir, home.join("LiteMark Notes"));
+        // No Desktop folder was made for it.
+        assert!(!desktop.exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn documents_is_not_looked_at_when_left_out() {
+        let (desktop, home, documents) = notes_dir_bases("no-documents");
+        let old = documents.join("LiteMark");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("a.md"), "a").unwrap();
+        // A fresh install on macOS doesn't look in Documents.
+        let dir = pick_notes_dir(Some(&desktop), &home, None);
+        assert_eq!(dir, desktop.join("LiteMark Notes"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_blocked_desktop_falls_back_to_the_home_folder() {
+        let (desktop, home, documents) = notes_dir_bases("blocked");
+        // A file in the Desktop's place makes creating a folder there fail.
+        fs::remove_dir(&desktop).unwrap();
+        fs::write(&desktop, "").unwrap();
+        let dir = pick_notes_dir(Some(&desktop), &home, Some(&documents));
+        assert_eq!(dir, home.join("LiteMark Notes"));
+        assert!(dir.is_dir());
+
+        // Once notes are there, a Desktop that works again doesn't hide them.
+        fs::write(dir.join("a.md"), "a").unwrap();
+        fs::remove_file(&desktop).unwrap();
+        fs::create_dir(&desktop).unwrap();
+        assert_eq!(pick_notes_dir(Some(&desktop), &home, Some(&documents)), dir);
+        let _ = fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn binary_extensions_hide_media_but_not_generic_names() {
