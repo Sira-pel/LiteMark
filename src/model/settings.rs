@@ -313,6 +313,11 @@ impl EditorSettings {
         Some(base.join("litemark").join("settings.json"))
     }
 
+    /// Whether an earlier start saved settings: false on a fresh install.
+    pub fn saved_before() -> bool {
+        Self::config_path().is_some_and(|path| path.exists())
+    }
+
     pub fn load() -> Self {
         match Self::config_path() {
             Some(path) => Self::load_from(&path),
