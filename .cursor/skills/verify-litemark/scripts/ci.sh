@@ -8,6 +8,8 @@
 #   scripts/fmt-gate.sh
 #
 # Differences from that job:
+# - The job runs `cargo check --locked` instead of `cargo build`; this script
+#   builds, because other kit scripts start target/debug/litemark.
 # - fmt-gate.sh stands in for `cargo fmt --check`. A new dirty file, a
 #   shifted hunk, or a changed hunk body fails.
 # - It does not run scripts/prove-markdown.sh all (the job runs it on pull

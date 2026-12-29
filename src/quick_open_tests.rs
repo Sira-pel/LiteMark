@@ -327,7 +327,7 @@ fn a_big_unsaved_note_is_copied_once_per_change() {
     let fixture = Fixture::new("big-unsaved");
     let mut cx = TestAppContext::single();
     let (view, cx) = app_in(&fixture, &mut cx);
-    view.update(cx, |app, _cx| {
+    view.update(cx, |app, cx| {
         let path = fixture.root.join("alpha.md");
         app.open_loaded_tab("alpha.md".into(), String::new(), Some(path.clone()), None);
         let big = crate::services::fs_service::SCAN_TOGETHER_BYTES as usize + 1;
@@ -347,6 +347,12 @@ fn a_big_unsaved_note_is_copied_once_per_change() {
         let (_, edited) = app.content_search_snapshot();
         assert!(!Arc::ptr_eq(&first[&path], &edited[&path]));
         assert!(edited[&path].starts_with('b'));
+
+        // Closing the pop-up frees the copy.
+        app.open_quick_open(QuickMode::Contents, cx);
+        assert!(!app.search_text_cache.is_empty());
+        app.close_quick_open(cx);
+        assert!(app.search_text_cache.is_empty());
 
         // Saved: nothing is kept for it any more.
         app.active_tab_mut().unwrap().is_modified = false;

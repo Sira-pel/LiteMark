@@ -15,9 +15,19 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Backtraces keep file names and line numbers; the variable info only a
+# debugger reads is left out, for faster builds and smaller caches.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+# Every job: caches are saved on main only. Pull requests read main's cache;
+# one saved by a pull request serves no other branch, takes minutes to upload
+# on Windows and pushes main's out of the 10 GB all caches share.
+
 jobs:
   test:
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,10 +50,14 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build
-        id: build
-        run: cargo build
+      # The app without its tests: they turn on gpui's `test-support`, which can
+      # hide code that only compiles with it. `--locked` fails when Cargo.lock
+      # doesn't match Cargo.toml.
+      - name: Check the app
+        run: cargo check --locked
 
       # Compile the test binaries on their own, so the verify-kit gates below
       # can tell a test that failed from tests that didn't compile.
@@ -71,7 +85,7 @@ jobs:
       # a job of their own. Pull requests only (opened, synchronize, reopened),
       # as before. Once the tests have compiled they run even when a later step
       # failed, so each result still shows up, as it did when they had a job of
-      # their own. If the build or the test build failed they would only
+      # their own. If the check or the test build failed they would only
       # rebuild and fail the same way, so they are skipped.
       - name: Format-toggle gate
         if: github.event_name == 'pull_request' && !cancelled() && steps.build-tests.outcome == 'success'
@@ -85,13 +99,15 @@ jobs:
         if: github.event_name == 'pull_request' && !cancelled() && steps.build-tests.outcome == 'success'
         run: .cursor/skills/verify-litemark/scripts/prove-markdown.sh all
 
-  # Windows and macOS: the app must at least build and pass its tests there.
+  # Windows and macOS: the app must build and pass its tests there. There is no
+  # separate `cargo build`: the installers build the app without its tests.
   test-desktop:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -102,17 +118,70 @@ jobs:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
-      - name: Build
-        run: cargo build
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
-      # Build the installers on every run so a packaging break shows up here,
-      # not on the first tagged release.
+      # In this job, not one of its own like the Windows installer: GitHub often
+      # has no macOS machine free, and a second job would have to wait for one.
+      - name: Build the macOS .dmg
+        if: runner.os == 'macOS'
+        run: bash scripts/build-macos.sh
+
+  # Built on every run, as the .dmg and the Windows installer are.
+  deb:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            dpkg-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libfreetype6-dev
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the .deb
+        run: bash scripts/build-deb.sh
+
+  # Built on every run, as the .dmg is, so a packaging break shows up here and
+  # not on the first tagged release. Runs beside the Windows tests: the release
+  # build shares nothing with them.
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Install Inno Setup
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue) -and
@@ -121,10 +190,5 @@ jobs:
           }
 
       - name: Build the Windows installer
-        if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/build-windows.ps1
-
-      - name: Build the macOS .dmg
-        if: runner.os == 'macOS'
-        run: bash scripts/build-macos.sh

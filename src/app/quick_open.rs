@@ -84,6 +84,8 @@ impl LiteMarkApp {
         }
         // Whatever search is still running is stale now.
         self.quick_open_epoch.fetch_add(1, Ordering::SeqCst);
+        // The copies of big unsaved notes only serve searches typed in a row.
+        self.search_text_cache = HashMap::new();
         self.quick_open_field
             .update(cx, |field, _cx| field.set_text(""));
         self.field_focus = TextInput::Editor;

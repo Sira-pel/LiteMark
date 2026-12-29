@@ -185,10 +185,11 @@ fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>, limit: usize)
             return;
         }
     }
+    let mut budget = ScanBudget::for_line(line);
     let mut i = 0;
     // One long line can hold millions of links, so the limit is checked as
     // they are found, not once the line is done.
-    while i < b.len() && out.len() < limit {
+    while i < b.len() && out.len() < limit && !budget.is_spent() {
         let Some(rel) = memchr::memchr3(b'[', b'\\', b'`', &b[i..]) else {
             break;
         };
@@ -201,7 +202,7 @@ fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>, limit: usize)
                 // Skip a code span: the same run of backticks closes it.
                 let run = b[i..].iter().take_while(|&&c| c == b'`').count();
                 let after = i + run;
-                let close = find_run(&b[after..], run).map(|at| after + at + run);
+                let close = find_run(&b[after..], run, &mut budget).map(|at| after + at + run);
                 i = close.unwrap_or(after);
             }
             b'[' if b.get(i + 1) == Some(&b'[') => {
@@ -220,7 +221,7 @@ fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>, limit: usize)
             }
             b'[' => {
                 let is_image = i > 0 && b[i - 1] == b'!';
-                match inline_link(line, i) {
+                match inline_link(line, i, &mut budget) {
                     Some((end, dest)) => {
                         if !is_image {
                             if let Some(dest) = note_destination(&dest) {
@@ -243,8 +244,38 @@ fn links_in_line(line: &str, base: usize, out: &mut Vec<NoteLink>, limit: usize)
     }
 }
 
+/// How many bytes the searches for closing brackets, quotes and backticks may
+/// look at on one line. Each opener starts a search, so a long line of openers
+/// that never close would take time that grows with the square of its length.
+/// Ordinary lines need about their own length. Once it is used up, the rest
+/// of the line's links are left out.
+struct ScanBudget(usize);
+
+impl ScanBudget {
+    fn for_line(line: &str) -> Self {
+        Self(line.len().saturating_mul(16).saturating_add(4096))
+    }
+
+    fn spend(&mut self, bytes: usize) {
+        self.0 = self.0.saturating_sub(bytes);
+    }
+
+    fn is_spent(&self) -> bool {
+        self.0 == 0
+    }
+}
+
 /// Offset in `b` of the first run of exactly `run` backticks.
-fn find_run(b: &[u8], run: usize) -> Option<usize> {
+fn find_run(b: &[u8], run: usize, budget: &mut ScanBudget) -> Option<usize> {
+    if budget.is_spent() {
+        return None;
+    }
+    let found = find_run_from(b, run);
+    budget.spend(found.unwrap_or(b.len()));
+    found
+}
+
+fn find_run_from(b: &[u8], run: usize) -> Option<usize> {
     let mut i = 0;
     while i < b.len() {
         let rel = memchr::memchr(b'`', &b[i..])?;
@@ -265,11 +296,12 @@ const WIKI_SPECIAL: [char; 4] = ['#', '|', '[', ']'];
 /// of the link and the note name.
 fn wiki_link(line: &str, start: usize) -> Option<(usize, String)> {
     let inner_start = start + 2;
-    let close = line[inner_start..].find("]]")? + inner_start;
-    let inner = &line[inner_start..close];
-    if inner.is_empty() || inner.contains(['[', ']']) {
+    // The name holds no bracket, so the first one has to be the end.
+    let close = memchr::memchr2(b'[', b']', &line.as_bytes()[inner_start..])? + inner_start;
+    if !line[close..].starts_with("]]") {
         return None;
     }
+    let inner = &line[inner_start..close];
     let name = inner.split('|').next().unwrap_or("");
     let name = name.split('#').next().unwrap_or("").trim();
     if name.is_empty() {
@@ -280,9 +312,9 @@ fn wiki_link(line: &str, start: usize) -> Option<(usize, String)> {
 
 /// `[label](destination "title")` at `start`: the end of the link and its
 /// destination. Labels may hold nested brackets (a picture in a link).
-fn inline_link(line: &str, start: usize) -> Option<(usize, String)> {
+fn inline_link(line: &str, start: usize, budget: &mut ScanBudget) -> Option<(usize, String)> {
     let b = line.as_bytes();
-    let label_end = label_end(line, start)?;
+    let label_end = label_end(line, start, budget)?;
     if b.get(label_end + 1) != Some(&b'(') {
         return None;
     }
@@ -291,7 +323,9 @@ fn inline_link(line: &str, start: usize) -> Option<(usize, String)> {
         j += 1;
     }
     let (dest, mut k) = if b.get(j) == Some(&b'<') {
-        let close = line[j + 1..].find('>')? + j + 1;
+        let found = line[j + 1..].find('>');
+        budget.spend(found.unwrap_or(line.len() - j));
+        let close = found? + j + 1;
         (line[j + 1..close].to_string(), close + 1)
     } else {
         let mut parens = 0usize;
@@ -307,6 +341,7 @@ fn inline_link(line: &str, start: usize) -> Option<(usize, String)> {
             }
             k += 1;
         }
+        budget.spend(k - j);
         (line[j..k.min(line.len())].to_string(), k)
     };
     // An optional title (`"..."`, `'...'` or `(...)`), then the closing
@@ -328,12 +363,13 @@ fn inline_link(line: &str, start: usize) -> Option<(usize, String)> {
             _ => return None,
         };
         k += 1;
-        loop {
-            match *b.get(k)? {
-                b'\\' => k += 2,
-                c if c == closer => break,
-                _ => k += 1,
-            }
+        let title = k;
+        while b.get(k).is_some_and(|&c| c != closer) {
+            k += if b[k] == b'\\' { 2 } else { 1 };
+        }
+        budget.spend(k - title);
+        if k >= b.len() {
+            return None;
         }
         k = skip_space(k + 1);
         if b.get(k) != Some(&b')') {
@@ -344,7 +380,16 @@ fn inline_link(line: &str, start: usize) -> Option<(usize, String)> {
 }
 
 /// The `]` that closes the label opened by the `[` at `start`.
-fn label_end(line: &str, start: usize) -> Option<usize> {
+fn label_end(line: &str, start: usize, budget: &mut ScanBudget) -> Option<usize> {
+    if budget.is_spent() {
+        return None;
+    }
+    let found = label_end_from(line, start);
+    budget.spend(found.unwrap_or(line.len()) - start);
+    found
+}
+
+fn label_end_from(line: &str, start: usize) -> Option<usize> {
     let b = line.as_bytes();
     let mut depth = 0usize;
     let mut i = start;
@@ -607,6 +652,7 @@ fn plain_line(line: &str, ats: &[usize]) -> (String, Vec<usize>) {
     let b = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut new_ats = Vec::with_capacity(ats.len());
+    let mut budget = ScanBudget::for_line(line);
     let mut i = 0;
     while i < line.len() {
         while new_ats.len() < ats.len() && i >= ats[new_ats.len()] {
@@ -625,7 +671,10 @@ fn plain_line(line: &str, ats: &[usize]) -> (String, Vec<usize>) {
             }
         }
         if b[i] == b'[' && (i == 0 || b[i - 1] != b'!') {
-            if let (Some(close), Some((end, _))) = (label_end(line, i), inline_link(line, i)) {
+            if let (Some(close), Some((end, _))) = (
+                label_end(line, i, &mut budget),
+                inline_link(line, i, &mut budget),
+            ) {
                 out.push_str(&line[i + 1..close]);
                 i = end;
                 continue;
@@ -1400,7 +1449,7 @@ pub fn relink_edits(
         // The destination is the first copy of it after the label (a title
         // after it may repeat it), between `(`, `<` or a space and `)`,
         // `>` or a space.
-        let Some(label) = label_end(written, 0) else {
+        let Some(label) = label_end_from(written, 0) else {
             continue;
         };
         let Some(at) = written[label + 1..]
@@ -1804,6 +1853,35 @@ mod tests {
         // A short line after the cap adds nothing.
         let links = note_links(&format!("{line}\n[[c]]\n"));
         assert_eq!(links.len(), MAX_LINKS_PER_NOTE);
+    }
+
+    /// A long line of openers that never close used to be searched to its end
+    /// from every one of them: minutes for a few hundred KB, hours for more.
+    #[test]
+    fn unclosed_brackets_on_a_long_line_stay_fast() {
+        let start = std::time::Instant::now();
+        for unit in ["[[", "[a ", "[a](<", "[a](b \"", "[a](b(", "[[1,2],3],"] {
+            let text = format!("{}\n[[Plan]] and [b](b.md)\n", unit.repeat(100_000));
+            // The line after it is still read in full.
+            assert_eq!(note_links(&text).len(), 2, "{unit}");
+        }
+        // Far above what it takes, far below what it took.
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn wiki_links_end_at_the_first_double_bracket() {
+        for (text, end) in [
+            ("[[a]]", Some(5)),
+            ("[[a]]]", Some(5)),
+            ("[[a] ]]", None),
+            ("[[a[b]]", None),
+            ("[[a", None),
+            ("[[a]", None),
+            ("[[]]", None),
+        ] {
+            assert_eq!(wiki_link(text, 0).map(|(end, _)| end), end, "{text}");
+        }
     }
 
     #[test]
