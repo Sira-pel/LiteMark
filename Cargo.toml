@@ -1,6 +1,6 @@
 [package]
 name = "litemark"
-version = "0.21.0"
+version = "0.22.0"
 edition = "2021"
 # What `gpui` needs. Also in README.md, docs/DEVELOPMENT.md and release.yml.
 rust-version = "1.100"
