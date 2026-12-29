@@ -48,7 +48,7 @@ cargo clippy --all-targets -- -D warnings
 .cursor/skills/verify-litemark/scripts/fmt-gate.sh
 ```
 
-`scripts/ci.sh` runs that contract. It is not an exact copy of the `test` job: it does not run `scripts/prove-markdown.sh all` (run that on its own) or the non-blocking timing tests, and it uses `fmt-gate.sh` where the job runs `cargo fmt --check`.
+`scripts/ci.sh` runs that contract. It is not an exact copy of the `test` job: it runs `cargo build` where the job runs `cargo check --locked`, it does not run `scripts/prove-markdown.sh all` (run that on its own) or the non-blocking timing tests, and it uses `fmt-gate.sh` where the job runs `cargo fmt --check`.
 
 `fmt-gate.sh` runs `cargo fmt --check -- --config-path .cursor/skills/verify-litemark/rustfmt.toml`. That file pins `max_width = 100`. rustfmt does not read `~/.config/rustfmt/rustfmt.toml` for the gate. Each hunk is `path:line:sha256` in `fixtures/fmt-baseline.hunks`. The sha256 is the hunk body with ANSI stripped and `@@` line numbers folded, so the hash is the changed text. The `path:line` stays in the token, so a header that moves is still a new hunk.
 
@@ -64,7 +64,7 @@ cargo clippy --all-targets -- -D warnings
 
 `scripts/table-ops-gate.sh` runs the ignored test `table_ops_cases` the same way. The pinned ids are `fixtures/table-ops/expected-ids.txt` (`MIN_CASES` is 180). A result counts only as a whole line `case=<id> pass|fail`. The script exits non-zero on an id mismatch, a result count below `MIN_CASES` (`count_below_min`), or any `fail`. `scripts/prove-table-ops-wrong-expect.sh` flips one expected byte and requires `case=insert-row-below-base fail`. `scripts/prove-table-ops-dropped-case.sh` deletes the last id from both files and requires `count_below_min`. Neither proof is part of `ci.sh`. Ids containing `/` or `..` are rejected.
 
-The `test` job in `.github/workflows/ci.yml` ends with the format-toggle gate, the table-ops gate and `prove-markdown.sh all` on pull requests (types `opened`, `synchronize`, and `reopened`). They reuse the test binaries from that job's `Build tests` step (`cargo test --no-run`). Once the tests have compiled they run even when a later step failed; if the build or the test build failed they are skipped.
+The `test` job in `.github/workflows/ci.yml` ends with the format-toggle gate, the table-ops gate and `prove-markdown.sh all` on pull requests (types `opened`, `synchronize`, and `reopened`). They reuse the test binaries from that job's `Build tests` step (`cargo test --no-run`). Once the tests have compiled they run even when a later step failed; if the check or the test build failed they are skipped.
 
 The tree is fmt-clean since audit finding F19 (one `cargo fmt` pass, with the repo-root `rustfmt.toml` holding the same settings as the kit's). `fixtures/fmt-baseline.files` and `fixtures/fmt-baseline.hunks` are empty, so any dirty hunk fails the gate, and GitHub CI runs `cargo fmt --check` without the old skip. The absorption, collision, shift and stale proofs were removed with the baseline entries they relied on; `prove-fmt-red.sh` still covers the gate failing.
 
