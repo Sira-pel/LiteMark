@@ -13,9 +13,14 @@ on:
 permissions:
   contents: read
 
+# No build cache: one saved for a tag can only be read by that same tag, and it
+# would push main's out of the space all caches share. Every release is built
+# from scratch instead.
+
 jobs:
   deb:
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,10 +53,8 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build the .deb
         run: bash scripts/build-deb.sh
@@ -71,6 +74,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -81,8 +85,6 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -92,7 +94,7 @@ jobs:
           }
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build the installer
         shell: pwsh
@@ -111,6 +113,7 @@ jobs:
       matrix:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -121,10 +124,8 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build the .dmg
         run: bash scripts/build-macos.sh
