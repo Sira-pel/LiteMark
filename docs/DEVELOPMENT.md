@@ -40,7 +40,7 @@ The `.deb` recommends `xdg-desktop-portal` and a GTK or GNOME portal backend, wh
 
 Use plain `0.x.y` versions while in beta. Do not tick GitHub's "pre-release" box: the in-app update check only sees the latest non-pre-release. The update check ignores `-beta` style suffixes, so avoid them in version numbers.
 
-1. Set `version` in `Cargo.toml` and commit it.
+1. Set `version` in `Cargo.toml` and `Cargo.lock`, commit it and push it to `main`. Wait for CI, macOS included: the release builds the Apple silicon app on an Intel Mac, which can't run its tests.
 2. Tag the commit and push the tag:
 
    ```bash

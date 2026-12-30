@@ -1,26 +1,40 @@
 #!/usr/bin/env bash
-# Builds LiteMark.app and a .dmg for the current Mac's architecture.
+# Builds LiteMark.app and a .dmg for the current Mac's architecture, or for the
+# one given: `build-macos.sh arm64` or `build-macos.sh x64`. Either kind of Mac
+# can build both, once `rustup target add` has added the other one's target.
 # The app is ad-hoc signed, not notarized: on first launch right-click the app and choose Open.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
-case "$(uname -m)" in
-    arm64) ARCH="arm64" ;;
-    x86_64) ARCH="x64" ;;
-    *) ARCH="$(uname -m)" ;;
+case "${1:-$(uname -m)}" in
+    arm64) ARCH="arm64" TARGET="aarch64-apple-darwin" MACHO_ARCH="arm64" ;;
+    x64 | x86_64) ARCH="x64" TARGET="x86_64-apple-darwin" MACHO_ARCH="x86_64" ;;
+    *) echo "Unknown architecture: ${1:-$(uname -m)} (use arm64 or x64)" >&2; exit 1 ;;
 esac
 OUT="$ROOT_DIR/build"
 APP="$OUT/LiteMark.app"
 DMG="$OUT/LiteMark-${VERSION}-macos-${ARCH}.dmg"
 
 cd "$ROOT_DIR"
-cargo build --release
+# Without an argument: cargo's own target, in the usual target/release.
+BIN_DIR="target/release"
+if [ -n "${1:-}" ]; then
+    cargo build --release --target "$TARGET"
+    BIN_DIR="target/$TARGET/release"
+else
+    cargo build --release
+fi
+FOUND="$(lipo -archs "$BIN_DIR/litemark")"
+if [ "$FOUND" != "$MACHO_ARCH" ]; then
+    echo "Built for $FOUND, expected $MACHO_ARCH" >&2
+    exit 1
+fi
 
 rm -rf "$APP" "$OUT/dmg-staging" "$OUT/LiteMark.iconset"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OUT/LiteMark.iconset"
-cp target/release/litemark "$APP/Contents/MacOS/litemark"
+cp "$BIN_DIR/litemark" "$APP/Contents/MacOS/litemark"
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 
 # icns from the hicolor PNGs

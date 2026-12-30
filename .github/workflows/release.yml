@@ -108,11 +108,19 @@ jobs:
             build/SHA256SUMS-windows.txt
           if-no-files-found: error
 
+  # Both are built on Intel Macs: GitHub often has no Apple silicon one free,
+  # which held up whole releases. An Intel Mac can build for Apple silicon but
+  # not run the result, so those tests run in ci.yml only: check that its macOS
+  # job passed on the commit before tagging it.
   macos:
     strategy:
       matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -123,16 +131,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: 1.100.1
+          targets: ${{ matrix.target }}
 
       - name: Test
+        if: matrix.arch == 'x64'
         run: cargo test --locked
 
       - name: Build the .dmg
-        run: bash scripts/build-macos.sh
+        run: bash scripts/build-macos.sh ${{ matrix.arch }}
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: macos-${{ matrix.os }}
+          name: macos-${{ matrix.arch }}
           path: |
             build/LiteMark-*-macos-*.dmg
             build/SHA256SUMS-macos-*.txt
