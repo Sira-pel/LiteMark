@@ -1334,6 +1334,12 @@ mod table_drag_handler_tests;
 #[path = "viewport_culling_tests.rs"]
 mod viewport_culling_tests;
 
+// Linux only for now: the records were made there, and nobody has compared
+// frames drawn on Windows or macOS with them yet.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "frame_record_tests.rs"]
+mod frame_record_tests;
+
 #[cfg(test)]
 #[path = "speed_test_app_tests.rs"]
 mod speed_test_app_tests;

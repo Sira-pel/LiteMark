@@ -3468,4 +3468,134 @@ mod tests {
             }
         }
     }
+
+    /// The same check on random lines: each language's own openers and closers
+    /// next to each other in every order, each line starting in the state the
+    /// one before it left, as in a real block.
+    #[test]
+    fn line_end_state_matches_highlight_line_on_random_lines() {
+        const LANGS: [Lang; 15] = [
+            Lang::Rust,
+            Lang::Python,
+            Lang::JavaScript,
+            Lang::TypeScript,
+            Lang::Json,
+            Lang::Html,
+            Lang::Css,
+            Lang::Bash,
+            Lang::C,
+            Lang::Cpp,
+            Lang::Java,
+            Lang::Go,
+            Lang::Sql,
+            Lang::Yaml,
+            Lang::Markdown,
+        ];
+        const PIECES: [&str; 72] = [
+            "\"",
+            "'",
+            "`",
+            "\\",
+            "/",
+            "*",
+            "#",
+            "-",
+            "<",
+            ">",
+            "!",
+            "$",
+            "{",
+            "}",
+            "(",
+            ")",
+            "[",
+            "]",
+            ":",
+            ";",
+            "=",
+            ",",
+            ".",
+            "&",
+            "|",
+            "@",
+            "?",
+            "%",
+            " ",
+            " ",
+            " ",
+            "\t",
+            "//",
+            "/*",
+            "*/",
+            "--",
+            "<!--",
+            "-->",
+            "\"\"\"",
+            "'''",
+            "```",
+            "<<",
+            "<<-",
+            "EOF",
+            "$((",
+            "))",
+            "${",
+            "#[",
+            "#![",
+            "r",
+            "b",
+            "br",
+            "c",
+            "f",
+            "u",
+            "R",
+            "'a",
+            "0",
+            "1.5e-3",
+            "0x",
+            "x",
+            "if",
+            "fn",
+            "return",
+            "class",
+            "div",
+            "url(",
+            "://",
+            "\u{e9}",
+            "\u{1f600}",
+            "/>",
+            "$$",
+        ];
+        // The same lines on every run; a failure prints the ones that matter.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut spans = Vec::new();
+        let mut multi_line = 0;
+        for lang in LANGS {
+            let mut state = LineState::START;
+            for n in 0..20_000 {
+                // Start over now and then, so one long comment or string
+                // doesn't take up the whole run.
+                if n % 8 == 0 {
+                    state = LineState::START;
+                }
+                let line: String = (0..1 + below(12)).map(|_| PIECES[below(72)]).collect();
+                spans.clear();
+                let expected = highlight_line(lang, state, &line, &mut spans);
+                assert_eq!(
+                    line_end_state(lang, state, &line),
+                    expected,
+                    "mismatch for {lang:?} from {state:?} on {line:?}"
+                );
+                multi_line += usize::from(expected != LineState::START);
+                state = expected;
+            }
+        }
+        // Lines that leave something open are the ones worth comparing.
+        assert!(multi_line > 10_000, "only {multi_line} lines stayed open");
+    }
 }

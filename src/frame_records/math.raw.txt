@@ -1,0 +1,140 @@
+== opened
+frame line height 28.05 total 649.1 wrap 2592 indent 12 gutter 0 top 12 lines 22 last byte 174 moved above 0
+row 0 bytes 0..23 at 36,12 high 28.05 "Inline $a^2 + b^2$ and " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 0..23 0..23=0..23
+row 0 bytes 23..42 at 36,40.05 high 28.05 "$\\frac{1}{2}$ here." 17px wide 174.42 [19 code 400] [19 #2e2e2eff] map 23..42 0..19=23..42
+row 1 bytes 43..43 at 36,68.1 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,96.15 high 28.05 "$$\\sum_{i=0}^{n} i$$" 17px wide 183.6 [20 code 400] [20 #2e2e2eff] map 44..64 0..20=44..64
+row 3 bytes 65..65 at 36,124.2 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,152.25 high 28.05 "```math" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 66..73 0..7=66..73
+row 5 bytes 74..79 at 36,180.3 high 28.05 "x = y" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 74..79 0..5=74..79
+row 6 bytes 80..85 at 36,208.35 high 28.05 "z = w" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 80..85 0..5=80..85
+row 7 bytes 86..89 at 36,236.4 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 86..89 0..3=86..89
+row 8 bytes 90..90 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,292.5 high 28.05 "> ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 91..100 0..9=91..100
+row 10 bytes 101..108 at 36,320.55 high 28.05 "> q = r" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 101..108 0..7=101..108
+row 11 bytes 109..114 at 36,348.6 high 28.05 "> ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 109..114 0..5=109..114
+row 12 bytes 115..115 at 36,376.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 36,404.7 high 28.05 "- item" 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 116..122 0..6=116..122
+row 14 bytes 123..123 at 36,432.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,460.8 high 28.05 "  ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 124..133 0..9=124..133
+row 16 bytes 134..141 at 36,488.85 high 28.05 "  s = t" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 134..141 0..7=134..141
+row 17 bytes 142..147 at 36,516.9 high 28.05 "  ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 142..147 0..5=142..147
+row 18 bytes 148..148 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,573 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,601.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+caret 36,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x649
+
+== caret at "a^2"
+frame line height 28.05 total 649.1 wrap 2592 indent 12 gutter 0 top 12 lines 22 last byte 174 moved above 0
+row 0 bytes 0..23 at 36,12 high 28.05 "Inline $a^2 + b^2$ and " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 0..23 0..23=0..23
+row 0 bytes 23..42 at 36,40.05 high 28.05 "$\\frac{1}{2}$ here." 17px wide 174.42 [19 code 400] [19 #2e2e2eff] map 23..42 0..19=23..42
+row 1 bytes 43..43 at 36,68.1 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,96.15 high 28.05 "$$\\sum_{i=0}^{n} i$$" 17px wide 183.6 [20 code 400] [20 #2e2e2eff] map 44..64 0..20=44..64
+row 3 bytes 65..65 at 36,124.2 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,152.25 high 28.05 "```math" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 66..73 0..7=66..73
+row 5 bytes 74..79 at 36,180.3 high 28.05 "x = y" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 74..79 0..5=74..79
+row 6 bytes 80..85 at 36,208.35 high 28.05 "z = w" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 80..85 0..5=80..85
+row 7 bytes 86..89 at 36,236.4 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 86..89 0..3=86..89
+row 8 bytes 90..90 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,292.5 high 28.05 "> ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 91..100 0..9=91..100
+row 10 bytes 101..108 at 36,320.55 high 28.05 "> q = r" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 101..108 0..7=101..108
+row 11 bytes 109..114 at 36,348.6 high 28.05 "> ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 109..114 0..5=109..114
+row 12 bytes 115..115 at 36,376.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 36,404.7 high 28.05 "- item" 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 116..122 0..6=116..122
+row 14 bytes 123..123 at 36,432.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,460.8 high 28.05 "  ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 124..133 0..9=124..133
+row 16 bytes 134..141 at 36,488.85 high 28.05 "  s = t" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 134..141 0..7=134..141
+row 17 bytes 142..147 at 36,516.9 high 28.05 "  ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 142..147 0..5=142..147
+row 18 bytes 148..148 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,573 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,601.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+caret 109.44,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x649
+
+== caret at "\\sum"
+frame line height 28.05 total 649.1 wrap 2592 indent 12 gutter 0 top 12 lines 22 last byte 174 moved above 0
+row 0 bytes 0..23 at 36,12 high 28.05 "Inline $a^2 + b^2$ and " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 0..23 0..23=0..23
+row 0 bytes 23..42 at 36,40.05 high 28.05 "$\\frac{1}{2}$ here." 17px wide 174.42 [19 code 400] [19 #2e2e2eff] map 23..42 0..19=23..42
+row 1 bytes 43..43 at 36,68.1 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,96.15 high 28.05 "$$\\sum_{i=0}^{n} i$$" 17px wide 183.6 [20 code 400] [20 #2e2e2eff] map 44..64 0..20=44..64
+row 3 bytes 65..65 at 36,124.2 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,152.25 high 28.05 "```math" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 66..73 0..7=66..73
+row 5 bytes 74..79 at 36,180.3 high 28.05 "x = y" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 74..79 0..5=74..79
+row 6 bytes 80..85 at 36,208.35 high 28.05 "z = w" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 80..85 0..5=80..85
+row 7 bytes 86..89 at 36,236.4 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 86..89 0..3=86..89
+row 8 bytes 90..90 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,292.5 high 28.05 "> ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 91..100 0..9=91..100
+row 10 bytes 101..108 at 36,320.55 high 28.05 "> q = r" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 101..108 0..7=101..108
+row 11 bytes 109..114 at 36,348.6 high 28.05 "> ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 109..114 0..5=109..114
+row 12 bytes 115..115 at 36,376.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 36,404.7 high 28.05 "- item" 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 116..122 0..6=116..122
+row 14 bytes 123..123 at 36,432.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,460.8 high 28.05 "  ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 124..133 0..9=124..133
+row 16 bytes 134..141 at 36,488.85 high 28.05 "  s = t" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 134..141 0..7=134..141
+row 17 bytes 142..147 at 36,516.9 high 28.05 "  ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 142..147 0..5=142..147
+row 18 bytes 148..148 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,573 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,601.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+caret 54.36,103.8 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x649
+
+== caret at "x = y"
+frame line height 28.05 total 649.1 wrap 2592 indent 12 gutter 0 top 12 lines 22 last byte 174 moved above 0
+row 0 bytes 0..23 at 36,12 high 28.05 "Inline $a^2 + b^2$ and " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 0..23 0..23=0..23
+row 0 bytes 23..42 at 36,40.05 high 28.05 "$\\frac{1}{2}$ here." 17px wide 174.42 [19 code 400] [19 #2e2e2eff] map 23..42 0..19=23..42
+row 1 bytes 43..43 at 36,68.1 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,96.15 high 28.05 "$$\\sum_{i=0}^{n} i$$" 17px wide 183.6 [20 code 400] [20 #2e2e2eff] map 44..64 0..20=44..64
+row 3 bytes 65..65 at 36,124.2 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,152.25 high 28.05 "```math" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 66..73 0..7=66..73
+row 5 bytes 74..79 at 36,180.3 high 28.05 "x = y" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 74..79 0..5=74..79
+row 6 bytes 80..85 at 36,208.35 high 28.05 "z = w" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 80..85 0..5=80..85
+row 7 bytes 86..89 at 36,236.4 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 86..89 0..3=86..89
+row 8 bytes 90..90 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,292.5 high 28.05 "> ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 91..100 0..9=91..100
+row 10 bytes 101..108 at 36,320.55 high 28.05 "> q = r" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 101..108 0..7=101..108
+row 11 bytes 109..114 at 36,348.6 high 28.05 "> ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 109..114 0..5=109..114
+row 12 bytes 115..115 at 36,376.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 36,404.7 high 28.05 "- item" 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 116..122 0..6=116..122
+row 14 bytes 123..123 at 36,432.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,460.8 high 28.05 "  ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 124..133 0..9=124..133
+row 16 bytes 134..141 at 36,488.85 high 28.05 "  s = t" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 134..141 0..7=134..141
+row 17 bytes 142..147 at 36,516.9 high 28.05 "  ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 142..147 0..5=142..147
+row 18 bytes 148..148 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,573 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,601.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+caret 36,187.95 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x649
+
+== caret at "q = r"
+frame line height 28.05 total 649.1 wrap 2592 indent 12 gutter 0 top 12 lines 22 last byte 174 moved above 0
+row 0 bytes 0..23 at 36,12 high 28.05 "Inline $a^2 + b^2$ and " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 0..23 0..23=0..23
+row 0 bytes 23..42 at 36,40.05 high 28.05 "$\\frac{1}{2}$ here." 17px wide 174.42 [19 code 400] [19 #2e2e2eff] map 23..42 0..19=23..42
+row 1 bytes 43..43 at 36,68.1 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,96.15 high 28.05 "$$\\sum_{i=0}^{n} i$$" 17px wide 183.6 [20 code 400] [20 #2e2e2eff] map 44..64 0..20=44..64
+row 3 bytes 65..65 at 36,124.2 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,152.25 high 28.05 "```math" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 66..73 0..7=66..73
+row 5 bytes 74..79 at 36,180.3 high 28.05 "x = y" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 74..79 0..5=74..79
+row 6 bytes 80..85 at 36,208.35 high 28.05 "z = w" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 80..85 0..5=80..85
+row 7 bytes 86..89 at 36,236.4 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 86..89 0..3=86..89
+row 8 bytes 90..90 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,292.5 high 28.05 "> ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 91..100 0..9=91..100
+row 10 bytes 101..108 at 36,320.55 high 28.05 "> q = r" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 101..108 0..7=101..108
+row 11 bytes 109..114 at 36,348.6 high 28.05 "> ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 109..114 0..5=109..114
+row 12 bytes 115..115 at 36,376.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 36,404.7 high 28.05 "- item" 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 116..122 0..6=116..122
+row 14 bytes 123..123 at 36,432.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,460.8 high 28.05 "  ```math" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 124..133 0..9=124..133
+row 16 bytes 134..141 at 36,488.85 high 28.05 "  s = t" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 134..141 0..7=134..141
+row 17 bytes 142..147 at 36,516.9 high 28.05 "  ```" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 142..147 0..5=142..147
+row 18 bytes 148..148 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,573 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,601.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+caret 54.36,328.2 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x649
+

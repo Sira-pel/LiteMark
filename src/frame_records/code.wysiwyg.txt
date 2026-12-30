@@ -1,0 +1,385 @@
+== opened
+frame line height 28.05 total 699.97 wrap 2592 indent 12 gutter 0 top 16 lines 27 last byte 245 moved above 0
+row 0 bytes 0..3 at 50,16 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 0..3 0..3=0..3
+row 1 bytes 4..23 at 50,40.65 high 24.65 "title: Front matter" 14.96px wide 153.49 [19 code 400] [19 #5e5e5eff] map 4..23 0..19=4..23
+row 2 bytes 24..27 at 50,65.3 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 24..27 0..3=24..27
+row 3 bytes 28..28 at 36,89.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 28..28 0..0=28..28
+row 4 bytes 29..36 at 48,118 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 29..36 0..0=36..36
+row 5 bytes 37..56 at 50,136.7 high 25.5 "fn main() { /* open" 15.64px wide 160.47 [2 code 400] [1 code 400] [4 code 400] [5 code 400] [7 code 400] [2 #af00dbff, 1 #2e2e2eff, 4 #795e26ff, 5 #2e2e2eff, 7 #008000ff] map 37..56 0..19=37..56
+row 6 bytes 57..70 at 50,162.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [13 code 400] [13 #008000ff] map 57..70 0..13=57..70
+row 7 bytes 71..107 at 50,187.7 high 25.5 "still a comment */ let x = \"text\"; }" 15.64px wide 304.04 [18 code 400] [1 code 400] [3 code 400] [5 code 400] [6 code 400] [3 code 400] [18 #008000ff, 1 #2e2e2eff, 3 #af00dbff, 5 #2e2e2eff, 6 #a31515ff, 3 #2e2e2eff] map 71..107 0..36=71..107
+row 8 bytes 108..121 at 50,213.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 108..121 0..13=108..121
+row 9 bytes 122..125 at 48,238.7 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 122..125 0..0=125..125
+row 10 bytes 126..126 at 36,257.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 126..126 0..0=126..126
+row 11 bytes 127..130 at 48,285.45 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 127..130 0..0=130..130
+row 12 bytes 131..142 at 50,304.15 high 25.5 "no language" 15.64px wide 92.9 [11 code 400] [11 #2e2e2eff] map 131..142 0..11=131..142
+row 13 bytes 143..146 at 48,329.65 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 143..146 0..0=146..146
+row 14 bytes 147..147 at 36,348.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 147..147 0..0=147..147
+row 15 bytes 148..165 at 50,376.4 high 25.5 "indented code" 15.64px wide 109.79 [13 code 400] [13 #2e2e2eff] map 148..165 0..13=152..165
+row 16 bytes 166..166 at 36,401.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 166..166 0..0=166..166
+row 17 bytes 167..176 at 64,429.95 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 167..176 0..0=176..176
+row 18 bytes 177..198 at 66,448.65 high 25.5 "echo \"$HOME\" # note" 15.64px wide 160.47 [4 code 400] [1 code 400] [7 code 400] [1 code 400] [6 code 400] [4 #af00dbff, 1 #2e2e2eff, 7 #a31515ff, 1 #2e2e2eff, 6 #008000ff] map 177..198 0..19=179..198
+row 19 bytes 199..204 at 64,474.15 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 199..204 0..0=204..204
+row 20 bytes 205..205 at 36,492.85 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 205..205 0..0=205..205
+row 21 bytes 206..212 at 60,520.9 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 206..212 0..4=208..212
+row 22 bytes 213..213 at 36,548.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 213..213 0..0=213..213
+row 23 bytes 214..223 at 48,577 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 214..223 0..0=223..223
+row 24 bytes 224..238 at 50,595.7 high 25.5 "  { \"key\": 1 }" 15.64px wide 118.24 [4 code 400] [5 code 400] [2 code 400] [1 code 400] [2 code 400] [4 #2e2e2eff, 5 #001080ff, 2 #2e2e2eff, 1 #098658ff, 2 #2e2e2eff] map 224..238 0..14=224..238
+row 25 bytes 239..244 at 48,621.2 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 239..244 0..0=244..244
+row 26 bytes 245..245 at 36,639.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+behind text 36,16 324x24.65 Solid(#e6e6e3ff)
+behind text 36,16 3x24.65 Solid(#b0b0b0ff)
+behind text 36,16 324x1 Solid(#b0b0b0ff)
+behind text 36,40.65 324x24.65 Solid(#e6e6e3ff)
+behind text 36,40.65 3x24.65 Solid(#b0b0b0ff)
+behind text 36,65.3 324x24.65 Solid(#e6e6e3ff)
+behind text 36,65.3 3x24.65 Solid(#b0b0b0ff)
+behind text 36,88.95 324x1 Solid(#b0b0b0ff)
+behind text 36,118 324x18.7 Solid(#e6e6e3ff)
+behind text 36,118 324x1 Solid(#b0b0b0ff)
+behind text 36,136.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,162.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,187.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,213.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,238.7 324x18.7 Solid(#e6e6e3ff)
+behind text 36,256.4 324x1 Solid(#b0b0b0ff)
+behind text 36,285.45 324x18.7 Solid(#e6e6e3ff)
+behind text 36,285.45 324x1 Solid(#b0b0b0ff)
+behind text 36,304.15 324x25.5 Solid(#e6e6e3ff)
+behind text 36,329.65 324x18.7 Solid(#e6e6e3ff)
+behind text 36,347.35 324x1 Solid(#b0b0b0ff)
+behind text 36,376.4 324x25.5 Solid(#e6e6e3ff)
+behind text 40,429.95 3x18.7 Solid(#b0b0b0ff)
+behind text 52,429.95 308x18.7 Solid(#e6e6e3ff)
+behind text 52,429.95 308x1 Solid(#b0b0b0ff)
+behind text 40,448.65 3x25.5 Solid(#b0b0b0ff)
+behind text 52,448.65 308x25.5 Solid(#e6e6e3ff)
+behind text 40,474.15 3x18.7 Solid(#b0b0b0ff)
+behind text 52,474.15 308x18.7 Solid(#e6e6e3ff)
+behind text 52,491.85 308x1 Solid(#b0b0b0ff)
+behind text 46,532.43 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+behind text 36,577 324x18.7 Solid(#e6e6e3ff)
+behind text 36,577 324x1 Solid(#b0b0b0ff)
+behind text 36,595.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,621.2 324x18.7 Solid(#e6e6e3ff)
+behind text 36,638.9 324x1 Solid(#b0b0b0ff)
+caret 50,22.72 2x14.96 Solid(#1f1f1fff)
+marker at 303.24,118 high 18.7 "rust" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,429.95 high 18.7 "bash" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,577 high 18.7 "json" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+copy button 340.78,121.74 11.22x11.22 #5e5e5eff press 336.78,118 19.22x18.7 for line 4
+copy button 340.78,289.19 11.22x11.22 #5e5e5eff press 336.78,285.45 19.22x18.7 for line 11
+copy button 340.78,433.69 11.22x11.22 #5e5e5eff press 336.78,429.95 19.22x18.7 for line 17
+copy button 340.78,580.74 11.22x11.22 #5e5e5eff press 336.78,577 19.22x18.7 for line 23
+picture elements 0
+pointer IBeam 0,0 396x700
+
+== caret at "still a comment"
+frame line height 28.05 total 699.97 wrap 2592 indent 12 gutter 0 top 16 lines 27 last byte 245 moved above 0
+row 0 bytes 0..3 at 50,16 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 0..3 0..3=0..3
+row 1 bytes 4..23 at 50,40.65 high 24.65 "title: Front matter" 14.96px wide 153.49 [19 code 400] [19 #5e5e5eff] map 4..23 0..19=4..23
+row 2 bytes 24..27 at 50,65.3 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 24..27 0..3=24..27
+row 3 bytes 28..28 at 36,89.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 28..28 0..0=28..28
+row 4 bytes 29..36 at 48,118 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 29..36 0..0=36..36
+row 5 bytes 37..56 at 50,136.7 high 25.5 "fn main() { /* open" 15.64px wide 160.47 [2 code 400] [1 code 400] [4 code 400] [5 code 400] [7 code 400] [2 #af00dbff, 1 #2e2e2eff, 4 #795e26ff, 5 #2e2e2eff, 7 #008000ff] map 37..56 0..19=37..56
+row 6 bytes 57..70 at 50,162.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [13 code 400] [13 #008000ff] map 57..70 0..13=57..70
+row 7 bytes 71..107 at 50,187.7 high 25.5 "still a comment */ let x = \"text\"; }" 15.64px wide 304.04 [18 code 400] [1 code 400] [3 code 400] [5 code 400] [6 code 400] [3 code 400] [18 #008000ff, 1 #2e2e2eff, 3 #af00dbff, 5 #2e2e2eff, 6 #a31515ff, 3 #2e2e2eff] map 71..107 0..36=71..107
+row 8 bytes 108..121 at 50,213.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 108..121 0..13=108..121
+row 9 bytes 122..125 at 48,238.7 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 122..125 0..0=125..125
+row 10 bytes 126..126 at 36,257.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 126..126 0..0=126..126
+row 11 bytes 127..130 at 48,285.45 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 127..130 0..0=130..130
+row 12 bytes 131..142 at 50,304.15 high 25.5 "no language" 15.64px wide 92.9 [11 code 400] [11 #2e2e2eff] map 131..142 0..11=131..142
+row 13 bytes 143..146 at 48,329.65 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 143..146 0..0=146..146
+row 14 bytes 147..147 at 36,348.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 147..147 0..0=147..147
+row 15 bytes 148..165 at 50,376.4 high 25.5 "indented code" 15.64px wide 109.79 [13 code 400] [13 #2e2e2eff] map 148..165 0..13=152..165
+row 16 bytes 166..166 at 36,401.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 166..166 0..0=166..166
+row 17 bytes 167..176 at 64,429.95 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 167..176 0..0=176..176
+row 18 bytes 177..198 at 66,448.65 high 25.5 "echo \"$HOME\" # note" 15.64px wide 160.47 [4 code 400] [1 code 400] [7 code 400] [1 code 400] [6 code 400] [4 #af00dbff, 1 #2e2e2eff, 7 #a31515ff, 1 #2e2e2eff, 6 #008000ff] map 177..198 0..19=179..198
+row 19 bytes 199..204 at 64,474.15 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 199..204 0..0=204..204
+row 20 bytes 205..205 at 36,492.85 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 205..205 0..0=205..205
+row 21 bytes 206..212 at 60,520.9 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 206..212 0..4=208..212
+row 22 bytes 213..213 at 36,548.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 213..213 0..0=213..213
+row 23 bytes 214..223 at 48,577 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 214..223 0..0=223..223
+row 24 bytes 224..238 at 50,595.7 high 25.5 "  { \"key\": 1 }" 15.64px wide 118.24 [4 code 400] [5 code 400] [2 code 400] [1 code 400] [2 code 400] [4 #2e2e2eff, 5 #001080ff, 2 #2e2e2eff, 1 #098658ff, 2 #2e2e2eff] map 224..238 0..14=224..238
+row 25 bytes 239..244 at 48,621.2 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 239..244 0..0=244..244
+row 26 bytes 245..245 at 36,639.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+behind text 36,16 324x24.65 Solid(#e6e6e3ff)
+behind text 36,16 3x24.65 Solid(#b0b0b0ff)
+behind text 36,16 324x1 Solid(#b0b0b0ff)
+behind text 36,40.65 324x24.65 Solid(#e6e6e3ff)
+behind text 36,40.65 3x24.65 Solid(#b0b0b0ff)
+behind text 36,65.3 324x24.65 Solid(#e6e6e3ff)
+behind text 36,65.3 3x24.65 Solid(#b0b0b0ff)
+behind text 36,88.95 324x1 Solid(#b0b0b0ff)
+behind text 36,118 324x18.7 Solid(#e6e6e3ff)
+behind text 36,118 324x1 Solid(#b0b0b0ff)
+behind text 36,136.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,162.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,187.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,213.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,238.7 324x18.7 Solid(#e6e6e3ff)
+behind text 36,256.4 324x1 Solid(#b0b0b0ff)
+behind text 36,285.45 324x18.7 Solid(#e6e6e3ff)
+behind text 36,285.45 324x1 Solid(#b0b0b0ff)
+behind text 36,304.15 324x25.5 Solid(#e6e6e3ff)
+behind text 36,329.65 324x18.7 Solid(#e6e6e3ff)
+behind text 36,347.35 324x1 Solid(#b0b0b0ff)
+behind text 36,376.4 324x25.5 Solid(#e6e6e3ff)
+behind text 40,429.95 3x18.7 Solid(#b0b0b0ff)
+behind text 52,429.95 308x18.7 Solid(#e6e6e3ff)
+behind text 52,429.95 308x1 Solid(#b0b0b0ff)
+behind text 40,448.65 3x25.5 Solid(#b0b0b0ff)
+behind text 52,448.65 308x25.5 Solid(#e6e6e3ff)
+behind text 40,474.15 3x18.7 Solid(#b0b0b0ff)
+behind text 52,474.15 308x18.7 Solid(#e6e6e3ff)
+behind text 52,491.85 308x1 Solid(#b0b0b0ff)
+behind text 46,532.43 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+behind text 36,577 324x18.7 Solid(#e6e6e3ff)
+behind text 36,577 324x1 Solid(#b0b0b0ff)
+behind text 36,595.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,621.2 324x18.7 Solid(#e6e6e3ff)
+behind text 36,638.9 324x1 Solid(#b0b0b0ff)
+caret 50,194.59 2x15.64 Solid(#1f1f1fff)
+marker at 303.24,118 high 18.7 "rust" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,429.95 high 18.7 "bash" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,577 high 18.7 "json" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+copy button 340.78,121.74 11.22x11.22 #5e5e5eff press 336.78,118 19.22x18.7 for line 4
+copy button 340.78,289.19 11.22x11.22 #5e5e5eff press 336.78,285.45 19.22x18.7 for line 11
+copy button 340.78,433.69 11.22x11.22 #5e5e5eff press 336.78,429.95 19.22x18.7 for line 17
+copy button 340.78,580.74 11.22x11.22 #5e5e5eff press 336.78,577 19.22x18.7 for line 23
+picture elements 0
+pointer IBeam 0,0 396x700
+
+== caret at "title:"
+frame line height 28.05 total 699.97 wrap 2592 indent 12 gutter 0 top 16 lines 27 last byte 245 moved above 0
+row 0 bytes 0..3 at 50,16 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 0..3 0..3=0..3
+row 1 bytes 4..23 at 50,40.65 high 24.65 "title: Front matter" 14.96px wide 153.49 [19 code 400] [19 #5e5e5eff] map 4..23 0..19=4..23
+row 2 bytes 24..27 at 50,65.3 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 24..27 0..3=24..27
+row 3 bytes 28..28 at 36,89.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 28..28 0..0=28..28
+row 4 bytes 29..36 at 48,118 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 29..36 0..0=36..36
+row 5 bytes 37..56 at 50,136.7 high 25.5 "fn main() { /* open" 15.64px wide 160.47 [2 code 400] [1 code 400] [4 code 400] [5 code 400] [7 code 400] [2 #af00dbff, 1 #2e2e2eff, 4 #795e26ff, 5 #2e2e2eff, 7 #008000ff] map 37..56 0..19=37..56
+row 6 bytes 57..70 at 50,162.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [13 code 400] [13 #008000ff] map 57..70 0..13=57..70
+row 7 bytes 71..107 at 50,187.7 high 25.5 "still a comment */ let x = \"text\"; }" 15.64px wide 304.04 [18 code 400] [1 code 400] [3 code 400] [5 code 400] [6 code 400] [3 code 400] [18 #008000ff, 1 #2e2e2eff, 3 #af00dbff, 5 #2e2e2eff, 6 #a31515ff, 3 #2e2e2eff] map 71..107 0..36=71..107
+row 8 bytes 108..121 at 50,213.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 108..121 0..13=108..121
+row 9 bytes 122..125 at 48,238.7 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 122..125 0..0=125..125
+row 10 bytes 126..126 at 36,257.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 126..126 0..0=126..126
+row 11 bytes 127..130 at 48,285.45 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 127..130 0..0=130..130
+row 12 bytes 131..142 at 50,304.15 high 25.5 "no language" 15.64px wide 92.9 [11 code 400] [11 #2e2e2eff] map 131..142 0..11=131..142
+row 13 bytes 143..146 at 48,329.65 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 143..146 0..0=146..146
+row 14 bytes 147..147 at 36,348.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 147..147 0..0=147..147
+row 15 bytes 148..165 at 50,376.4 high 25.5 "indented code" 15.64px wide 109.79 [13 code 400] [13 #2e2e2eff] map 148..165 0..13=152..165
+row 16 bytes 166..166 at 36,401.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 166..166 0..0=166..166
+row 17 bytes 167..176 at 64,429.95 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 167..176 0..0=176..176
+row 18 bytes 177..198 at 66,448.65 high 25.5 "echo \"$HOME\" # note" 15.64px wide 160.47 [4 code 400] [1 code 400] [7 code 400] [1 code 400] [6 code 400] [4 #af00dbff, 1 #2e2e2eff, 7 #a31515ff, 1 #2e2e2eff, 6 #008000ff] map 177..198 0..19=179..198
+row 19 bytes 199..204 at 64,474.15 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 199..204 0..0=204..204
+row 20 bytes 205..205 at 36,492.85 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 205..205 0..0=205..205
+row 21 bytes 206..212 at 60,520.9 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 206..212 0..4=208..212
+row 22 bytes 213..213 at 36,548.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 213..213 0..0=213..213
+row 23 bytes 214..223 at 48,577 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 214..223 0..0=223..223
+row 24 bytes 224..238 at 50,595.7 high 25.5 "  { \"key\": 1 }" 15.64px wide 118.24 [4 code 400] [5 code 400] [2 code 400] [1 code 400] [2 code 400] [4 #2e2e2eff, 5 #001080ff, 2 #2e2e2eff, 1 #098658ff, 2 #2e2e2eff] map 224..238 0..14=224..238
+row 25 bytes 239..244 at 48,621.2 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 239..244 0..0=244..244
+row 26 bytes 245..245 at 36,639.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+behind text 36,16 324x24.65 Solid(#e6e6e3ff)
+behind text 36,16 3x24.65 Solid(#b0b0b0ff)
+behind text 36,16 324x1 Solid(#b0b0b0ff)
+behind text 36,40.65 324x24.65 Solid(#e6e6e3ff)
+behind text 36,40.65 3x24.65 Solid(#b0b0b0ff)
+behind text 36,65.3 324x24.65 Solid(#e6e6e3ff)
+behind text 36,65.3 3x24.65 Solid(#b0b0b0ff)
+behind text 36,88.95 324x1 Solid(#b0b0b0ff)
+behind text 36,118 324x18.7 Solid(#e6e6e3ff)
+behind text 36,118 324x1 Solid(#b0b0b0ff)
+behind text 36,136.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,162.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,187.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,213.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,238.7 324x18.7 Solid(#e6e6e3ff)
+behind text 36,256.4 324x1 Solid(#b0b0b0ff)
+behind text 36,285.45 324x18.7 Solid(#e6e6e3ff)
+behind text 36,285.45 324x1 Solid(#b0b0b0ff)
+behind text 36,304.15 324x25.5 Solid(#e6e6e3ff)
+behind text 36,329.65 324x18.7 Solid(#e6e6e3ff)
+behind text 36,347.35 324x1 Solid(#b0b0b0ff)
+behind text 36,376.4 324x25.5 Solid(#e6e6e3ff)
+behind text 40,429.95 3x18.7 Solid(#b0b0b0ff)
+behind text 52,429.95 308x18.7 Solid(#e6e6e3ff)
+behind text 52,429.95 308x1 Solid(#b0b0b0ff)
+behind text 40,448.65 3x25.5 Solid(#b0b0b0ff)
+behind text 52,448.65 308x25.5 Solid(#e6e6e3ff)
+behind text 40,474.15 3x18.7 Solid(#b0b0b0ff)
+behind text 52,474.15 308x18.7 Solid(#e6e6e3ff)
+behind text 52,491.85 308x1 Solid(#b0b0b0ff)
+behind text 46,532.43 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+behind text 36,577 324x18.7 Solid(#e6e6e3ff)
+behind text 36,577 324x1 Solid(#b0b0b0ff)
+behind text 36,595.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,621.2 324x18.7 Solid(#e6e6e3ff)
+behind text 36,638.9 324x1 Solid(#b0b0b0ff)
+caret 50,47.37 2x14.96 Solid(#1f1f1fff)
+marker at 303.24,118 high 18.7 "rust" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,429.95 high 18.7 "bash" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,577 high 18.7 "json" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+copy button 340.78,121.74 11.22x11.22 #5e5e5eff press 336.78,118 19.22x18.7 for line 4
+copy button 340.78,289.19 11.22x11.22 #5e5e5eff press 336.78,285.45 19.22x18.7 for line 11
+copy button 340.78,433.69 11.22x11.22 #5e5e5eff press 336.78,429.95 19.22x18.7 for line 17
+copy button 340.78,580.74 11.22x11.22 #5e5e5eff press 336.78,577 19.22x18.7 for line 23
+picture elements 0
+pointer IBeam 0,0 396x700
+
+== selected "no language" to "echo"
+frame line height 28.05 total 699.97 wrap 2592 indent 12 gutter 0 top 16 lines 27 last byte 245 moved above 0
+row 0 bytes 0..3 at 50,16 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 0..3 0..3=0..3
+row 1 bytes 4..23 at 50,40.65 high 24.65 "title: Front matter" 14.96px wide 153.49 [19 code 400] [19 #5e5e5eff] map 4..23 0..19=4..23
+row 2 bytes 24..27 at 50,65.3 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 24..27 0..3=24..27
+row 3 bytes 28..28 at 36,89.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 28..28 0..0=28..28
+row 4 bytes 29..36 at 48,118 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 29..36 0..0=36..36
+row 5 bytes 37..56 at 50,136.7 high 25.5 "fn main() { /* open" 15.64px wide 160.47 [2 code 400] [1 code 400] [4 code 400] [5 code 400] [7 code 400] [2 #af00dbff, 1 #2e2e2eff, 4 #795e26ff, 5 #2e2e2eff, 7 #008000ff] map 37..56 0..19=37..56
+row 6 bytes 57..70 at 50,162.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [13 code 400] [13 #008000ff] map 57..70 0..13=57..70
+row 7 bytes 71..107 at 50,187.7 high 25.5 "still a comment */ let x = \"text\"; }" 15.64px wide 304.04 [18 code 400] [1 code 400] [3 code 400] [5 code 400] [6 code 400] [3 code 400] [18 #008000ff, 1 #2e2e2eff, 3 #af00dbff, 5 #2e2e2eff, 6 #a31515ff, 3 #2e2e2eff] map 71..107 0..36=71..107
+row 8 bytes 108..121 at 50,213.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 108..121 0..13=108..121
+row 9 bytes 122..125 at 48,238.7 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 122..125 0..0=125..125
+row 10 bytes 126..126 at 36,257.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 126..126 0..0=126..126
+row 11 bytes 127..130 at 48,285.45 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 127..130 0..0=130..130
+row 12 bytes 131..142 at 50,304.15 high 25.5 "no language" 15.64px wide 92.9 [11 code 400] [11 #2e2e2eff] map 131..142 0..11=131..142
+row 13 bytes 143..146 at 48,329.65 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 143..146 0..0=146..146
+row 14 bytes 147..147 at 36,348.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 147..147 0..0=147..147
+row 15 bytes 148..165 at 50,376.4 high 25.5 "indented code" 15.64px wide 109.79 [13 code 400] [13 #2e2e2eff] map 148..165 0..13=152..165
+row 16 bytes 166..166 at 36,401.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 166..166 0..0=166..166
+row 17 bytes 167..176 at 64,429.95 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 167..176 0..0=176..176
+row 18 bytes 177..198 at 66,448.65 high 25.5 "echo \"$HOME\" # note" 15.64px wide 160.47 [4 code 400] [1 code 400] [7 code 400] [1 code 400] [6 code 400] [4 #af00dbff, 1 #2e2e2eff, 7 #a31515ff, 1 #2e2e2eff, 6 #008000ff] map 177..198 0..19=179..198
+row 19 bytes 199..204 at 64,474.15 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 199..204 0..0=204..204
+row 20 bytes 205..205 at 36,492.85 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 205..205 0..0=205..205
+row 21 bytes 206..212 at 60,520.9 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 206..212 0..4=208..212
+row 22 bytes 213..213 at 36,548.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 213..213 0..0=213..213
+row 23 bytes 214..223 at 48,577 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 214..223 0..0=223..223
+row 24 bytes 224..238 at 50,595.7 high 25.5 "  { \"key\": 1 }" 15.64px wide 118.24 [4 code 400] [5 code 400] [2 code 400] [1 code 400] [2 code 400] [4 #2e2e2eff, 5 #001080ff, 2 #2e2e2eff, 1 #098658ff, 2 #2e2e2eff] map 224..238 0..14=224..238
+row 25 bytes 239..244 at 48,621.2 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 239..244 0..0=244..244
+row 26 bytes 245..245 at 36,639.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+behind text 36,16 324x24.65 Solid(#e6e6e3ff)
+behind text 36,16 3x24.65 Solid(#b0b0b0ff)
+behind text 36,16 324x1 Solid(#b0b0b0ff)
+behind text 36,40.65 324x24.65 Solid(#e6e6e3ff)
+behind text 36,40.65 3x24.65 Solid(#b0b0b0ff)
+behind text 36,65.3 324x24.65 Solid(#e6e6e3ff)
+behind text 36,65.3 3x24.65 Solid(#b0b0b0ff)
+behind text 36,88.95 324x1 Solid(#b0b0b0ff)
+behind text 36,118 324x18.7 Solid(#e6e6e3ff)
+behind text 36,118 324x1 Solid(#b0b0b0ff)
+behind text 36,136.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,162.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,187.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,213.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,238.7 324x18.7 Solid(#e6e6e3ff)
+behind text 36,256.4 324x1 Solid(#b0b0b0ff)
+behind text 36,285.45 324x18.7 Solid(#e6e6e3ff)
+behind text 36,285.45 324x1 Solid(#b0b0b0ff)
+behind text 36,304.15 324x25.5 Solid(#e6e6e3ff)
+behind text 36,329.65 324x18.7 Solid(#e6e6e3ff)
+behind text 36,347.35 324x1 Solid(#b0b0b0ff)
+behind text 36,376.4 324x25.5 Solid(#e6e6e3ff)
+behind text 40,429.95 3x18.7 Solid(#b0b0b0ff)
+behind text 52,429.95 308x18.7 Solid(#e6e6e3ff)
+behind text 52,429.95 308x1 Solid(#b0b0b0ff)
+behind text 40,448.65 3x25.5 Solid(#b0b0b0ff)
+behind text 52,448.65 308x25.5 Solid(#e6e6e3ff)
+behind text 40,474.15 3x18.7 Solid(#b0b0b0ff)
+behind text 52,474.15 308x18.7 Solid(#e6e6e3ff)
+behind text 52,491.85 308x1 Solid(#b0b0b0ff)
+behind text 46,532.43 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+behind text 36,577 324x18.7 Solid(#e6e6e3ff)
+behind text 36,577 324x1 Solid(#b0b0b0ff)
+behind text 36,595.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,621.2 324x18.7 Solid(#e6e6e3ff)
+behind text 36,638.9 324x1 Solid(#b0b0b0ff)
+over background 50,304.15 92.9x25.5 Solid(#0000002e)
+over background 48,329.65 7.16x18.7 Solid(#0000002e)
+over background 36,348.35 10.2x28.05 Solid(#0000002e)
+over background 50,376.4 109.79x25.5 Solid(#0000002e)
+over background 36,401.9 10.2x28.05 Solid(#0000002e)
+over background 64,429.95 7.16x18.7 Solid(#0000002e)
+marker at 303.24,118 high 18.7 "rust" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,429.95 high 18.7 "bash" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,577 high 18.7 "json" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+copy button 340.78,121.74 11.22x11.22 #5e5e5eff press 336.78,118 19.22x18.7 for line 4
+copy button 340.78,289.19 11.22x11.22 #5e5e5eff press 336.78,285.45 19.22x18.7 for line 11
+copy button 340.78,433.69 11.22x11.22 #5e5e5eff press 336.78,429.95 19.22x18.7 for line 17
+copy button 340.78,580.74 11.22x11.22 #5e5e5eff press 336.78,577 19.22x18.7 for line 23
+picture elements 0
+pointer IBeam 0,0 396x700
+
+== marked text in a comment
+frame line height 28.05 total 699.97 wrap 2592 indent 12 gutter 0 top 16 lines 27 last byte 245 moved above 0
+row 0 bytes 0..3 at 50,16 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 0..3 0..3=0..3
+row 1 bytes 4..23 at 50,40.65 high 24.65 "title: Front matter" 14.96px wide 153.49 [19 code 400] [19 #5e5e5eff] map 4..23 0..19=4..23
+row 2 bytes 24..27 at 50,65.3 high 24.65 "---" 14.96px wide 24.24 [3 code 400] [3 #b0b0b0ff] map 24..27 0..3=24..27
+row 3 bytes 28..28 at 36,89.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 28..28 0..0=28..28
+row 4 bytes 29..36 at 48,118 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 29..36 0..0=36..36
+row 5 bytes 37..56 at 50,136.7 high 25.5 "fn main() { /* open" 15.64px wide 160.47 [2 code 400] [1 code 400] [4 code 400] [5 code 400] [7 code 400] [2 #af00dbff, 1 #2e2e2eff, 4 #795e26ff, 5 #2e2e2eff, 7 #008000ff] map 37..56 0..19=37..56
+row 6 bytes 57..70 at 50,162.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [13 code 400] [13 #008000ff] map 57..70 0..13=57..70
+row 7 bytes 71..107 at 50,187.7 high 25.5 "still a comment */ let x = \"text\"; }" 15.64px wide 304.04 [5 code 400] [13 code 400] [1 code 400] [3 code 400] [5 code 400] [6 code 400] [3 code 400] [5 #008000ff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 13 #008000ff, 1 #2e2e2eff, 3 #af00dbff, 5 #2e2e2eff, 6 #a31515ff, 3 #2e2e2eff] map 71..107 0..36=71..107
+row 8 bytes 108..121 at 50,213.2 high 25.5 "let same = 1;" 15.64px wide 109.79 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 108..121 0..13=108..121
+row 9 bytes 122..125 at 48,238.7 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 122..125 0..0=125..125
+row 10 bytes 126..126 at 36,257.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 126..126 0..0=126..126
+row 11 bytes 127..130 at 48,285.45 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 127..130 0..0=130..130
+row 12 bytes 131..142 at 50,304.15 high 25.5 "no language" 15.64px wide 92.9 [11 code 400] [11 #2e2e2eff] map 131..142 0..11=131..142
+row 13 bytes 143..146 at 48,329.65 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 143..146 0..0=146..146
+row 14 bytes 147..147 at 36,348.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 147..147 0..0=147..147
+row 15 bytes 148..165 at 50,376.4 high 25.5 "indented code" 15.64px wide 109.79 [13 code 400] [13 #2e2e2eff] map 148..165 0..13=152..165
+row 16 bytes 166..166 at 36,401.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 166..166 0..0=166..166
+row 17 bytes 167..176 at 64,429.95 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 167..176 0..0=176..176
+row 18 bytes 177..198 at 66,448.65 high 25.5 "echo \"$HOME\" # note" 15.64px wide 160.47 [4 code 400] [1 code 400] [7 code 400] [1 code 400] [6 code 400] [4 #af00dbff, 1 #2e2e2eff, 7 #a31515ff, 1 #2e2e2eff, 6 #008000ff] map 177..198 0..19=179..198
+row 19 bytes 199..204 at 64,474.15 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 199..204 0..0=204..204
+row 20 bytes 205..205 at 36,492.85 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 205..205 0..0=205..205
+row 21 bytes 206..212 at 60,520.9 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 206..212 0..4=208..212
+row 22 bytes 213..213 at 36,548.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 213..213 0..0=213..213
+row 23 bytes 214..223 at 48,577 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 214..223 0..0=223..223
+row 24 bytes 224..238 at 50,595.7 high 25.5 "  { \"key\": 1 }" 15.64px wide 118.24 [4 code 400] [5 code 400] [2 code 400] [1 code 400] [2 code 400] [4 #2e2e2eff, 5 #001080ff, 2 #2e2e2eff, 1 #098658ff, 2 #2e2e2eff] map 224..238 0..14=224..238
+row 25 bytes 239..244 at 48,621.2 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 239..244 0..0=244..244
+row 26 bytes 245..245 at 36,639.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+behind text 36,16 324x24.65 Solid(#e6e6e3ff)
+behind text 36,16 3x24.65 Solid(#b0b0b0ff)
+behind text 36,16 324x1 Solid(#b0b0b0ff)
+behind text 36,40.65 324x24.65 Solid(#e6e6e3ff)
+behind text 36,40.65 3x24.65 Solid(#b0b0b0ff)
+behind text 36,65.3 324x24.65 Solid(#e6e6e3ff)
+behind text 36,65.3 3x24.65 Solid(#b0b0b0ff)
+behind text 36,88.95 324x1 Solid(#b0b0b0ff)
+behind text 36,118 324x18.7 Solid(#e6e6e3ff)
+behind text 36,118 324x1 Solid(#b0b0b0ff)
+behind text 36,136.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,162.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,187.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,213.2 324x25.5 Solid(#e6e6e3ff)
+behind text 36,238.7 324x18.7 Solid(#e6e6e3ff)
+behind text 36,256.4 324x1 Solid(#b0b0b0ff)
+behind text 36,285.45 324x18.7 Solid(#e6e6e3ff)
+behind text 36,285.45 324x1 Solid(#b0b0b0ff)
+behind text 36,304.15 324x25.5 Solid(#e6e6e3ff)
+behind text 36,329.65 324x18.7 Solid(#e6e6e3ff)
+behind text 36,347.35 324x1 Solid(#b0b0b0ff)
+behind text 36,376.4 324x25.5 Solid(#e6e6e3ff)
+behind text 40,429.95 3x18.7 Solid(#b0b0b0ff)
+behind text 52,429.95 308x18.7 Solid(#e6e6e3ff)
+behind text 52,429.95 308x1 Solid(#b0b0b0ff)
+behind text 40,448.65 3x25.5 Solid(#b0b0b0ff)
+behind text 52,448.65 308x25.5 Solid(#e6e6e3ff)
+behind text 40,474.15 3x18.7 Solid(#b0b0b0ff)
+behind text 52,474.15 308x18.7 Solid(#e6e6e3ff)
+behind text 52,491.85 308x1 Solid(#b0b0b0ff)
+behind text 46,532.43 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+behind text 36,577 324x18.7 Solid(#e6e6e3ff)
+behind text 36,577 324x1 Solid(#b0b0b0ff)
+behind text 36,595.7 324x25.5 Solid(#e6e6e3ff)
+behind text 36,621.2 324x18.7 Solid(#e6e6e3ff)
+behind text 36,638.9 324x1 Solid(#b0b0b0ff)
+caret 92.23,194.59 2x15.64 Solid(#1f1f1fff)
+marker at 303.24,118 high 18.7 "rust" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,429.95 high 18.7 "bash" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+marker at 303.24,577 high 18.7 "json" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+copy button 340.78,121.74 11.22x11.22 #5e5e5eff press 336.78,118 19.22x18.7 for line 4
+copy button 340.78,289.19 11.22x11.22 #5e5e5eff press 336.78,285.45 19.22x18.7 for line 11
+copy button 340.78,433.69 11.22x11.22 #5e5e5eff press 336.78,429.95 19.22x18.7 for line 17
+copy button 340.78,580.74 11.22x11.22 #5e5e5eff press 336.78,577 19.22x18.7 for line 23
+picture elements 0
+pointer IBeam 0,0 396x700
+

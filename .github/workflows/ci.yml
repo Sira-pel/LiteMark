@@ -68,6 +68,16 @@ jobs:
       - name: Test
         run: cargo test
 
+      # Random edits, each checked against a full parse. Ignored in the run
+      # above because it takes 10 to 25 seconds. The `grep` fails the step if
+      # the test is ever renamed, when `cargo test` alone would run nothing
+      # and pass.
+      - name: Random edit check
+        run: |
+          set -o pipefail
+          cargo test --bin litemark incremental_parse_matches_full_parse -- --ignored | tee random-edits.log
+          grep -q "^test result: ok. 1 passed" random-edits.log
+
       # Wall-clock tests, ignored in the run above: shown here, never blocking.
       - name: Timing tests
         continue-on-error: true

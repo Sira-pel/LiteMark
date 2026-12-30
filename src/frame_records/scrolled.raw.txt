@@ -1,0 +1,213 @@
+== opened
+frame line height 28.05 total 4772.45 wrap 2592 indent 12 gutter 0 top 12 lines 169 last byte 1856 moved above 0
+row 0 bytes 0..9 at 36,12 high 28.05 "## Part 0" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 0..9 0..9=0..9
+row 1 bytes 10..10 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 10..10 0..0=10..10
+row 2 bytes 11..37 at 36,68.1 high 28.05 "Some text for part 0 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 11..37 0..26=11..37
+row 2 bytes 37..68 at 36,96.15 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 37..68 0..31=37..68
+row 2 bytes 68..92 at 36,124.2 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 68..92 0..24=68..92
+row 3 bytes 93..93 at 36,152.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 93..93 0..0=93..93
+row 4 bytes 94..103 at 36,180.3 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 94..103 0..9=94..103
+row 5 bytes 104..113 at 36,208.35 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 104..113 0..9=104..113
+row 6 bytes 114..125 at 36,236.4 high 28.05 "| 0 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 114..125 0..11=114..125
+row 7 bytes 126..126 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 126..126 0..0=126..126
+row 8 bytes 127..134 at 36,292.5 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 127..134 0..7=127..134
+row 9 bytes 135..148 at 36,320.55 high 28.05 "let part = 0;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 135..148 0..13=135..148
+row 10 bytes 149..152 at 36,348.6 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 149..152 0..3=149..152
+row 11 bytes 153..153 at 36,376.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 153..153 0..0=153..153
+row 12 bytes 154..163 at 36,404.7 high 28.05 "## Part 1" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 154..163 0..9=154..163
+row 13 bytes 164..164 at 36,432.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 164..164 0..0=164..164
+row 14 bytes 165..191 at 36,460.8 high 28.05 "Some text for part 1 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 165..191 0..26=165..191
+row 14 bytes 191..222 at 36,488.85 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 191..222 0..31=191..222
+row 14 bytes 222..246 at 36,516.9 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 222..246 0..24=222..246
+row 15 bytes 247..247 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 247..247 0..0=247..247
+row 16 bytes 248..257 at 36,573 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 248..257 0..9=248..257
+row 17 bytes 258..267 at 36,601.05 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 258..267 0..9=258..267
+row 18 bytes 268..279 at 36,629.1 high 28.05 "| 1 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 268..279 0..11=268..279
+row 19 bytes 280..280 at 36,657.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 280..280 0..0=280..280
+row 20 bytes 281..288 at 36,685.2 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 281..288 0..7=281..288
+row 21 bytes 289..302 at 36,713.25 high 28.05 "let part = 1;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 289..302 0..13=289..302
+row 22 bytes 303..306 at 36,741.3 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 303..306 0..3=303..306
+row 23 bytes 307..307 at 36,769.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 307..307 0..0=307..307
+row 24 bytes 308..317 at 36,797.4 high 28.05 "## Part 2" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 308..317 0..9=308..317
+row 25 bytes 318..318 at 36,825.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 318..318 0..0=318..318
+row 26 bytes 319..345 at 36,853.5 high 28.05 "Some text for part 2 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 319..345 0..26=319..345
+row 26 bytes 345..376 at 36,881.55 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 345..376 0..31=345..376
+row 26 bytes 376..400 at 36,909.6 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 376..400 0..24=376..400
+row 27 bytes 401..401 at 36,937.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 401..401 0..0=401..401
+row 28 bytes 402..411 at 36,965.7 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 402..411 0..9=402..411
+row 29 bytes 412..421 at 36,993.75 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 412..421 0..9=412..421
+caret 36,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x4772.5
+
+== halfway
+frame line height 28.05 total 4772.45 wrap 2592 indent 12 gutter 0 top 12 lines 169 last byte 1856 moved above 0
+row 0 bytes 0..9 at 36,12 high 28.05 "## Part 0" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 0..9 0..9=0..9
+row 1 bytes 10..10 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 10..10 0..0=10..10
+row 2 bytes 11..37 at 36,68.1 high 28.05 "Some text for part 0 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 11..37 0..26=11..37
+row 49 bytes 626..626 at 36,1610.85 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 626..626 0..0=626..626
+row 50 bytes 627..653 at 36,1638.9 high 28.05 "Some text for part 4 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 627..653 0..26=627..653
+row 50 bytes 653..684 at 36,1666.95 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 653..684 0..31=653..684
+row 50 bytes 684..708 at 36,1695 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 684..708 0..24=684..708
+row 51 bytes 709..709 at 36,1723.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 709..709 0..0=709..709
+row 52 bytes 710..719 at 36,1751.1 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 710..719 0..9=710..719
+row 53 bytes 720..729 at 36,1779.15 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 720..729 0..9=720..729
+row 54 bytes 730..741 at 36,1807.2 high 28.05 "| 4 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 730..741 0..11=730..741
+row 55 bytes 742..742 at 36,1835.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 742..742 0..0=742..742
+row 56 bytes 743..750 at 36,1863.3 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 743..750 0..7=743..750
+row 57 bytes 751..764 at 36,1891.35 high 28.05 "let part = 4;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 751..764 0..13=751..764
+row 58 bytes 765..768 at 36,1919.4 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 765..768 0..3=765..768
+row 59 bytes 769..769 at 36,1947.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 769..769 0..0=769..769
+row 60 bytes 770..779 at 36,1975.5 high 28.05 "## Part 5" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 770..779 0..9=770..779
+row 61 bytes 780..780 at 36,2003.55 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 780..780 0..0=780..780
+row 62 bytes 781..807 at 36,2031.6 high 28.05 "Some text for part 5 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 781..807 0..26=781..807
+row 62 bytes 807..838 at 36,2059.65 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 807..838 0..31=807..838
+row 62 bytes 838..862 at 36,2087.7 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 838..862 0..24=838..862
+row 63 bytes 863..863 at 36,2115.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 863..863 0..0=863..863
+row 64 bytes 864..873 at 36,2143.8 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 864..873 0..9=864..873
+row 65 bytes 874..883 at 36,2171.85 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 874..883 0..9=874..883
+row 66 bytes 884..895 at 36,2199.9 high 28.05 "| 5 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 884..895 0..11=884..895
+row 67 bytes 896..896 at 36,2227.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 896..896 0..0=896..896
+row 68 bytes 897..904 at 36,2256 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 897..904 0..7=897..904
+row 69 bytes 905..918 at 36,2284.05 high 28.05 "let part = 5;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 905..918 0..13=905..918
+row 70 bytes 919..922 at 36,2312.1 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 919..922 0..3=919..922
+row 71 bytes 923..923 at 36,2340.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 923..923 0..0=923..923
+row 72 bytes 924..933 at 36,2368.2 high 28.05 "## Part 6" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 924..933 0..9=924..933
+row 73 bytes 934..934 at 36,2396.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 934..934 0..0=934..934
+row 74 bytes 935..961 at 36,2424.3 high 28.05 "Some text for part 6 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 935..961 0..26=935..961
+row 74 bytes 961..992 at 36,2452.35 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 961..992 0..31=961..992
+row 74 bytes 992..1016 at 36,2480.4 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 992..1016 0..24=992..1016
+row 75 bytes 1017..1017 at 36,2508.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1017..1017 0..0=1017..1017
+row 76 bytes 1018..1027 at 36,2536.5 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1018..1027 0..9=1018..1027
+row 77 bytes 1028..1037 at 36,2564.55 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1028..1037 0..9=1028..1037
+row 78 bytes 1038..1049 at 36,2592.6 high 28.05 "| 6 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 1038..1049 0..11=1038..1049
+row 79 bytes 1050..1050 at 36,2620.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1050..1050 0..0=1050..1050
+row 80 bytes 1051..1058 at 36,2648.7 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 1051..1058 0..7=1051..1058
+row 81 bytes 1059..1072 at 36,2676.75 high 28.05 "let part = 6;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 1059..1072 0..13=1059..1072
+row 82 bytes 1073..1076 at 36,2704.8 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 1073..1076 0..3=1073..1076
+row 83 bytes 1077..1077 at 36,2732.85 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1077..1077 0..0=1077..1077
+row 84 bytes 1078..1087 at 36,2760.9 high 28.05 "## Part 7" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1078..1087 0..9=1078..1087
+row 85 bytes 1088..1088 at 36,2788.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1088..1088 0..0=1088..1088
+row 86 bytes 1089..1115 at 36,2817 high 28.05 "Some text for part 7 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 1089..1115 0..26=1089..1115
+row 86 bytes 1115..1146 at 36,2845.05 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 1115..1146 0..31=1115..1146
+row 86 bytes 1146..1170 at 36,2873.1 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 1146..1170 0..24=1146..1170
+row 87 bytes 1171..1171 at 36,2901.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1171..1171 0..0=1171..1171
+row 88 bytes 1172..1181 at 36,2929.2 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1172..1181 0..9=1172..1181
+row 89 bytes 1182..1191 at 36,2957.25 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1182..1191 0..9=1182..1191
+row 90 bytes 1192..1203 at 36,2985.3 high 28.05 "| 7 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 1192..1203 0..11=1192..1203
+row 91 bytes 1204..1204 at 36,3013.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1204..1204 0..0=1204..1204
+row 92 bytes 1205..1212 at 36,3041.4 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 1205..1212 0..7=1205..1212
+row 93 bytes 1213..1226 at 36,3069.45 high 28.05 "let part = 7;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 1213..1226 0..13=1213..1226
+row 94 bytes 1227..1230 at 36,3097.5 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 1227..1230 0..3=1227..1230
+row 95 bytes 1231..1231 at 36,3125.55 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1231..1231 0..0=1231..1231
+caret 36,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x4772.5
+
+== at the end
+frame line height 28.05 total 4772.45 wrap 2592 indent 12 gutter 0 top 12 lines 169 last byte 1856 moved above 0
+row 0 bytes 0..9 at 36,12 high 28.05 "## Part 0" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 0..9 0..9=0..9
+row 1 bytes 10..10 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 10..10 0..0=10..10
+row 2 bytes 11..37 at 36,68.1 high 28.05 "Some text for part 0 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 11..37 0..26=11..37
+row 113 bytes 1490..1499 at 36,3742.65 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1490..1499 0..9=1490..1499
+row 114 bytes 1500..1511 at 36,3770.7 high 28.05 "| 9 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 1500..1511 0..11=1500..1511
+row 115 bytes 1512..1512 at 36,3798.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1512..1512 0..0=1512..1512
+row 116 bytes 1513..1520 at 36,3826.8 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 1513..1520 0..7=1513..1520
+row 117 bytes 1521..1534 at 36,3854.85 high 28.05 "let part = 9;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 1521..1534 0..13=1521..1534
+row 118 bytes 1535..1538 at 36,3882.9 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 1535..1538 0..3=1535..1538
+row 119 bytes 1539..1539 at 36,3910.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1539..1539 0..0=1539..1539
+row 120 bytes 1540..1550 at 36,3939 high 28.05 "## Part 10" 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 1540..1550 0..10=1540..1550
+row 121 bytes 1551..1551 at 36,3967.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1551..1551 0..0=1551..1551
+row 122 bytes 1552..1579 at 36,3995.1 high 28.05 "Some text for part 10 that " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 1552..1579 0..27=1552..1579
+row 122 bytes 1579..1610 at 36,4023.15 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 1579..1610 0..31=1579..1610
+row 122 bytes 1610..1634 at 36,4051.2 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 1610..1634 0..24=1610..1634
+row 123 bytes 1635..1635 at 36,4079.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1635..1635 0..0=1635..1635
+row 124 bytes 1636..1645 at 36,4107.3 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1636..1645 0..9=1636..1645
+row 125 bytes 1646..1655 at 36,4135.35 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1646..1655 0..9=1646..1655
+row 126 bytes 1656..1668 at 36,4163.4 high 28.05 "| 10 | two |" 17px wide 110.16 [12 code 400] [12 #2e2e2eff] map 1656..1668 0..12=1656..1668
+row 127 bytes 1669..1669 at 36,4191.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1669..1669 0..0=1669..1669
+row 128 bytes 1670..1677 at 36,4219.5 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 1670..1677 0..7=1670..1677
+row 129 bytes 1678..1692 at 36,4247.55 high 28.05 "let part = 10;" 17px wide 128.52 [3 code 400] [8 code 400] [2 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 2 #098658ff, 1 #2e2e2eff] map 1678..1692 0..14=1678..1692
+row 130 bytes 1693..1696 at 36,4275.6 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 1693..1696 0..3=1693..1696
+row 131 bytes 1697..1697 at 36,4303.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1697..1697 0..0=1697..1697
+row 132 bytes 1698..1708 at 36,4331.7 high 28.05 "## Part 11" 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 1698..1708 0..10=1698..1708
+row 133 bytes 1709..1709 at 36,4359.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1709..1709 0..0=1709..1709
+row 134 bytes 1710..1737 at 36,4387.8 high 28.05 "Some text for part 11 that " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 1710..1737 0..27=1710..1737
+row 134 bytes 1737..1768 at 36,4415.85 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 1737..1768 0..31=1737..1768
+row 134 bytes 1768..1792 at 36,4443.9 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 1768..1792 0..24=1768..1792
+row 135 bytes 1793..1793 at 36,4471.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1793..1793 0..0=1793..1793
+row 136 bytes 1794..1803 at 36,4500 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1794..1803 0..9=1794..1803
+row 137 bytes 1804..1813 at 36,4528.05 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1804..1813 0..9=1804..1813
+row 138 bytes 1814..1826 at 36,4556.1 high 28.05 "| 11 | two |" 17px wide 110.16 [12 code 400] [12 #2e2e2eff] map 1814..1826 0..12=1814..1826
+row 139 bytes 1827..1827 at 36,4584.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1827..1827 0..0=1827..1827
+row 140 bytes 1828..1835 at 36,4612.2 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 1828..1835 0..7=1828..1835
+row 141 bytes 1836..1850 at 36,4640.25 high 28.05 "let part = 11;" 17px wide 128.52 [3 code 400] [8 code 400] [2 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 2 #098658ff, 1 #2e2e2eff] map 1836..1850 0..14=1836..1850
+row 142 bytes 1851..1854 at 36,4668.3 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 1851..1854 0..3=1851..1854
+row 143 bytes 1855..1855 at 36,4696.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1855..1855 0..0=1855..1855
+row 144 bytes 1856..1856 at 36,4724.4 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1856..1856 0..0=1856..1856
+caret 36,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x4772.5
+
+== caret at "Part 6"
+frame line height 28.05 total 4772.45 wrap 2592 indent 12 gutter 0 top 12 lines 169 last byte 1856 moved above 0
+row 54 bytes 730..741 at 36,1807.2 high 28.05 "| 4 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 730..741 0..11=730..741
+row 55 bytes 742..742 at 36,1835.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 742..742 0..0=742..742
+row 56 bytes 743..750 at 36,1863.3 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 743..750 0..7=743..750
+row 57 bytes 751..764 at 36,1891.35 high 28.05 "let part = 4;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 751..764 0..13=751..764
+row 58 bytes 765..768 at 36,1919.4 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 765..768 0..3=765..768
+row 59 bytes 769..769 at 36,1947.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 769..769 0..0=769..769
+row 60 bytes 770..779 at 36,1975.5 high 28.05 "## Part 5" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 770..779 0..9=770..779
+row 61 bytes 780..780 at 36,2003.55 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 780..780 0..0=780..780
+row 62 bytes 781..807 at 36,2031.6 high 28.05 "Some text for part 5 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 781..807 0..26=781..807
+row 62 bytes 807..838 at 36,2059.65 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 807..838 0..31=807..838
+row 62 bytes 838..862 at 36,2087.7 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 838..862 0..24=838..862
+row 63 bytes 863..863 at 36,2115.75 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 863..863 0..0=863..863
+row 64 bytes 864..873 at 36,2143.8 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 864..873 0..9=864..873
+row 65 bytes 874..883 at 36,2171.85 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 874..883 0..9=874..883
+row 66 bytes 884..895 at 36,2199.9 high 28.05 "| 5 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 884..895 0..11=884..895
+row 67 bytes 896..896 at 36,2227.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 896..896 0..0=896..896
+row 68 bytes 897..904 at 36,2256 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 897..904 0..7=897..904
+row 69 bytes 905..918 at 36,2284.05 high 28.05 "let part = 5;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 905..918 0..13=905..918
+row 70 bytes 919..922 at 36,2312.1 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 919..922 0..3=919..922
+row 71 bytes 923..923 at 36,2340.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 923..923 0..0=923..923
+row 72 bytes 924..933 at 36,2368.2 high 28.05 "## Part 6" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 924..933 0..9=924..933
+row 73 bytes 934..934 at 36,2396.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 934..934 0..0=934..934
+row 74 bytes 935..961 at 36,2424.3 high 28.05 "Some text for part 6 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 935..961 0..26=935..961
+row 74 bytes 961..992 at 36,2452.35 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 961..992 0..31=961..992
+row 74 bytes 992..1016 at 36,2480.4 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 992..1016 0..24=992..1016
+row 75 bytes 1017..1017 at 36,2508.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1017..1017 0..0=1017..1017
+row 76 bytes 1018..1027 at 36,2536.5 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1018..1027 0..9=1018..1027
+row 77 bytes 1028..1037 at 36,2564.55 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1028..1037 0..9=1028..1037
+row 78 bytes 1038..1049 at 36,2592.6 high 28.05 "| 6 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 1038..1049 0..11=1038..1049
+row 79 bytes 1050..1050 at 36,2620.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1050..1050 0..0=1050..1050
+row 80 bytes 1051..1058 at 36,2648.7 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 1051..1058 0..7=1051..1058
+row 81 bytes 1059..1072 at 36,2676.75 high 28.05 "let part = 6;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 1059..1072 0..13=1059..1072
+row 82 bytes 1073..1076 at 36,2704.8 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 1073..1076 0..3=1073..1076
+row 83 bytes 1077..1077 at 36,2732.85 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1077..1077 0..0=1077..1077
+row 84 bytes 1078..1087 at 36,2760.9 high 28.05 "## Part 7" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1078..1087 0..9=1078..1087
+row 85 bytes 1088..1088 at 36,2788.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1088..1088 0..0=1088..1088
+row 86 bytes 1089..1115 at 36,2817 high 28.05 "Some text for part 7 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 1089..1115 0..26=1089..1115
+row 86 bytes 1115..1146 at 36,2845.05 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 1115..1146 0..31=1115..1146
+row 86 bytes 1146..1170 at 36,2873.1 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 1146..1170 0..24=1146..1170
+row 87 bytes 1171..1171 at 36,2901.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1171..1171 0..0=1171..1171
+row 88 bytes 1172..1181 at 36,2929.2 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1172..1181 0..9=1172..1181
+row 89 bytes 1182..1191 at 36,2957.25 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1182..1191 0..9=1182..1191
+row 90 bytes 1192..1203 at 36,2985.3 high 28.05 "| 7 | two |" 17px wide 100.98 [11 code 400] [11 #2e2e2eff] map 1192..1203 0..11=1192..1203
+row 91 bytes 1204..1204 at 36,3013.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1204..1204 0..0=1204..1204
+row 92 bytes 1205..1212 at 36,3041.4 high 28.05 "```rust" 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 1205..1212 0..7=1205..1212
+row 93 bytes 1213..1226 at 36,3069.45 high 28.05 "let part = 7;" 17px wide 119.34 [3 code 400] [8 code 400] [1 code 400] [1 code 400] [3 #af00dbff, 8 #2e2e2eff, 1 #098658ff, 1 #2e2e2eff] map 1213..1226 0..13=1213..1226
+row 94 bytes 1227..1230 at 36,3097.5 high 28.05 "```" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 1227..1230 0..3=1227..1230
+row 95 bytes 1231..1231 at 36,3125.55 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1231..1231 0..0=1231..1231
+row 96 bytes 1232..1241 at 36,3153.6 high 28.05 "## Part 8" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1232..1241 0..9=1232..1241
+row 97 bytes 1242..1242 at 36,3181.65 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1242..1242 0..0=1242..1242
+row 98 bytes 1243..1269 at 36,3209.7 high 28.05 "Some text for part 8 that " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 1243..1269 0..26=1243..1269
+row 98 bytes 1269..1300 at 36,3237.75 high 28.05 "wraps in a window as narrow as " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 1269..1300 0..31=1269..1300
+row 98 bytes 1300..1324 at 36,3265.8 high 28.05 "the one these tests use." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 1300..1324 0..24=1300..1324
+row 99 bytes 1325..1325 at 36,3293.85 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 1325..1325 0..0=1325..1325
+row 100 bytes 1326..1335 at 36,3321.9 high 28.05 "| a | b |" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1326..1335 0..9=1326..1335
+row 101 bytes 1336..1345 at 36,3349.95 high 28.05 "|---|---|" 17px wide 82.62 [9 code 400] [9 #2e2e2eff] map 1336..1345 0..9=1336..1345
+caret 63.54,2375.85 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x4772.5
+

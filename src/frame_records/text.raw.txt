@@ -1,0 +1,224 @@
+== opened
+frame line height 28.05 total 564.95 wrap 2592 indent 12 gutter 0 top 12 lines 19 last byte 310 moved above 0
+row 0 bytes 0..21 at 36,12 high 28.05 "# Title with *italic*" 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 0..21 0..21=0..21
+row 1 bytes 22..22 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..49 at 36,68.1 high 28.05 "Plain **bold**, *italic*, " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 23..49 0..26=23..49
+row 2 bytes 49..79 at 36,96.15 high 28.05 "***both***, ~~gone~~, `code`, " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 49..79 0..30=49..79
+row 2 bytes 79..107 at 36,124.2 high 28.05 "==marked== and <u>under</u>." 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 79..107 0..28=79..107
+row 3 bytes 108..129 at 36,152.25 high 28.05 "A second line with a " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 108..129 0..21=108..129
+row 3 bytes 129..160 at 36,180.3 high 28.05 "[link](https://example.com/a_b)" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 129..160 0..31=129..160
+row 3 bytes 160..189 at 36,208.35 high 28.05 ", <https://auto.example> and " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 160..189 0..29=160..189
+row 3 bytes 189..213 at 36,236.4 high 28.05 "&amp; &copy; \\* escapes." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 189..213 0..24=189..213
+row 4 bytes 214..214 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,292.5 high 28.05 "Setext heading" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 36,320.55 high 28.05 "==============" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,376.65 high 28.05 "### Third level" 17px wide 137.7 [15 code 400] [15 #2e2e2eff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 36,404.7 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,432.75 high 28.05 "---" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,488.85 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 201.96 [21 code 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+caret 36,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x565
+
+== caret at "italic*\n"
+frame line height 28.05 total 564.95 wrap 2592 indent 12 gutter 0 top 12 lines 19 last byte 310 moved above 0
+row 0 bytes 0..21 at 36,12 high 28.05 "# Title with *italic*" 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 0..21 0..21=0..21
+row 1 bytes 22..22 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..49 at 36,68.1 high 28.05 "Plain **bold**, *italic*, " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 23..49 0..26=23..49
+row 2 bytes 49..79 at 36,96.15 high 28.05 "***both***, ~~gone~~, `code`, " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 49..79 0..30=49..79
+row 2 bytes 79..107 at 36,124.2 high 28.05 "==marked== and <u>under</u>." 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 79..107 0..28=79..107
+row 3 bytes 108..129 at 36,152.25 high 28.05 "A second line with a " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 108..129 0..21=108..129
+row 3 bytes 129..160 at 36,180.3 high 28.05 "[link](https://example.com/a_b)" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 129..160 0..31=129..160
+row 3 bytes 160..189 at 36,208.35 high 28.05 ", <https://auto.example> and " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 160..189 0..29=160..189
+row 3 bytes 189..213 at 36,236.4 high 28.05 "&amp; &copy; \\* escapes." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 189..213 0..24=189..213
+row 4 bytes 214..214 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,292.5 high 28.05 "Setext heading" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 36,320.55 high 28.05 "==============" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,376.65 high 28.05 "### Third level" 17px wide 137.7 [15 code 400] [15 #2e2e2eff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 36,404.7 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,432.75 high 28.05 "---" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,488.85 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 201.96 [21 code 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+caret 164.52,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x565
+
+== caret at "bold**"
+frame line height 28.05 total 564.95 wrap 2592 indent 12 gutter 0 top 12 lines 19 last byte 310 moved above 0
+row 0 bytes 0..21 at 36,12 high 28.05 "# Title with *italic*" 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 0..21 0..21=0..21
+row 1 bytes 22..22 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..49 at 36,68.1 high 28.05 "Plain **bold**, *italic*, " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 23..49 0..26=23..49
+row 2 bytes 49..79 at 36,96.15 high 28.05 "***both***, ~~gone~~, `code`, " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 49..79 0..30=49..79
+row 2 bytes 79..107 at 36,124.2 high 28.05 "==marked== and <u>under</u>." 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 79..107 0..28=79..107
+row 3 bytes 108..129 at 36,152.25 high 28.05 "A second line with a " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 108..129 0..21=108..129
+row 3 bytes 129..160 at 36,180.3 high 28.05 "[link](https://example.com/a_b)" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 129..160 0..31=129..160
+row 3 bytes 160..189 at 36,208.35 high 28.05 ", <https://auto.example> and " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 160..189 0..29=160..189
+row 3 bytes 189..213 at 36,236.4 high 28.05 "&amp; &copy; \\* escapes." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 189..213 0..24=189..213
+row 4 bytes 214..214 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,292.5 high 28.05 "Setext heading" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 36,320.55 high 28.05 "==============" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,376.65 high 28.05 "### Third level" 17px wide 137.7 [15 code 400] [15 #2e2e2eff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 36,404.7 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,432.75 high 28.05 "---" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,488.85 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 201.96 [21 code 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+caret 109.44,75.75 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x565
+
+== caret at "&copy;"
+frame line height 28.05 total 564.95 wrap 2592 indent 12 gutter 0 top 12 lines 19 last byte 310 moved above 0
+row 0 bytes 0..21 at 36,12 high 28.05 "# Title with *italic*" 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 0..21 0..21=0..21
+row 1 bytes 22..22 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..49 at 36,68.1 high 28.05 "Plain **bold**, *italic*, " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 23..49 0..26=23..49
+row 2 bytes 49..79 at 36,96.15 high 28.05 "***both***, ~~gone~~, `code`, " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 49..79 0..30=49..79
+row 2 bytes 79..107 at 36,124.2 high 28.05 "==marked== and <u>under</u>." 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 79..107 0..28=79..107
+row 3 bytes 108..129 at 36,152.25 high 28.05 "A second line with a " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 108..129 0..21=108..129
+row 3 bytes 129..160 at 36,180.3 high 28.05 "[link](https://example.com/a_b)" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 129..160 0..31=129..160
+row 3 bytes 160..189 at 36,208.35 high 28.05 ", <https://auto.example> and " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 160..189 0..29=160..189
+row 3 bytes 189..213 at 36,236.4 high 28.05 "&amp; &copy; \\* escapes." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 189..213 0..24=189..213
+row 4 bytes 214..214 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,292.5 high 28.05 "Setext heading" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 36,320.55 high 28.05 "==============" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,376.65 high 28.05 "### Third level" 17px wide 137.7 [15 code 400] [15 #2e2e2eff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 36,404.7 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,432.75 high 28.05 "---" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,488.85 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 201.96 [21 code 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+caret 91.08,244.05 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x565
+
+== caret at "end."
+frame line height 28.05 total 564.95 wrap 2592 indent 12 gutter 0 top 12 lines 19 last byte 310 moved above 0
+row 0 bytes 0..21 at 36,12 high 28.05 "# Title with *italic*" 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 0..21 0..21=0..21
+row 1 bytes 22..22 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..49 at 36,68.1 high 28.05 "Plain **bold**, *italic*, " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 23..49 0..26=23..49
+row 2 bytes 49..79 at 36,96.15 high 28.05 "***both***, ~~gone~~, `code`, " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 49..79 0..30=49..79
+row 2 bytes 79..107 at 36,124.2 high 28.05 "==marked== and <u>under</u>." 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 79..107 0..28=79..107
+row 3 bytes 108..129 at 36,152.25 high 28.05 "A second line with a " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 108..129 0..21=108..129
+row 3 bytes 129..160 at 36,180.3 high 28.05 "[link](https://example.com/a_b)" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 129..160 0..31=129..160
+row 3 bytes 160..189 at 36,208.35 high 28.05 ", <https://auto.example> and " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 160..189 0..29=160..189
+row 3 bytes 189..213 at 36,236.4 high 28.05 "&amp; &copy; \\* escapes." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 189..213 0..24=189..213
+row 4 bytes 214..214 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,292.5 high 28.05 "Setext heading" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 36,320.55 high 28.05 "==============" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,376.65 high 28.05 "### Third level" 17px wide 137.7 [15 code 400] [15 #2e2e2eff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 36,404.7 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,432.75 high 28.05 "---" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,488.85 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 201.96 [21 code 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+caret 201.24,496.5 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x565
+
+== pointer on "link]("
+frame line height 28.05 total 564.95 wrap 2592 indent 12 gutter 0 top 12 lines 19 last byte 310 moved above 0
+row 0 bytes 0..21 at 36,12 high 28.05 "# Title with *italic*" 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 0..21 0..21=0..21
+row 1 bytes 22..22 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..49 at 36,68.1 high 28.05 "Plain **bold**, *italic*, " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 23..49 0..26=23..49
+row 2 bytes 49..79 at 36,96.15 high 28.05 "***both***, ~~gone~~, `code`, " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 49..79 0..30=49..79
+row 2 bytes 79..107 at 36,124.2 high 28.05 "==marked== and <u>under</u>." 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 79..107 0..28=79..107
+row 3 bytes 108..129 at 36,152.25 high 28.05 "A second line with a " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 108..129 0..21=108..129
+row 3 bytes 129..160 at 36,180.3 high 28.05 "[link](https://example.com/a_b)" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 129..160 0..31=129..160
+row 3 bytes 160..189 at 36,208.35 high 28.05 ", <https://auto.example> and " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 160..189 0..29=160..189
+row 3 bytes 189..213 at 36,236.4 high 28.05 "&amp; &copy; \\* escapes." 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 189..213 0..24=189..213
+row 4 bytes 214..214 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,292.5 high 28.05 "Setext heading" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 36,320.55 high 28.05 "==============" 17px wide 128.52 [14 code 400] [14 #2e2e2eff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,376.65 high 28.05 "### Third level" 17px wide 137.7 [15 code 400] [15 #2e2e2eff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 36,404.7 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,432.75 high 28.05 "---" 17px wide 27.54 [3 code 400] [3 #2e2e2eff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,488.85 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 201.96 [21 code 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+caret 201.24,496.5 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x565
+
+== dark theme
+frame line height 28.05 total 564.95 wrap 2592 indent 12 gutter 0 top 12 lines 19 last byte 310 moved above 0
+row 0 bytes 0..21 at 36,12 high 28.05 "# Title with *italic*" 17px wide 192.78 [21 code 400] [21 #d4d4d4ff] map 0..21 0..21=0..21
+row 1 bytes 22..22 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #d4d4d4ff] map 22..22 0..0=22..22
+row 2 bytes 23..49 at 36,68.1 high 28.05 "Plain **bold**, *italic*, " 17px wide 238.68 [26 code 400] [26 #d4d4d4ff] map 23..49 0..26=23..49
+row 2 bytes 49..79 at 36,96.15 high 28.05 "***both***, ~~gone~~, `code`, " 17px wide 275.4 [30 code 400] [30 #d4d4d4ff] map 49..79 0..30=49..79
+row 2 bytes 79..107 at 36,124.2 high 28.05 "==marked== and <u>under</u>." 17px wide 257.04 [28 code 400] [28 #d4d4d4ff] map 79..107 0..28=79..107
+row 3 bytes 108..129 at 36,152.25 high 28.05 "A second line with a " 17px wide 192.78 [21 code 400] [21 #d4d4d4ff] map 108..129 0..21=108..129
+row 3 bytes 129..160 at 36,180.3 high 28.05 "[link](https://example.com/a_b)" 17px wide 284.58 [31 code 400] [31 #d4d4d4ff] map 129..160 0..31=129..160
+row 3 bytes 160..189 at 36,208.35 high 28.05 ", <https://auto.example> and " 17px wide 266.22 [29 code 400] [29 #d4d4d4ff] map 160..189 0..29=160..189
+row 3 bytes 189..213 at 36,236.4 high 28.05 "&amp; &copy; \\* escapes." 17px wide 220.32 [24 code 400] [24 #d4d4d4ff] map 189..213 0..24=189..213
+row 4 bytes 214..214 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #d4d4d4ff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,292.5 high 28.05 "Setext heading" 17px wide 128.52 [14 code 400] [14 #d4d4d4ff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 36,320.55 high 28.05 "==============" 17px wide 128.52 [14 code 400] [14 #d4d4d4ff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #d4d4d4ff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,376.65 high 28.05 "### Third level" 17px wide 137.7 [15 code 400] [15 #d4d4d4ff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 36,404.7 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #d4d4d4ff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,432.75 high 28.05 "---" 17px wide 27.54 [3 code 400] [3 #d4d4d4ff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #d4d4d4ff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,488.85 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 201.96 [21 code 400] [41 #d4d4d4ff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #d4d4d4ff] map 310..310 0..0=310..310
+caret 201.24,496.5 2x12.75 Solid(#ffffffff)
+picture elements 0
+pointer IBeam 0,0 396x565
+
+== zoomed, with line numbers
+frame line height 42.08 total 1168.03 wrap 2419 indent 0 gutter 39.54 top 12 lines 27 last byte 310 moved above 0
+row 0 bytes 0..13 at 45.54,12 high 42.08 "# Title with " 25.5px wide 179.01 [13 code 400] [13 #d4d4d4ff] map 0..13 0..13=0..13
+row 0 bytes 13..21 at 45.54,54.07 high 42.08 "*italic*" 25.5px wide 110.16 [8 code 400] [8 #d4d4d4ff] map 13..21 0..8=13..21
+row 1 bytes 22..22 at 45.54,96.15 high 42.08 " " 25.5px wide 13.77 [1 code 400] [1 #d4d4d4ff] map 22..22 0..0=22..22
+row 2 bytes 23..39 at 45.54,138.23 high 42.08 "Plain **bold**, " 25.5px wide 220.32 [16 code 400] [16 #d4d4d4ff] map 23..39 0..16=23..39
+row 2 bytes 39..49 at 45.54,180.3 high 42.08 "*italic*, " 25.5px wide 137.7 [10 code 400] [10 #d4d4d4ff] map 39..49 0..10=39..49
+row 2 bytes 49..61 at 45.54,222.38 high 42.08 "***both***, " 25.5px wide 165.24 [12 code 400] [12 #d4d4d4ff] map 49..61 0..12=49..61
+row 2 bytes 61..79 at 45.54,264.45 high 42.08 "~~gone~~, `code`, " 25.5px wide 247.86 [18 code 400] [18 #d4d4d4ff] map 61..79 0..18=61..79
+row 2 bytes 79..94 at 45.54,306.52 high 42.08 "==marked== and " 25.5px wide 206.55 [15 code 400] [15 #d4d4d4ff] map 79..94 0..15=79..94
+row 2 bytes 94..107 at 45.54,348.6 high 42.08 "<u>under</u>." 25.5px wide 179.01 [13 code 400] [13 #d4d4d4ff] map 94..107 0..13=94..107
+row 3 bytes 108..127 at 45.54,390.68 high 42.08 "A second line with " 25.5px wide 261.63 [19 code 400] [19 #d4d4d4ff] map 108..127 0..19=108..127
+row 3 bytes 127..129 at 45.54,432.75 high 42.08 "a " 25.5px wide 27.54 [2 code 400] [2 #d4d4d4ff] map 127..129 0..2=127..129
+row 3 bytes 129..148 at 45.54,474.83 high 42.08 "[link](https://exam" 25.5px wide 261.63 [19 code 400] [19 #d4d4d4ff] map 129..148 0..19=129..148
+row 3 bytes 148..162 at 45.54,516.9 high 42.08 "ple.com/a_b), " 25.5px wide 192.78 [14 code 400] [14 #d4d4d4ff] map 148..162 0..14=148..162
+row 3 bytes 162..181 at 45.54,558.98 high 42.08 "<https://auto.examp" 25.5px wide 261.63 [19 code 400] [19 #d4d4d4ff] map 162..181 0..19=162..181
+row 3 bytes 181..195 at 45.54,601.05 high 42.08 "le> and &amp; " 25.5px wide 192.78 [14 code 400] [14 #d4d4d4ff] map 181..195 0..14=181..195
+row 3 bytes 195..213 at 45.54,643.12 high 42.08 "&copy; \\* escapes." 25.5px wide 247.86 [18 code 400] [18 #d4d4d4ff] map 195..213 0..18=195..213
+row 4 bytes 214..214 at 45.54,685.2 high 42.08 " " 25.5px wide 13.77 [1 code 400] [1 #d4d4d4ff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 45.54,727.28 high 42.08 "Setext heading" 25.5px wide 192.78 [14 code 400] [14 #d4d4d4ff] map 215..229 0..14=215..229
+row 6 bytes 230..244 at 45.54,769.35 high 42.08 "==============" 25.5px wide 192.78 [14 code 400] [14 #d4d4d4ff] map 230..244 0..14=230..244
+row 7 bytes 245..245 at 45.54,811.42 high 42.08 " " 25.5px wide 13.77 [1 code 400] [1 #d4d4d4ff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 45.54,853.5 high 42.08 "### Third level" 25.5px wide 206.55 [15 code 400] [15 #d4d4d4ff] map 246..261 0..15=246..261
+row 9 bytes 262..262 at 45.54,895.58 high 42.08 " " 25.5px wide 13.77 [1 code 400] [1 #d4d4d4ff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 45.54,937.65 high 42.08 "---" 25.5px wide 41.31 [3 code 400] [3 #d4d4d4ff] map 263..266 0..3=263..266
+row 11 bytes 267..267 at 45.54,979.73 high 42.08 " " 25.5px wide 13.77 [1 code 400] [1 #d4d4d4ff] map 267..267 0..0=267..267
+row 12 bytes 268..305 at 45.54,1021.8 high 42.08 "Café 😀 日本語 ខ\u{17d2}មែរ " 25.5px wide 247.86 [17 code 400] [37 #d4d4d4ff] map 268..305 0..37=268..305
+row 12 bytes 305..309 at 45.54,1063.88 high 42.08 "end." 25.5px wide 55.08 [4 code 400] [4 #d4d4d4ff] map 305..309 0..4=305..309
+row 13 bytes 310..310 at 45.54,1105.95 high 42.08 " " 25.5px wide 13.77 [1 code 400] [1 #d4d4d4ff] map 310..310 0..0=310..310
+behind text 0,1021.8 348x42.08 Solid(#ffffff10)
+behind text 0,1063.88 348x42.08 Solid(#ffffff10)
+caret 45.54,1075.35 2x19.12 Solid(#ffffffff)
+number at 19.77,12 high 42.08 "1" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,96.15 high 42.08 "2" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,138.23 high 42.08 "3" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,390.68 high 42.08 "4" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,685.2 high 42.08 "5" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,727.28 high 42.08 "6" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,769.35 high 42.08 "7" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,811.42 high 42.08 "8" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 19.77,853.5 high 42.08 "9" 25.5px wide 13.77 [1 code 400] [1 #9a9a9aff]
+number at 6,895.58 high 42.08 "10" 25.5px wide 27.54 [2 code 400] [2 #9a9a9aff]
+number at 6,937.65 high 42.08 "11" 25.5px wide 27.54 [2 code 400] [2 #9a9a9aff]
+number at 6,979.73 high 42.08 "12" 25.5px wide 27.54 [2 code 400] [2 #9a9a9aff]
+number at 6,1021.8 high 42.08 "13" 25.5px wide 27.54 [2 code 400] [2 #d4d4d4ff]
+number at 6,1105.95 high 42.08 "14" 25.5px wide 27.54 [2 code 400] [2 #9a9a9aff]
+picture elements 0
+pointer IBeam 0,0 396x1168
+

@@ -1,0 +1,610 @@
+== opened
+frame line height 28.05 total 918.42 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 318 moved above 0
+row 0 bytes 0..7 at 36,16 high 28.05 "Before." 17px wide 71.4 [7 prose 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..34 at 36,78.1 high 34 map 9..34 0..25=9..34
+  cell 10..16 inner 11..15 box 36,78.1 135.46x34 text at 48,78.1
+    at 48,78.1 high 34 "Left" 16.15px wide 38.76 [4 prose 400] [4 #2e2e2eff] map 11..15 0..4=11..15
+  cell 17..25 inner 18..24 box 171.46,78.1 115.59x34 text at 200.19,78.1
+    at 200.19,78.1 high 34 "Centre" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 18..24 0..6=18..24
+  cell 26..33 inner 27..32 box 287.05,78.1 72.95x34 text at 299.55,78.1
+    at 299.55,78.1 high 34 "Right" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 27..32 0..5=27..32
+row 4 bytes 61..109 at 36,112.1 high 34 map 61..109 0..48=61..109
+  links from 61 [(LineRange { start: 16, end: 20 }, "https://example.com")]
+  cell 62..65 inner 63..64 box 36,112.1 135.46x34 text at 48,112.1
+    at 48,112.1 high 34 "a" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 63..64 0..1=63..64
+  cell 66..104 inner 67..103 box 171.46,112.1 115.59x34 text at 183.71,112.1
+    at 183.71,112.1 high 34 "bold link" 16.15px wide 91.09 [4 prose 700] [1 prose 400] [4 prose 400] [4 #1f1f1fff, 1 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 67..103 0..4=69..73 4..5=75..76 5..9=77..81
+  cell 105..108 inner 106..107 box 287.05,112.1 72.95x34 text at 338.31,112.1
+    at 338.31,112.1 high 34 "1" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 106..107 0..1=106..107
+row 5 bytes 110..252 at 36,146.1 high 510 map 110..252 0..142=110..252
+  cell 111..237 inner 112..236 box 36,146.1 135.46x510 text at 48,146.1
+    at 48,146.1 high 34 "a much" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 112..118 0..6=112..118
+    at 48,180.1 high 34 "longer" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 118..125 0..6=119..125
+    at 48,214.1 high 34 "cell that" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 125..135 0..9=126..135
+    at 48,248.1 high 34 "has to" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 135..142 0..6=136..142
+    at 48,282.1 high 34 "wrap onto" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 142..152 0..9=143..152
+    at 48,316.1 high 34 "several" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 152..160 0..7=153..160
+    at 48,350.1 high 34 "lines" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 160..166 0..5=161..166
+    at 48,384.1 high 34 "because" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 166..174 0..7=167..174
+    at 48,418.1 high 34 "the column" 16.15px wide 96.9 [10 prose 400] [10 #2e2e2eff] map 174..185 0..10=175..185
+    at 48,452.1 high 34 "can only" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 185..194 0..8=186..194
+    at 48,486.1 high 34 "take its" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 194..203 0..8=195..203
+    at 48,520.1 high 34 "share of" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 203..212 0..8=204..212
+    at 48,554.1 high 34 "the width" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 212..222 0..9=213..222
+    at 48,588.1 high 34 "of the" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 222..229 0..6=223..229
+    at 48,622.1 high 34 "window" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 229..236 0..6=230..236
+  cell 238..246 inner 239..245 box 171.46,146.1 115.59x510 text at 211.82,146.1
+    at 211.82,146.1 high 34 "code" 16.15px wide 34.88 [4 code 400] [4 #2e2e2eff on Some(#dedddbff)] map 239..245 0..4=240..244
+  cell 247..251 inner 248..250 box 287.05,146.1 72.95x510 text at 328.62,146.1
+    at 328.62,146.1 high 34 "22" 16.15px wide 19.38 [2 prose 400] [2 #2e2e2eff] map 248..250 0..2=248..250
+row 6 bytes 253..262 at 36,656.1 high 34 map 253..262 0..9=253..262
+  cell 254..255 inner 255..255 box 36,656.1 135.46x34 text at 48,656.1
+    at 48,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 255..255 0..0=255..255
+  cell 256..259 inner 257..258 box 171.46,656.1 115.59x34 text at 224.41,656.1
+    at 224.41,656.1 high 34 "x" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 257..258 0..1=257..258
+  cell 260..261 inner 261..261 box 287.05,656.1 72.95x34 text at 348,656.1
+    at 348,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 261..261 0..0=261..261
+row 7 bytes 263..263 at 36,690.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 263..263 0..0=263..263
+row 8 bytes 264..280 at 52,718.15 high 28.05 "| in | quote |" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 264..280 0..14=266..280
+row 9 bytes 281..297 at 52,746.2 high 28.05 "|----|-------|" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 281..297 0..14=283..297
+row 10 bytes 298..309 at 52,774.25 high 28.05 "| y | z |" 17px wide 91.8 [9 prose 400 italic] [9 #5e5e5eff] map 298..309 0..9=300..309
+row 11 bytes 310..310 at 36,802.3 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+row 12 bytes 311..317 at 36,830.35 high 28.05 "After." 17px wide 61.2 [6 prose 400] [6 #2e2e2eff] map 311..317 0..6=311..317
+row 13 bytes 318..318 at 36,858.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 318..318 0..0=318..318
+behind text 36,78.1 324x1 Solid(#b0b0b0ff)
+behind text 36,111.1 324x1 Solid(#b0b0b0ff)
+behind text 36,78.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,78.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,78.1 1x34 Solid(#b0b0b0ff)
+behind text 360,78.1 1x34 Solid(#b0b0b0ff)
+behind text 359,78.1 1x34 Solid(#b0b0b0ff)
+behind text 36,145.1 324x1 Solid(#b0b0b0ff)
+behind text 36,112.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,112.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,112.1 1x34 Solid(#b0b0b0ff)
+behind text 360,112.1 1x34 Solid(#b0b0b0ff)
+behind text 359,112.1 1x34 Solid(#b0b0b0ff)
+behind text 36,655.1 324x1 Solid(#b0b0b0ff)
+behind text 36,146.1 1x510 Solid(#b0b0b0ff)
+behind text 171.46,146.1 1x510 Solid(#b0b0b0ff)
+behind text 287.05,146.1 1x510 Solid(#b0b0b0ff)
+behind text 360,146.1 1x510 Solid(#b0b0b0ff)
+behind text 359,146.1 1x510 Solid(#b0b0b0ff)
+behind text 36,689.1 324x1 Solid(#b0b0b0ff)
+behind text 36,656.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,656.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,656.1 1x34 Solid(#b0b0b0ff)
+behind text 360,656.1 1x34 Solid(#b0b0b0ff)
+behind text 359,656.1 1x34 Solid(#b0b0b0ff)
+behind text 40,718.15 3x28.05 Solid(#b0b0b0ff)
+behind text 40,746.2 3x28.05 Solid(#b0b0b0ff)
+behind text 40,774.25 3x28.05 Solid(#b0b0b0ff)
+caret 36,23.65 2x17 Solid(#1f1f1fff)
+picture elements 0
+table 9..262 36,78.1 324x612
+  column 36,78.1 135.46x34 Left from 10
+  column 171.46,78.1 115.59x34 Center from 17
+  column 287.05,78.1 72.95x34 Right from 26
+  row 0 36,78.1 324x34 from [10, 17, 26]
+  row 1 36,112.1 324x34 from [62, 66, 105]
+  row 2 36,146.1 324x510 from [111, 238, 247]
+  row 3 36,656.1 324x34 from [254, 256, 260]
+pointer IBeam 0,0 396x918.5
+
+== caret at "share of the width"
+frame line height 28.05 total 918.42 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 318 moved above 0
+row 0 bytes 0..7 at 36,16 high 28.05 "Before." 17px wide 71.4 [7 prose 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..34 at 36,78.1 high 34 map 9..34 0..25=9..34
+  cell 10..16 inner 11..15 box 36,78.1 135.46x34 text at 48,78.1
+    at 48,78.1 high 34 "Left" 16.15px wide 38.76 [4 prose 400] [4 #2e2e2eff] map 11..15 0..4=11..15
+  cell 17..25 inner 18..24 box 171.46,78.1 115.59x34 text at 200.19,78.1
+    at 200.19,78.1 high 34 "Centre" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 18..24 0..6=18..24
+  cell 26..33 inner 27..32 box 287.05,78.1 72.95x34 text at 299.55,78.1
+    at 299.55,78.1 high 34 "Right" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 27..32 0..5=27..32
+row 4 bytes 61..109 at 36,112.1 high 34 map 61..109 0..48=61..109
+  links from 61 [(LineRange { start: 16, end: 20 }, "https://example.com")]
+  cell 62..65 inner 63..64 box 36,112.1 135.46x34 text at 48,112.1
+    at 48,112.1 high 34 "a" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 63..64 0..1=63..64
+  cell 66..104 inner 67..103 box 171.46,112.1 115.59x34 text at 183.71,112.1
+    at 183.71,112.1 high 34 "bold link" 16.15px wide 91.09 [4 prose 700] [1 prose 400] [4 prose 400] [4 #1f1f1fff, 1 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 67..103 0..4=69..73 4..5=75..76 5..9=77..81
+  cell 105..108 inner 106..107 box 287.05,112.1 72.95x34 text at 338.31,112.1
+    at 338.31,112.1 high 34 "1" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 106..107 0..1=106..107
+row 5 bytes 110..252 at 36,146.1 high 510 map 110..252 0..142=110..252
+  cell 111..237 inner 112..236 box 36,146.1 135.46x510 text at 48,146.1
+    at 48,146.1 high 34 "a much" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 112..118 0..6=112..118
+    at 48,180.1 high 34 "longer" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 118..125 0..6=119..125
+    at 48,214.1 high 34 "cell that" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 125..135 0..9=126..135
+    at 48,248.1 high 34 "has to" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 135..142 0..6=136..142
+    at 48,282.1 high 34 "wrap onto" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 142..152 0..9=143..152
+    at 48,316.1 high 34 "several" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 152..160 0..7=153..160
+    at 48,350.1 high 34 "lines" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 160..166 0..5=161..166
+    at 48,384.1 high 34 "because" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 166..174 0..7=167..174
+    at 48,418.1 high 34 "the column" 16.15px wide 96.9 [10 prose 400] [10 #2e2e2eff] map 174..185 0..10=175..185
+    at 48,452.1 high 34 "can only" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 185..194 0..8=186..194
+    at 48,486.1 high 34 "take its" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 194..203 0..8=195..203
+    at 48,520.1 high 34 "share of" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 203..212 0..8=204..212
+    at 48,554.1 high 34 "the width" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 212..222 0..9=213..222
+    at 48,588.1 high 34 "of the" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 222..229 0..6=223..229
+    at 48,622.1 high 34 "window" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 229..236 0..6=230..236
+  cell 238..246 inner 239..245 box 171.46,146.1 115.59x510 text at 211.82,146.1
+    at 211.82,146.1 high 34 "code" 16.15px wide 34.88 [4 code 400] [4 #2e2e2eff on Some(#dedddbff)] map 239..245 0..4=240..244
+  cell 247..251 inner 248..250 box 287.05,146.1 72.95x510 text at 328.62,146.1
+    at 328.62,146.1 high 34 "22" 16.15px wide 19.38 [2 prose 400] [2 #2e2e2eff] map 248..250 0..2=248..250
+row 6 bytes 253..262 at 36,656.1 high 34 map 253..262 0..9=253..262
+  cell 254..255 inner 255..255 box 36,656.1 135.46x34 text at 48,656.1
+    at 48,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 255..255 0..0=255..255
+  cell 256..259 inner 257..258 box 171.46,656.1 115.59x34 text at 224.41,656.1
+    at 224.41,656.1 high 34 "x" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 257..258 0..1=257..258
+  cell 260..261 inner 261..261 box 287.05,656.1 72.95x34 text at 348,656.1
+    at 348,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 261..261 0..0=261..261
+row 7 bytes 263..263 at 36,690.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 263..263 0..0=263..263
+row 8 bytes 264..280 at 52,718.15 high 28.05 "| in | quote |" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 264..280 0..14=266..280
+row 9 bytes 281..297 at 52,746.2 high 28.05 "|----|-------|" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 281..297 0..14=283..297
+row 10 bytes 298..309 at 52,774.25 high 28.05 "| y | z |" 17px wide 91.8 [9 prose 400 italic] [9 #5e5e5eff] map 298..309 0..9=300..309
+row 11 bytes 310..310 at 36,802.3 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+row 12 bytes 311..317 at 36,830.35 high 28.05 "After." 17px wide 61.2 [6 prose 400] [6 #2e2e2eff] map 311..317 0..6=311..317
+row 13 bytes 318..318 at 36,858.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 318..318 0..0=318..318
+behind text 36,78.1 324x1 Solid(#b0b0b0ff)
+behind text 36,111.1 324x1 Solid(#b0b0b0ff)
+behind text 36,78.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,78.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,78.1 1x34 Solid(#b0b0b0ff)
+behind text 360,78.1 1x34 Solid(#b0b0b0ff)
+behind text 359,78.1 1x34 Solid(#b0b0b0ff)
+behind text 36,145.1 324x1 Solid(#b0b0b0ff)
+behind text 36,112.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,112.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,112.1 1x34 Solid(#b0b0b0ff)
+behind text 360,112.1 1x34 Solid(#b0b0b0ff)
+behind text 359,112.1 1x34 Solid(#b0b0b0ff)
+behind text 36,655.1 324x1 Solid(#b0b0b0ff)
+behind text 36,146.1 1x510 Solid(#b0b0b0ff)
+behind text 171.46,146.1 1x510 Solid(#b0b0b0ff)
+behind text 287.05,146.1 1x510 Solid(#b0b0b0ff)
+behind text 360,146.1 1x510 Solid(#b0b0b0ff)
+behind text 359,146.1 1x510 Solid(#b0b0b0ff)
+behind text 36,689.1 324x1 Solid(#b0b0b0ff)
+behind text 36,656.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,656.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,656.1 1x34 Solid(#b0b0b0ff)
+behind text 360,656.1 1x34 Solid(#b0b0b0ff)
+behind text 359,656.1 1x34 Solid(#b0b0b0ff)
+behind text 40,718.15 3x28.05 Solid(#b0b0b0ff)
+behind text 40,746.2 3x28.05 Solid(#b0b0b0ff)
+behind text 40,774.25 3x28.05 Solid(#b0b0b0ff)
+caret 48,531.04 2x16.15 Solid(#1f1f1fff)
+picture elements 0
+table 9..262 36,78.1 324x612
+  column 36,78.1 135.46x34 Left from 10
+  column 171.46,78.1 115.59x34 Center from 17
+  column 287.05,78.1 72.95x34 Right from 26
+  row 0 36,78.1 324x34 from [10, 17, 26]
+  row 1 36,112.1 324x34 from [62, 66, 105]
+  row 2 36,146.1 324x510 from [111, 238, 247]
+  row 3 36,656.1 324x34 from [254, 256, 260]
+pointer IBeam 0,0 396x918.5
+
+== caret at "| | x"
+frame line height 28.05 total 918.42 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 318 moved above 0
+row 0 bytes 0..7 at 36,16 high 28.05 "Before." 17px wide 71.4 [7 prose 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..34 at 36,78.1 high 34 map 9..34 0..25=9..34
+  cell 10..16 inner 11..15 box 36,78.1 135.46x34 text at 48,78.1
+    at 48,78.1 high 34 "Left" 16.15px wide 38.76 [4 prose 400] [4 #2e2e2eff] map 11..15 0..4=11..15
+  cell 17..25 inner 18..24 box 171.46,78.1 115.59x34 text at 200.19,78.1
+    at 200.19,78.1 high 34 "Centre" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 18..24 0..6=18..24
+  cell 26..33 inner 27..32 box 287.05,78.1 72.95x34 text at 299.55,78.1
+    at 299.55,78.1 high 34 "Right" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 27..32 0..5=27..32
+row 4 bytes 61..109 at 36,112.1 high 34 map 61..109 0..48=61..109
+  links from 61 [(LineRange { start: 16, end: 20 }, "https://example.com")]
+  cell 62..65 inner 63..64 box 36,112.1 135.46x34 text at 48,112.1
+    at 48,112.1 high 34 "a" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 63..64 0..1=63..64
+  cell 66..104 inner 67..103 box 171.46,112.1 115.59x34 text at 183.71,112.1
+    at 183.71,112.1 high 34 "bold link" 16.15px wide 91.09 [4 prose 700] [1 prose 400] [4 prose 400] [4 #1f1f1fff, 1 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 67..103 0..4=69..73 4..5=75..76 5..9=77..81
+  cell 105..108 inner 106..107 box 287.05,112.1 72.95x34 text at 338.31,112.1
+    at 338.31,112.1 high 34 "1" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 106..107 0..1=106..107
+row 5 bytes 110..252 at 36,146.1 high 510 map 110..252 0..142=110..252
+  cell 111..237 inner 112..236 box 36,146.1 135.46x510 text at 48,146.1
+    at 48,146.1 high 34 "a much" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 112..118 0..6=112..118
+    at 48,180.1 high 34 "longer" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 118..125 0..6=119..125
+    at 48,214.1 high 34 "cell that" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 125..135 0..9=126..135
+    at 48,248.1 high 34 "has to" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 135..142 0..6=136..142
+    at 48,282.1 high 34 "wrap onto" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 142..152 0..9=143..152
+    at 48,316.1 high 34 "several" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 152..160 0..7=153..160
+    at 48,350.1 high 34 "lines" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 160..166 0..5=161..166
+    at 48,384.1 high 34 "because" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 166..174 0..7=167..174
+    at 48,418.1 high 34 "the column" 16.15px wide 96.9 [10 prose 400] [10 #2e2e2eff] map 174..185 0..10=175..185
+    at 48,452.1 high 34 "can only" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 185..194 0..8=186..194
+    at 48,486.1 high 34 "take its" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 194..203 0..8=195..203
+    at 48,520.1 high 34 "share of" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 203..212 0..8=204..212
+    at 48,554.1 high 34 "the width" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 212..222 0..9=213..222
+    at 48,588.1 high 34 "of the" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 222..229 0..6=223..229
+    at 48,622.1 high 34 "window" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 229..236 0..6=230..236
+  cell 238..246 inner 239..245 box 171.46,146.1 115.59x510 text at 211.82,146.1
+    at 211.82,146.1 high 34 "code" 16.15px wide 34.88 [4 code 400] [4 #2e2e2eff on Some(#dedddbff)] map 239..245 0..4=240..244
+  cell 247..251 inner 248..250 box 287.05,146.1 72.95x510 text at 328.62,146.1
+    at 328.62,146.1 high 34 "22" 16.15px wide 19.38 [2 prose 400] [2 #2e2e2eff] map 248..250 0..2=248..250
+row 6 bytes 253..262 at 36,656.1 high 34 map 253..262 0..9=253..262
+  cell 254..255 inner 255..255 box 36,656.1 135.46x34 text at 48,656.1
+    at 48,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 255..255 0..0=255..255
+  cell 256..259 inner 257..258 box 171.46,656.1 115.59x34 text at 224.41,656.1
+    at 224.41,656.1 high 34 "x" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 257..258 0..1=257..258
+  cell 260..261 inner 261..261 box 287.05,656.1 72.95x34 text at 348,656.1
+    at 348,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 261..261 0..0=261..261
+row 7 bytes 263..263 at 36,690.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 263..263 0..0=263..263
+row 8 bytes 264..280 at 52,718.15 high 28.05 "| in | quote |" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 264..280 0..14=266..280
+row 9 bytes 281..297 at 52,746.2 high 28.05 "|----|-------|" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 281..297 0..14=283..297
+row 10 bytes 298..309 at 52,774.25 high 28.05 "| y | z |" 17px wide 91.8 [9 prose 400 italic] [9 #5e5e5eff] map 298..309 0..9=300..309
+row 11 bytes 310..310 at 36,802.3 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+row 12 bytes 311..317 at 36,830.35 high 28.05 "After." 17px wide 61.2 [6 prose 400] [6 #2e2e2eff] map 311..317 0..6=311..317
+row 13 bytes 318..318 at 36,858.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 318..318 0..0=318..318
+behind text 36,78.1 324x1 Solid(#b0b0b0ff)
+behind text 36,111.1 324x1 Solid(#b0b0b0ff)
+behind text 36,78.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,78.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,78.1 1x34 Solid(#b0b0b0ff)
+behind text 360,78.1 1x34 Solid(#b0b0b0ff)
+behind text 359,78.1 1x34 Solid(#b0b0b0ff)
+behind text 36,145.1 324x1 Solid(#b0b0b0ff)
+behind text 36,112.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,112.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,112.1 1x34 Solid(#b0b0b0ff)
+behind text 360,112.1 1x34 Solid(#b0b0b0ff)
+behind text 359,112.1 1x34 Solid(#b0b0b0ff)
+behind text 36,655.1 324x1 Solid(#b0b0b0ff)
+behind text 36,146.1 1x510 Solid(#b0b0b0ff)
+behind text 171.46,146.1 1x510 Solid(#b0b0b0ff)
+behind text 287.05,146.1 1x510 Solid(#b0b0b0ff)
+behind text 360,146.1 1x510 Solid(#b0b0b0ff)
+behind text 359,146.1 1x510 Solid(#b0b0b0ff)
+behind text 36,689.1 324x1 Solid(#b0b0b0ff)
+behind text 36,656.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,656.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,656.1 1x34 Solid(#b0b0b0ff)
+behind text 360,656.1 1x34 Solid(#b0b0b0ff)
+behind text 359,656.1 1x34 Solid(#b0b0b0ff)
+behind text 40,718.15 3x28.05 Solid(#b0b0b0ff)
+behind text 40,746.2 3x28.05 Solid(#b0b0b0ff)
+behind text 40,774.25 3x28.05 Solid(#b0b0b0ff)
+caret 48,667.04 2x16.15 Solid(#1f1f1fff)
+picture elements 0
+table 9..262 36,78.1 324x612
+  column 36,78.1 135.46x34 Left from 10
+  column 171.46,78.1 115.59x34 Center from 17
+  column 287.05,78.1 72.95x34 Right from 26
+  row 0 36,78.1 324x34 from [10, 17, 26]
+  row 1 36,112.1 324x34 from [62, 66, 105]
+  row 2 36,146.1 324x510 from [111, 238, 247]
+  row 3 36,656.1 324x34 from [254, 256, 260]
+pointer IBeam 0,0 396x918.5
+
+== selected "bold**" to "After."
+frame line height 28.05 total 918.42 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 318 moved above 0
+row 0 bytes 0..7 at 36,16 high 28.05 "Before." 17px wide 71.4 [7 prose 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..34 at 36,78.1 high 34 map 9..34 0..25=9..34
+  cell 10..16 inner 11..15 box 36,78.1 135.46x34 text at 48,78.1
+    at 48,78.1 high 34 "Left" 16.15px wide 38.76 [4 prose 400] [4 #2e2e2eff] map 11..15 0..4=11..15
+  cell 17..25 inner 18..24 box 171.46,78.1 115.59x34 text at 200.19,78.1
+    at 200.19,78.1 high 34 "Centre" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 18..24 0..6=18..24
+  cell 26..33 inner 27..32 box 287.05,78.1 72.95x34 text at 299.55,78.1
+    at 299.55,78.1 high 34 "Right" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 27..32 0..5=27..32
+row 4 bytes 61..109 at 36,112.1 high 34 map 61..109 0..48=61..109
+  links from 61 [(LineRange { start: 16, end: 20 }, "https://example.com")]
+  cell 62..65 inner 63..64 box 36,112.1 135.46x34 text at 48,112.1
+    at 48,112.1 high 34 "a" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 63..64 0..1=63..64
+  cell 66..104 inner 67..103 box 171.46,112.1 115.59x34 text at 183.71,112.1
+    at 183.71,112.1 high 34 "bold link" 16.15px wide 91.09 [4 prose 700] [1 prose 400] [4 prose 400] [4 #1f1f1fff, 1 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 67..103 0..4=69..73 4..5=75..76 5..9=77..81
+  cell 105..108 inner 106..107 box 287.05,112.1 72.95x34 text at 338.31,112.1
+    at 338.31,112.1 high 34 "1" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 106..107 0..1=106..107
+row 5 bytes 110..252 at 36,146.1 high 510 map 110..252 0..142=110..252
+  cell 111..237 inner 112..236 box 36,146.1 135.46x510 text at 48,146.1
+    at 48,146.1 high 34 "a much" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 112..118 0..6=112..118
+    at 48,180.1 high 34 "longer" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 118..125 0..6=119..125
+    at 48,214.1 high 34 "cell that" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 125..135 0..9=126..135
+    at 48,248.1 high 34 "has to" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 135..142 0..6=136..142
+    at 48,282.1 high 34 "wrap onto" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 142..152 0..9=143..152
+    at 48,316.1 high 34 "several" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 152..160 0..7=153..160
+    at 48,350.1 high 34 "lines" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 160..166 0..5=161..166
+    at 48,384.1 high 34 "because" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 166..174 0..7=167..174
+    at 48,418.1 high 34 "the column" 16.15px wide 96.9 [10 prose 400] [10 #2e2e2eff] map 174..185 0..10=175..185
+    at 48,452.1 high 34 "can only" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 185..194 0..8=186..194
+    at 48,486.1 high 34 "take its" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 194..203 0..8=195..203
+    at 48,520.1 high 34 "share of" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 203..212 0..8=204..212
+    at 48,554.1 high 34 "the width" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 212..222 0..9=213..222
+    at 48,588.1 high 34 "of the" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 222..229 0..6=223..229
+    at 48,622.1 high 34 "window" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 229..236 0..6=230..236
+  cell 238..246 inner 239..245 box 171.46,146.1 115.59x510 text at 211.82,146.1
+    at 211.82,146.1 high 34 "code" 16.15px wide 34.88 [4 code 400] [4 #2e2e2eff on Some(#dedddbff)] map 239..245 0..4=240..244
+  cell 247..251 inner 248..250 box 287.05,146.1 72.95x510 text at 328.62,146.1
+    at 328.62,146.1 high 34 "22" 16.15px wide 19.38 [2 prose 400] [2 #2e2e2eff] map 248..250 0..2=248..250
+row 6 bytes 253..262 at 36,656.1 high 34 map 253..262 0..9=253..262
+  cell 254..255 inner 255..255 box 36,656.1 135.46x34 text at 48,656.1
+    at 48,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 255..255 0..0=255..255
+  cell 256..259 inner 257..258 box 171.46,656.1 115.59x34 text at 224.41,656.1
+    at 224.41,656.1 high 34 "x" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 257..258 0..1=257..258
+  cell 260..261 inner 261..261 box 287.05,656.1 72.95x34 text at 348,656.1
+    at 348,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 261..261 0..0=261..261
+row 7 bytes 263..263 at 36,690.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 263..263 0..0=263..263
+row 8 bytes 264..280 at 52,718.15 high 28.05 "| in | quote |" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 264..280 0..14=266..280
+row 9 bytes 281..297 at 52,746.2 high 28.05 "|----|-------|" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 281..297 0..14=283..297
+row 10 bytes 298..309 at 52,774.25 high 28.05 "| y | z |" 17px wide 91.8 [9 prose 400 italic] [9 #5e5e5eff] map 298..309 0..9=300..309
+row 11 bytes 310..310 at 36,802.3 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+row 12 bytes 311..317 at 36,830.35 high 28.05 "After." 17px wide 61.2 [6 prose 400] [6 #2e2e2eff] map 311..317 0..6=311..317
+row 13 bytes 318..318 at 36,858.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 318..318 0..0=318..318
+behind text 36,78.1 324x1 Solid(#b0b0b0ff)
+behind text 36,111.1 324x1 Solid(#b0b0b0ff)
+behind text 36,78.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,78.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,78.1 1x34 Solid(#b0b0b0ff)
+behind text 360,78.1 1x34 Solid(#b0b0b0ff)
+behind text 359,78.1 1x34 Solid(#b0b0b0ff)
+behind text 36,145.1 324x1 Solid(#b0b0b0ff)
+behind text 36,112.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,112.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,112.1 1x34 Solid(#b0b0b0ff)
+behind text 360,112.1 1x34 Solid(#b0b0b0ff)
+behind text 359,112.1 1x34 Solid(#b0b0b0ff)
+behind text 36,655.1 324x1 Solid(#b0b0b0ff)
+behind text 36,146.1 1x510 Solid(#b0b0b0ff)
+behind text 171.46,146.1 1x510 Solid(#b0b0b0ff)
+behind text 287.05,146.1 1x510 Solid(#b0b0b0ff)
+behind text 360,146.1 1x510 Solid(#b0b0b0ff)
+behind text 359,146.1 1x510 Solid(#b0b0b0ff)
+behind text 36,689.1 324x1 Solid(#b0b0b0ff)
+behind text 36,656.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,656.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,656.1 1x34 Solid(#b0b0b0ff)
+behind text 360,656.1 1x34 Solid(#b0b0b0ff)
+behind text 359,656.1 1x34 Solid(#b0b0b0ff)
+behind text 40,718.15 3x28.05 Solid(#b0b0b0ff)
+behind text 40,746.2 3x28.05 Solid(#b0b0b0ff)
+behind text 40,774.25 3x28.05 Solid(#b0b0b0ff)
+over background 183.71,112.1 91.09x34 Solid(#0000002e)
+over background 338.31,112.1 9.69x34 Solid(#0000002e)
+over background 48,146.1 58.14x34 Solid(#0000002e)
+over background 48,180.1 58.14x34 Solid(#0000002e)
+over background 48,214.1 87.21x34 Solid(#0000002e)
+over background 48,248.1 58.14x34 Solid(#0000002e)
+over background 48,282.1 87.21x34 Solid(#0000002e)
+over background 48,316.1 67.83x34 Solid(#0000002e)
+over background 48,350.1 48.45x34 Solid(#0000002e)
+over background 48,384.1 67.83x34 Solid(#0000002e)
+over background 48,418.1 96.9x34 Solid(#0000002e)
+over background 48,452.1 77.52x34 Solid(#0000002e)
+over background 48,486.1 77.52x34 Solid(#0000002e)
+over background 48,520.1 77.52x34 Solid(#0000002e)
+over background 48,554.1 87.21x34 Solid(#0000002e)
+over background 48,588.1 58.14x34 Solid(#0000002e)
+over background 48,622.1 58.14x34 Solid(#0000002e)
+over background 211.82,146.1 34.88x34 Solid(#0000002e)
+over background 328.62,146.1 19.38x34 Solid(#0000002e)
+over background 48,656.1 9.69x34 Solid(#0000002e)
+over background 224.41,656.1 9.69x34 Solid(#0000002e)
+over background 348,656.1 9.69x34 Solid(#0000002e)
+over background 36,690.1 10.2x28.05 Solid(#0000002e)
+over background 52,718.15 142.8x28.05 Solid(#0000002e)
+over background 52,746.2 142.8x28.05 Solid(#0000002e)
+over background 52,774.25 91.8x28.05 Solid(#0000002e)
+over background 36,802.3 10.2x28.05 Solid(#0000002e)
+picture elements 0
+table 9..262 36,78.1 324x612
+  column 36,78.1 135.46x34 Left from 10
+  column 171.46,78.1 115.59x34 Center from 17
+  column 287.05,78.1 72.95x34 Right from 26
+  row 0 36,78.1 324x34 from [10, 17, 26]
+  row 1 36,112.1 324x34 from [62, 66, 105]
+  row 2 36,146.1 324x510 from [111, 238, 247]
+  row 3 36,656.1 324x34 from [254, 256, 260]
+pointer IBeam 0,0 396x918.5
+
+== marked text in a cell
+frame line height 28.05 total 918.42 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 318 moved above 0
+row 0 bytes 0..7 at 36,16 high 28.05 "Before." 17px wide 71.4 [7 prose 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..34 at 36,78.1 high 34 map 9..34 0..25=9..34
+  cell 10..16 inner 11..15 box 36,78.1 135.46x34 text at 48,78.1
+    at 48,78.1 high 34 "Left" 16.15px wide 38.76 [4 prose 400] [4 #2e2e2eff] map 11..15 0..4=11..15
+  cell 17..25 inner 18..24 box 171.46,78.1 115.59x34 text at 200.19,78.1
+    at 200.19,78.1 high 34 "Centre" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 18..24 0..6=18..24
+  cell 26..33 inner 27..32 box 287.05,78.1 72.95x34 text at 299.55,78.1
+    at 299.55,78.1 high 34 "Right" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 27..32 0..5=27..32
+row 4 bytes 61..109 at 36,112.1 high 34 map 61..109 0..48=61..109
+  links from 61 [(LineRange { start: 16, end: 20 }, "https://example.com")]
+  cell 62..65 inner 63..64 box 36,112.1 135.46x34 text at 48,112.1
+    at 48,112.1 high 34 "a" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 63..64 0..1=63..64
+  cell 66..104 inner 67..103 box 171.46,112.1 115.59x34 text at 183.71,112.1
+    at 183.71,112.1 high 34 "bold link" 16.15px wide 91.09 [4 prose 700] [1 prose 400] [4 prose 400] [4 #1f1f1fff, 1 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 67..103 0..4=69..73 4..5=75..76 5..9=77..81
+  cell 105..108 inner 106..107 box 287.05,112.1 72.95x34 text at 338.31,112.1
+    at 338.31,112.1 high 34 "1" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 106..107 0..1=106..107
+row 5 bytes 110..252 at 36,146.1 high 510 map 110..252 0..142=110..252
+  cell 111..237 inner 112..236 box 36,146.1 135.46x510 text at 48,146.1
+    at 48,146.1 high 34 "a much" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 112..118 0..6=112..118
+    at 48,180.1 high 34 "longer" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 118..125 0..6=119..125
+    at 48,214.1 high 34 "cell that" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 125..135 0..9=126..135
+    at 48,248.1 high 34 "has to" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 135..142 0..6=136..142
+    at 48,282.1 high 34 "wrap onto" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 142..152 0..9=143..152
+    at 48,316.1 high 34 "several" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false)] map 152..160 0..7=153..160
+    at 48,350.1 high 34 "lines" 16.15px wide 48.45 [5 prose 400] [5 #2e2e2eff] map 160..166 0..5=161..166
+    at 48,384.1 high 34 "because" 16.15px wide 67.83 [7 prose 400] [7 #2e2e2eff] map 166..174 0..7=167..174
+    at 48,418.1 high 34 "the column" 16.15px wide 96.9 [10 prose 400] [10 #2e2e2eff] map 174..185 0..10=175..185
+    at 48,452.1 high 34 "can only" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 185..194 0..8=186..194
+    at 48,486.1 high 34 "take its" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 194..203 0..8=195..203
+    at 48,520.1 high 34 "share of" 16.15px wide 77.52 [8 prose 400] [8 #2e2e2eff] map 203..212 0..8=204..212
+    at 48,554.1 high 34 "the width" 16.15px wide 87.21 [9 prose 400] [9 #2e2e2eff] map 212..222 0..9=213..222
+    at 48,588.1 high 34 "of the" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 222..229 0..6=223..229
+    at 48,622.1 high 34 "window" 16.15px wide 58.14 [6 prose 400] [6 #2e2e2eff] map 229..236 0..6=230..236
+  cell 238..246 inner 239..245 box 171.46,146.1 115.59x510 text at 211.82,146.1
+    at 211.82,146.1 high 34 "code" 16.15px wide 34.88 [4 code 400] [4 #2e2e2eff on Some(#dedddbff)] map 239..245 0..4=240..244
+  cell 247..251 inner 248..250 box 287.05,146.1 72.95x510 text at 328.62,146.1
+    at 328.62,146.1 high 34 "22" 16.15px wide 19.38 [2 prose 400] [2 #2e2e2eff] map 248..250 0..2=248..250
+row 6 bytes 253..262 at 36,656.1 high 34 map 253..262 0..9=253..262
+  cell 254..255 inner 255..255 box 36,656.1 135.46x34 text at 48,656.1
+    at 48,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 255..255 0..0=255..255
+  cell 256..259 inner 257..258 box 171.46,656.1 115.59x34 text at 224.41,656.1
+    at 224.41,656.1 high 34 "x" 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 257..258 0..1=257..258
+  cell 260..261 inner 261..261 box 287.05,656.1 72.95x34 text at 348,656.1
+    at 348,656.1 high 34 " " 16.15px wide 9.69 [1 prose 400] [1 #2e2e2eff] map 261..261 0..0=261..261
+row 7 bytes 263..263 at 36,690.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 263..263 0..0=263..263
+row 8 bytes 264..280 at 52,718.15 high 28.05 "| in | quote |" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 264..280 0..14=266..280
+row 9 bytes 281..297 at 52,746.2 high 28.05 "|----|-------|" 17px wide 142.8 [14 prose 400 italic] [14 #5e5e5eff] map 281..297 0..14=283..297
+row 10 bytes 298..309 at 52,774.25 high 28.05 "| y | z |" 17px wide 91.8 [9 prose 400 italic] [9 #5e5e5eff] map 298..309 0..9=300..309
+row 11 bytes 310..310 at 36,802.3 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+row 12 bytes 311..317 at 36,830.35 high 28.05 "After." 17px wide 61.2 [6 prose 400] [6 #2e2e2eff] map 311..317 0..6=311..317
+row 13 bytes 318..318 at 36,858.4 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 318..318 0..0=318..318
+behind text 36,78.1 324x1 Solid(#b0b0b0ff)
+behind text 36,111.1 324x1 Solid(#b0b0b0ff)
+behind text 36,78.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,78.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,78.1 1x34 Solid(#b0b0b0ff)
+behind text 360,78.1 1x34 Solid(#b0b0b0ff)
+behind text 359,78.1 1x34 Solid(#b0b0b0ff)
+behind text 36,145.1 324x1 Solid(#b0b0b0ff)
+behind text 36,112.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,112.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,112.1 1x34 Solid(#b0b0b0ff)
+behind text 360,112.1 1x34 Solid(#b0b0b0ff)
+behind text 359,112.1 1x34 Solid(#b0b0b0ff)
+behind text 36,655.1 324x1 Solid(#b0b0b0ff)
+behind text 36,146.1 1x510 Solid(#b0b0b0ff)
+behind text 171.46,146.1 1x510 Solid(#b0b0b0ff)
+behind text 287.05,146.1 1x510 Solid(#b0b0b0ff)
+behind text 360,146.1 1x510 Solid(#b0b0b0ff)
+behind text 359,146.1 1x510 Solid(#b0b0b0ff)
+behind text 36,689.1 324x1 Solid(#b0b0b0ff)
+behind text 36,656.1 1x34 Solid(#b0b0b0ff)
+behind text 171.46,656.1 1x34 Solid(#b0b0b0ff)
+behind text 287.05,656.1 1x34 Solid(#b0b0b0ff)
+behind text 360,656.1 1x34 Solid(#b0b0b0ff)
+behind text 359,656.1 1x34 Solid(#b0b0b0ff)
+behind text 40,718.15 3x28.05 Solid(#b0b0b0ff)
+behind text 40,746.2 3x28.05 Solid(#b0b0b0ff)
+behind text 40,774.25 3x28.05 Solid(#b0b0b0ff)
+caret 48,361.04 2x16.15 Solid(#1f1f1fff)
+picture elements 0
+table 9..262 36,78.1 324x612
+  column 36,78.1 135.46x34 Left from 10
+  column 171.46,78.1 115.59x34 Center from 17
+  column 287.05,78.1 72.95x34 Right from 26
+  row 0 36,78.1 324x34 from [10, 17, 26]
+  row 1 36,112.1 324x34 from [62, 66, 105]
+  row 2 36,146.1 324x510 from [111, 238, 247]
+  row 3 36,656.1 324x34 from [254, 256, 260]
+pointer IBeam 0,0 396x918.5
+
+== narrow note, table off the end
+frame line height 56.1 total 3720.86 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 318 moved above 0
+row 0 bytes 0..7 at 36,16 high 56.1 "Before." 34px wide 142.8 [7 prose 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,72.1 high 56.1 " " 34px wide 20.4 [1 prose 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..34 at 36,134.2 high 132.6 map 9..34 0..25=9..34
+  cell 10..16 inner 11..15 box 36,134.2 108x132.6 text at 48,134.2
+    at 48,134.2 high 66.3 "Left" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 11..15 0..4=11..15
+  cell 17..25 inner 18..24 box 144,134.2 108x132.6 text at 159.24,134.2
+    at 159.24,134.2 high 66.3 "Cent" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 18..22 0..4=18..22
+    at 178.62,200.5 high 66.3 "re" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 22..24 0..2=22..24
+  cell 26..33 inner 27..32 box 252,134.2 108x132.6 text at 270.48,134.2
+    at 270.48,134.2 high 66.3 "Righ" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 27..31 0..4=27..31
+    at 328.62,200.5 high 66.3 "t" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 31..32 0..1=31..32
+row 4 bytes 61..109 at 36,266.8 high 198.9 map 61..109 0..48=61..109
+  links from 61 [(LineRange { start: 16, end: 20 }, "https://example.com")]
+  cell 62..65 inner 63..64 box 36,266.8 108x198.9 text at 48,266.8
+    at 48,266.8 high 66.3 "a" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 63..64 0..1=63..64
+  cell 66..104 inner 67..103 box 144,266.8 108x198.9 text at 166.02,266.8
+    at 166.02,266.8 high 66.3 "bol" 32.3px wide 63.95 [3 prose 700] [3 #1f1f1fff] map 67..72 0..3=69..72
+    at 187.34,333.1 high 66.3 "d" 32.3px wide 21.32 [1 prose 700] [1 #1f1f1fff] map 72..73 0..1=72..73
+    at 159.24,399.4 high 66.3 "link" 32.3px wide 77.52 [4 prose 400] [4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 73..103 0..4=77..81
+  cell 105..108 inner 106..107 box 252,266.8 108x198.9 text at 328.62,266.8
+    at 328.62,266.8 high 66.3 "1" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 106..107 0..1=106..107
+row 5 bytes 110..252 at 36,465.7 high 2652 map 110..252 0..142=110..252
+  cell 111..237 inner 112..236 box 36,465.7 108x2652 text at 48,465.7
+    at 48,465.7 high 66.3 "a" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 112..113 0..1=112..113
+    at 48,532 high 66.3 "much" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 113..118 0..4=114..118
+    at 48,598.3 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 118..119 0..1=118..119
+    at 48,664.6 high 66.3 "long" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 119..123 0..4=119..123
+    at 48,730.9 high 66.3 "er" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 123..125 0..2=123..125
+    at 48,797.2 high 66.3 "cell" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 125..130 0..4=126..130
+    at 48,863.5 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 130..131 0..1=130..131
+    at 48,929.8 high 66.3 "that" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 131..135 0..4=131..135
+    at 48,996.1 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 135..136 0..1=135..136
+    at 48,1062.4 high 66.3 "has" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 136..139 0..3=136..139
+    at 48,1128.7 high 66.3 "to" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 139..142 0..2=140..142
+    at 48,1195 high 66.3 "wrap" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 142..147 0..4=143..147
+    at 48,1261.3 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 147..148 0..1=147..148
+    at 48,1327.6 high 66.3 "onto" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 148..152 0..4=148..152
+    at 48,1393.9 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 152..153 0..1=152..153
+    at 48,1460.2 high 66.3 "seve" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 153..157 0..4=153..157
+    at 48,1526.5 high 66.3 "ral" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 157..160 0..3=157..160
+    at 48,1592.8 high 66.3 "line" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 160..165 0..4=161..165
+    at 48,1659.1 high 66.3 "s" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 165..166 0..1=165..166
+    at 48,1725.4 high 66.3 "beca" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 166..171 0..4=167..171
+    at 48,1791.7 high 66.3 "use" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 171..174 0..3=171..174
+    at 48,1858 high 66.3 "the" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 174..178 0..3=175..178
+    at 48,1924.3 high 66.3 "colu" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 178..183 0..4=179..183
+    at 48,1990.6 high 66.3 "mn" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 183..185 0..2=183..185
+    at 48,2056.9 high 66.3 "can" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 185..189 0..3=186..189
+    at 48,2123.2 high 66.3 "only" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 189..194 0..4=190..194
+    at 48,2189.5 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 194..195 0..1=194..195
+    at 48,2255.8 high 66.3 "take" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 195..199 0..4=195..199
+    at 48,2322.1 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 199..200 0..1=199..200
+    at 48,2388.4 high 66.3 "its" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 200..203 0..3=200..203
+    at 48,2454.7 high 66.3 "shar" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 203..208 0..4=204..208
+    at 48,2521 high 66.3 "e" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 208..209 0..1=208..209
+    at 48,2587.3 high 66.3 "of" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 209..212 0..2=210..212
+    at 48,2653.6 high 66.3 "the" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 212..216 0..3=213..216
+    at 48,2719.9 high 66.3 "widt" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 216..221 0..4=217..221
+    at 48,2786.2 high 66.3 "h" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 221..222 0..1=221..222
+    at 48,2852.5 high 66.3 "of" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 222..225 0..2=223..225
+    at 48,2918.8 high 66.3 "the" 32.3px wide 58.14 [3 prose 400] [3 #2e2e2eff] map 225..229 0..3=226..229
+    at 48,2985.1 high 66.3 "wind" 32.3px wide 77.52 [4 prose 400] [4 #2e2e2eff] map 229..234 0..4=230..234
+    at 48,3051.4 high 66.3 "ow" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 234..236 0..2=234..236
+  cell 238..246 inner 239..245 box 144,465.7 108x2652 text at 163.12,465.7
+    at 163.12,465.7 high 66.3 "code" 32.3px wide 69.77 [4 code 400] [4 #2e2e2eff on Some(#dedddbff)] map 239..245 0..4=240..244
+  cell 247..251 inner 248..250 box 252,465.7 108x2652 text at 309.24,465.7
+    at 309.24,465.7 high 66.3 "22" 32.3px wide 38.76 [2 prose 400] [2 #2e2e2eff] map 248..250 0..2=248..250
+row 6 bytes 253..262 at 36,3117.7 high 66.3 map 253..262 0..9=253..262
+  cell 254..255 inner 255..255 box 36,3117.7 108x66.3 text at 48,3117.7
+    at 48,3117.7 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 255..255 0..0=255..255
+  cell 256..259 inner 257..258 box 144,3117.7 108x66.3 text at 188.31,3117.7
+    at 188.31,3117.7 high 66.3 "x" 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 257..258 0..1=257..258
+  cell 260..261 inner 261..261 box 252,3117.7 108x66.3 text at 348,3117.7
+    at 348,3117.7 high 66.3 " " 32.3px wide 19.38 [1 prose 400] [1 #2e2e2eff] map 261..261 0..0=261..261
+row 7 bytes 263..263 at 36,3184 high 56.1 " " 34px wide 20.4 [1 prose 400] [1 #2e2e2eff] map 263..263 0..0=263..263
+behind text 36,134.2 324x1 Solid(#b0b0b0ff)
+behind text 36,265.8 324x1 Solid(#b0b0b0ff)
+behind text 36,134.2 1x132.6 Solid(#b0b0b0ff)
+behind text 144,134.2 1x132.6 Solid(#b0b0b0ff)
+behind text 252,134.2 1x132.6 Solid(#b0b0b0ff)
+behind text 360,134.2 1x132.6 Solid(#b0b0b0ff)
+behind text 359,134.2 1x132.6 Solid(#b0b0b0ff)
+behind text 36,464.7 324x1 Solid(#b0b0b0ff)
+behind text 36,266.8 1x198.9 Solid(#b0b0b0ff)
+behind text 144,266.8 1x198.9 Solid(#b0b0b0ff)
+behind text 252,266.8 1x198.9 Solid(#b0b0b0ff)
+behind text 360,266.8 1x198.9 Solid(#b0b0b0ff)
+behind text 359,266.8 1x198.9 Solid(#b0b0b0ff)
+behind text 36,3116.7 324x1 Solid(#b0b0b0ff)
+behind text 36,465.7 1x2652 Solid(#b0b0b0ff)
+behind text 144,465.7 1x2652 Solid(#b0b0b0ff)
+behind text 252,465.7 1x2652 Solid(#b0b0b0ff)
+behind text 360,465.7 1x2652 Solid(#b0b0b0ff)
+behind text 359,465.7 1x2652 Solid(#b0b0b0ff)
+behind text 36,3183 324x1 Solid(#b0b0b0ff)
+behind text 36,3117.7 1x66.3 Solid(#b0b0b0ff)
+behind text 144,3117.7 1x66.3 Solid(#b0b0b0ff)
+behind text 252,3117.7 1x66.3 Solid(#b0b0b0ff)
+behind text 360,3117.7 1x66.3 Solid(#b0b0b0ff)
+behind text 359,3117.7 1x66.3 Solid(#b0b0b0ff)
+caret 48,1613.84 2x32.3 Solid(#1f1f1fff)
+picture elements 0
+table 9..262 36,134.2 324x3049.8
+  column 36,134.2 108x132.6 Left from 10
+  column 144,134.2 108x132.6 Center from 17
+  column 252,134.2 108x132.6 Right from 26
+  row 0 36,134.2 324x132.6 from [10, 17, 26]
+  row 1 36,266.8 324x198.9 from [62, 66, 105]
+  row 2 36,465.7 324x2652 from [111, 238, 247]
+  row 3 36,3117.7 324x66.3 from [254, 256, 260]
+pointer IBeam 0,0 396x3721
+

@@ -14,6 +14,18 @@ cargo run --release
 
 `libxkbcommon-x11-dev` is required at link time. It provides the unversioned `libxkbcommon-x11.so`.
 
+## Checking a refactor
+
+Two checks show that moving code around changed nothing a user would notice.
+
+- **What the editor draws.** `cargo test` compares sample notes, in both views, with the records in `src/frame_records/` (on Linux only). When a change is meant to look different, write the records again and read their diff before committing it:
+
+  ```bash
+  UPDATE_FRAME_RECORDS=1 cargo test frame_record
+  ```
+
+- **Speed.** `scripts/speed-check.sh` builds `origin/main` and your branch in release mode and runs the same benchmarks on both in turn. It exits with 1 when something got slower. It needs Python 3. For the whole app in a real window, also compare `litemark --speed-test` from both release builds.
+
 ## Runtime requirements (Linux)
 
 - A GPU with a Vulkan driver (`libvulkan1`), or else one with OpenGL ES (`libegl1`).
