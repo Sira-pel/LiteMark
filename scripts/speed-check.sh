@@ -5,21 +5,23 @@
 #   scripts/speed-check.sh [base]      base is origin/main unless given
 #
 # Both are built in release mode and take turns, because one computer's speed
-# drifts from minute to minute. For each timing it prints the median and the
-# slowest round of each side. A timing fails when this branch's median is
-# more than 5 % slower than the base's slowest round. Exit code 1 then.
+# drifts from second to second. For each timing it compares the time that the
+# fastest quarter of the rounds stayed under: other programs only ever make a
+# round slower, so the fast rounds show the code's own speed. A timing fails
+# when the branch is more than 5 % slower there. Exit code 1 then; run it again
+# before believing a small difference.
 #
-# ROUNDS=8 runs more rounds (default 4). Close other programs first. The
-# timings come from tests that draw without a real window; for the whole app,
-# run `litemark --speed-test` from both release builds as well.
+# ROUNDS=80 runs more rounds (default 40, at least 8). The timings come from
+# tests that draw without a real window; for the whole app, run
+# `litemark --speed-test` from both release builds as well.
 set -euo pipefail
 
 root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 cd "$root"
 base="$(git rev-parse --verify "${1:-origin/main}^{commit}")"
-rounds="${ROUNDS:-4}"
-if ! [[ "$rounds" =~ ^[1-9][0-9]*$ ]]; then
-  echo "ROUNDS must be a whole number above 0" >&2
+rounds="${ROUNDS:-40}"
+if ! [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || ((rounds < 8)); then
+  echo "ROUNDS must be a whole number, 8 or more" >&2
   exit 2
 fi
 
@@ -84,8 +86,8 @@ measure() {
 
 : >"$work/base.log"
 : >"$work/branch.log"
+echo "measuring, $rounds rounds of each..."
 for ((round = 1; round <= rounds; round++)); do
-  echo "round $round of $rounds"
   # Whichever goes first finds a cooler processor, so they swap.
   if ((round % 2)); then
     measure "$base_bin" "$work/base.log"
@@ -98,9 +100,9 @@ done
 
 python3 -I - "$work/base.log" "$work/branch.log" <<'PYTHON'
 import re, sys
-from statistics import median
+from statistics import quantiles
 
-# How much slower than the base's slowest round still counts as noise.
+# Runs of the same code on both sides differed by up to 3.3 %.
 MARGIN = 1.05
 UNITS = {"ns": 1e-6, "µs": 1e-3, "ms": 1.0, "s": 1000.0}
 TIME = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(ns|µs|ms|s)\b")
@@ -110,6 +112,8 @@ def timings(path):
     """Every timing the benchmarks printed, in ms, by what it measures."""
     found = {}
     for line in open(path, encoding="utf-8"):
+        if line.startswith("test result:"):
+            continue
         line = re.sub(r"^test \S+ \.\.\. ", "", line.strip())
         line = re.sub(r" \(total [^)]*\)", "", line)
         end = 0
@@ -136,20 +140,16 @@ if not base or base.keys() != branch.keys():
     sys.exit(2)
 
 width = max(map(len, base))
-print(f"\n{'':{width}}  {'base median / slowest':>23}  {'branch median / slowest':>23}  change")
-slower = []
-for name, old in base.items():
-    new = branch[name]
-    bad = median(new) > max(old) * MARGIN
-    if bad:
-        slower.append(name)
+print(f"\n{'':{width}}  {'base':>9}  {'branch':>9}  change")
+slower = 0
+for name in base:
+    old, new = (quantiles(side[name])[0] for side in (base, branch))
+    bad = new > old * MARGIN
+    slower += bad
     print(
-        f"{name:{width}}  {show(median(old)):>11}/{show(max(old)):>11}"
-        f"  {show(median(new)):>11}/{show(max(new)):>11}"
-        f"  {median(new) / median(old) - 1:+6.1%}{'  SLOWER' if bad else ''}"
+        f"{name:{width}}  {show(old):>9}  {show(new):>9}"
+        f"  {new / old - 1:+6.1%}{'  SLOWER' if bad else ''}"
     )
-if slower:
-    print(f"\n{len(slower)} of {len(base)} timings are more than 5 % slower than the base's slowest round.")
-    sys.exit(1)
-print(f"\nNone of the {len(base)} timings is more than 5 % slower than the base's slowest round.")
+print(f"\n{slower} of {len(base)} timings are more than 5 % slower.")
+sys.exit(1 if slower else 0)
 PYTHON
