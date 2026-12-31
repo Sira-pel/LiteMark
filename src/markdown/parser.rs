@@ -2616,6 +2616,9 @@ pub struct ParseMeta {
     pub(crate) checkpoints: Vec<(usize, ParseState)>,
     /// Changes whenever the lines change, so caches can tell parses apart.
     pub generation: u64,
+    /// Changes when a link or footnote label starts or stops resolving.
+    /// This can change the displayed text of lines outside the edit.
+    pub(crate) reference_generation: u64,
     /// Number of [`LineKind::TableRow`] lines in the document.
     pub(crate) table_line_count: usize,
     /// Contiguous line-index spans `[start..end)` of each table in `lines`.
@@ -2647,6 +2650,7 @@ impl Default for ParseMeta {
         Self {
             checkpoints: Vec::new(),
             generation: 0,
+            reference_generation: 0,
             table_line_count: 0,
             table_ranges: Vec::new(),
             image_lines: Vec::new(),
@@ -2666,6 +2670,7 @@ impl Clone for ParseMeta {
         Self {
             checkpoints: self.checkpoints.clone(),
             generation: self.generation,
+            reference_generation: self.reference_generation,
             table_line_count: self.table_line_count,
             table_ranges: self.table_ranges.clone(),
             image_lines: self.image_lines.clone(),
@@ -2685,6 +2690,7 @@ impl std::fmt::Debug for ParseMeta {
         f.debug_struct("ParseMeta")
             .field("checkpoints_len", &self.checkpoints.len())
             .field("generation", &self.generation)
+            .field("reference_generation", &self.reference_generation)
             .field("table_line_count", &self.table_line_count)
             .field("table_ranges", &self.table_ranges)
             .field("image_lines", &self.image_lines)
@@ -5265,6 +5271,7 @@ pub fn parse_document(markdown: &str) -> ParsedDocument {
     table_ranges.shrink_to_fit();
     image_lines.shrink_to_fit();
 
+    let generation = next_generation();
     ParsedDocument {
         lines,
         code_blocks,
@@ -5272,7 +5279,8 @@ pub fn parse_document(markdown: &str) -> ParsedDocument {
         table_rows,
         meta: ParseMeta {
             checkpoints,
-            generation: next_generation(),
+            generation,
+            reference_generation: generation,
             table_line_count,
             table_ranges,
             image_lines,
@@ -6047,6 +6055,16 @@ impl ParsedDocument {
                 let (new_links, new_footnotes) =
                     rich::rebuild_ref_maps_from_def_lines(&self.lines, text, &ref_index.def_lines);
                 if new_links != ref_index.links || new_footnotes != ref_index.footnotes {
+                    // A URL edit changes link targets but leaves wrapping and
+                    // table measurements valid if the same labels resolve.
+                    if new_footnotes != ref_index.footnotes
+                        || new_links.len() != ref_index.links.len()
+                        || new_links
+                            .keys()
+                            .any(|key| !ref_index.links.contains_key(key))
+                    {
+                        self.meta.reference_generation = next_generation();
+                    }
                     ref_index.links = new_links;
                     ref_index.footnotes = new_footnotes;
                     clear_inline_cache = true;

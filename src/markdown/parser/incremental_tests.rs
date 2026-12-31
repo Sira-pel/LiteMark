@@ -940,6 +940,25 @@ fn adversarial_unclosed_brackets_and_backticks_stay_linear() {
 }
 
 #[test]
+fn reference_generation_tracks_labels_but_ignores_url_edits() {
+    let mut text = String::from("[a]: https://example.com\n\n[^n]: note\n\n[a] [^n]\n");
+    let mut doc = parse_document(&text);
+    let mut replace = |old: &str, new: &str| {
+        let before = doc.meta.reference_generation;
+        let at = text.find(old).unwrap();
+        let range = at..at + old.len();
+        text.replace_range(range.clone(), new);
+        doc.apply_edit(&text, range, new.len());
+        assert!(doc.meta.last_splice.is_some());
+        doc.meta.reference_generation != before
+    };
+    assert!(!replace("example.com", "new.example.org"));
+    assert!(replace("[a]:", "[b]:"));
+    assert!(replace("[^n]:", "[^m]:"));
+    assert!(!replace("note", "longer note"));
+}
+
+#[test]
 fn incremental_cascading_ref_defs_and_fence_edits_match_full_parse() {
     // Cascading adjacent link reference definitions toggled by line 0.
     let mut text = String::from(
