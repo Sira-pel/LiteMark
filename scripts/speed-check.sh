@@ -38,8 +38,9 @@ if [[ -e "$tree/.git" && "$(git_dir "$tree")" == "$(git_dir "$root")" ]]; then
   git -C "$tree" checkout --quiet --detach --force "$base"
 else
   rm -rf "$root/target/speed-check/base"
-  git worktree prune
-  git worktree add --quiet --detach "$tree" "$base"
+  # Replace a stale registration for this path only. Other worktrees may
+  # be temporarily unavailable, for example on an unmounted drive.
+  git worktree add --quiet --force --detach "$tree" "$base"
 fi
 
 benches=(
