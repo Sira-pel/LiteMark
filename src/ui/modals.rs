@@ -1,4 +1,4 @@
-use super::primitives::{kbd_badge, render_icon};
+use super::primitives::{raw_kbd_badge, render_icon};
 use crate::model::{
     PdfExportSettings, PdfFontSize, PdfMargins, PdfOrientation, PdfPageSize, PdfTheme,
 };
@@ -226,7 +226,7 @@ where
                                             .text_color(theme.text_muted)
                                             .child(desc),
                                     )
-                                    .child(kbd_badge(&key, theme))
+                                    .child(raw_kbd_badge(key, theme))
                             }),
                         )),
                 )
@@ -382,7 +382,7 @@ where
                                         .hover(|h| h.bg(theme.bg_active))
                                         .on_click(move |_, _, cx| oe(cx))
                                         .child(render_icon("external-link", 14.0, theme.text_primary))
-                                        .child("Open in Ubuntu Document Viewer")
+                                        .child("Open in Default PDF Viewer")
                                 })
                         )
                 )

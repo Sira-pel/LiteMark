@@ -131,6 +131,12 @@ pub fn display_shortcut(label: &str) -> SharedString {
 }
 
 pub fn kbd_badge(label: &str, theme: &Theme) -> impl IntoElement {
+    raw_kbd_badge(display_shortcut(label), theme)
+}
+
+/// [`kbd_badge`] for a label already written for this platform, where `Ctrl`
+/// means the Control key also on macOS.
+pub fn raw_kbd_badge(label: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
     div()
         .px(px(6.0))
         .py(px(2.0))
@@ -142,5 +148,5 @@ pub fn kbd_badge(label: &str, theme: &Theme) -> impl IntoElement {
         .font_family(Theme::FONT_MONO)
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(display_shortcut(label))
+        .child(label.into())
 }

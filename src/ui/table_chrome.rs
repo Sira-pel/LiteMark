@@ -835,8 +835,8 @@ fn paint_button(window: &mut gpui::Window, slot: Bounds<Pixels>, fill: Option<gp
     let bounds = Bounds::new(
         point(slot.left() + inset, slot.top() + inset),
         size(
-            slot.size.width - inset * 2.0,
-            slot.size.height - inset * 2.0,
+            (slot.size.width - inset * 2.0).max(px(0.0)),
+            (slot.size.height - inset * 2.0).max(px(0.0)),
         ),
     );
     let mut quad = gpui::fill(bounds, fill);

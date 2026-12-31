@@ -126,3 +126,43 @@ fn the_sidebar_tree_is_cached_until_the_workspace_changes() {
         assert_eq!(app.sidebar_tree().len(), collapsed.len() + 1);
     });
 }
+
+/// Right-clicking a row at the bottom of the window put "Delete" below its
+/// edge. The menu now moves up, and its items and the area around it still
+/// take clicks.
+#[std_test]
+fn the_row_menu_stays_inside_the_window() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut app = LiteMarkApp::test_new("", cx);
+        app.workspace = big_workspace(1, 3).into();
+        app.show_sidebar = true;
+        app
+    });
+    let mut cx = cx.clone();
+    cx.simulate_resize(size(px(900.0), px(600.0)));
+    view.update(&mut cx, |app, _| app.refresh_workspace_ids());
+    let mut click = |menu_y: f32, x: f32, y: f32| {
+        view.update(&mut cx, |app, cx| {
+            app.rename_target = None;
+            app.prompt = None;
+            app.sidebar_menu = Some(SidebarMenu {
+                target: SidebarTarget::File("file-0-0".into()),
+                position: point(px(50.0), px(menu_y)),
+            });
+            cx.notify();
+        });
+        redraw(&mut cx);
+        cx.simulate_click(point(px(x), px(y)), Modifiers::default());
+        redraw(&mut cx);
+        view.read_with(&cx, |app, _| {
+            assert!(app.sidebar_menu.is_none());
+            (app.rename_target.is_some(), app.prompt.is_some())
+        })
+    };
+    // Away from the edges it opens at the pointer: "Rename" is the first item.
+    assert_eq!(click(200.0, 70.0, 215.0), (true, false), "rename");
+    // Its bottom edge is 8 px above the window's: "Delete" is the last item.
+    assert_eq!(click(590.0, 70.0, 575.0), (false, true), "delete");
+    assert_eq!(click(590.0, 500.0, 300.0), (false, false), "dismiss");
+}

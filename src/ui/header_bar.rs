@@ -305,18 +305,21 @@ where
                                                 .items_center()
                                                 .justify_center()
                                                 .opacity(0.0)
+                                                // The only tab has no close button, so
+                                                // the hidden one must not take clicks.
                                                 .when(tab_count > 1, |s| {
                                                     s.group_hover("header-tab", |h| h.opacity(1.0))
-                                                })
-                                                .hover(|h| {
-                                                    h.bg(theme.border_subtle)
-                                                        .text_color(theme.text_strong)
-                                                })
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation()
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    cls(tid_for_close.clone(), cx);
+                                                        .hover(|h| {
+                                                            h.bg(theme.border_subtle)
+                                                                .text_color(theme.text_strong)
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| cx.stop_propagation(),
+                                                        )
+                                                        .on_click(move |_, _, cx| {
+                                                            cls(tid_for_close.clone(), cx);
+                                                        })
                                                 })
                                                 .child(render_icon("x", 14.0, theme.text_muted)),
                                         )
@@ -328,7 +331,11 @@ where
                                                     .h(px(6.0))
                                                     .rounded_full()
                                                     .bg(theme.text_hi)
-                                                    .group_hover("header-tab", |h| h.invisible()),
+                                                    .when(tab_count > 1, |s| {
+                                                        s.group_hover("header-tab", |h| {
+                                                            h.invisible()
+                                                        })
+                                                    }),
                                             )
                                         }),
                                 )
