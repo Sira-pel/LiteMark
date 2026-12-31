@@ -29,9 +29,15 @@ fi
 work="$root/target/speed-check"
 mkdir -p "$work"
 tree="$work/base"
-if [[ -e "$tree/.git" ]]; then
+# The base's checkout remembers where the repository was. If that has moved or
+# been copied since, it points to nothing or to the old one: make it again.
+git_dir() {
+  git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null
+}
+if [[ -e "$tree/.git" && "$(git_dir "$tree")" == "$(git_dir "$root")" ]]; then
   git -C "$tree" checkout --quiet --detach --force "$base"
 else
+  rm -rf "$root/target/speed-check/base"
   git worktree prune
   git worktree add --quiet --detach "$tree" "$base"
 fi

@@ -24,6 +24,8 @@ Two checks show that moving code around changed nothing a user would notice.
   UPDATE_FRAME_RECORDS=1 cargo test frame_record
   ```
 
+  The records hold what `prepaint` hands to `paint`, not what `paint` then does with it. Before refactoring `paint` in `src/ui/text_editor.rs`, add a check of what it draws.
+
 - **Speed.** `scripts/speed-check.sh` builds `origin/main` and your branch in release mode and runs the same benchmarks on both in turn. It exits with 1 when something got slower. It needs Python 3. For the whole app in a real window, also compare `litemark --speed-test` from both release builds.
 
 ## Runtime requirements (Linux)
