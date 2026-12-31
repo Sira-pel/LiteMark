@@ -1,0 +1,104 @@
+== opened
+frame line height 28.05 total 593 wrap 2592 indent 12 gutter 0 top 12 lines 20 last byte 267 moved above 0
+row 0 bytes 0..7 at 36,12 high 28.05 "Before." 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..33 at 36,68.1 high 28.05 "![small](pics/small.svg)" 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 9..33 0..24=9..33
+row 3 bytes 34..34 at 36,96.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 34..34 0..0=34..34
+row 4 bytes 35..61 at 36,124.2 high 28.05 "![wide|40](pics/small.svg)" 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 35..61 0..26=35..61
+row 5 bytes 62..62 at 36,152.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 62..62 0..0=62..62
+row 6 bytes 63..91 at 36,180.3 high 28.05 "![box|60x60](pics/small.svg)" 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 63..91 0..28=63..91
+row 7 bytes 92..92 at 36,208.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 92..92 0..0=92..92
+row 8 bytes 93..118 at 36,236.4 high 28.05 "![missing](pics/none.png)" 17px wide 229.5 [25 code 400] [25 #2e2e2eff] map 93..118 0..25=93..118
+row 9 bytes 119..119 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 119..119 0..0=119..119
+row 10 bytes 120..151 at 36,292.5 high 28.05 "![remote](https://example.com/a" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 120..151 0..31=120..151
+row 10 bytes 151..156 at 36,320.55 high 28.05 ".png)" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 151..156 0..5=151..156
+row 11 bytes 157..157 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 157..157 0..0=157..157
+row 12 bytes 158..181 at 36,376.65 high 28.05 "![one](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 158..181 0..23=158..181
+row 12 bytes 181..204 at 36,404.7 high 28.05 "![two](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 181..204 0..23=181..204
+row 12 bytes 204..227 at 36,432.75 high 28.05 "![three](pics/none.png)" 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 204..227 0..23=204..227
+row 13 bytes 228..228 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 228..228 0..0=228..228
+row 14 bytes 229..235 at 36,488.85 high 28.05 "After " 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 229..235 0..6=229..235
+row 14 bytes 235..266 at 36,516.9 high 28.05 "![inline](pics/small.svg) text." 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 235..266 0..31=235..266
+row 15 bytes 267..267 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+caret 36,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x593
+
+== selected "![small]" to "\n\n![wide"
+frame line height 28.05 total 593 wrap 2592 indent 12 gutter 0 top 12 lines 20 last byte 267 moved above 0
+row 0 bytes 0..7 at 36,12 high 28.05 "Before." 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..33 at 36,68.1 high 28.05 "![small](pics/small.svg)" 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 9..33 0..24=9..33
+row 3 bytes 34..34 at 36,96.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 34..34 0..0=34..34
+row 4 bytes 35..61 at 36,124.2 high 28.05 "![wide|40](pics/small.svg)" 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 35..61 0..26=35..61
+row 5 bytes 62..62 at 36,152.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 62..62 0..0=62..62
+row 6 bytes 63..91 at 36,180.3 high 28.05 "![box|60x60](pics/small.svg)" 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 63..91 0..28=63..91
+row 7 bytes 92..92 at 36,208.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 92..92 0..0=92..92
+row 8 bytes 93..118 at 36,236.4 high 28.05 "![missing](pics/none.png)" 17px wide 229.5 [25 code 400] [25 #2e2e2eff] map 93..118 0..25=93..118
+row 9 bytes 119..119 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 119..119 0..0=119..119
+row 10 bytes 120..151 at 36,292.5 high 28.05 "![remote](https://example.com/a" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 120..151 0..31=120..151
+row 10 bytes 151..156 at 36,320.55 high 28.05 ".png)" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 151..156 0..5=151..156
+row 11 bytes 157..157 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 157..157 0..0=157..157
+row 12 bytes 158..181 at 36,376.65 high 28.05 "![one](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 158..181 0..23=158..181
+row 12 bytes 181..204 at 36,404.7 high 28.05 "![two](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 181..204 0..23=181..204
+row 12 bytes 204..227 at 36,432.75 high 28.05 "![three](pics/none.png)" 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 204..227 0..23=204..227
+row 13 bytes 228..228 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 228..228 0..0=228..228
+row 14 bytes 229..235 at 36,488.85 high 28.05 "After " 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 229..235 0..6=229..235
+row 14 bytes 235..266 at 36,516.9 high 28.05 "![inline](pics/small.svg) text." 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 235..266 0..31=235..266
+row 15 bytes 267..267 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+over background 36,68.1 220.32x28.05 Solid(#0000002e)
+picture elements 0
+pointer IBeam 0,0 396x593
+
+== selected "![two]" to " ![three]"
+frame line height 28.05 total 593 wrap 2592 indent 12 gutter 0 top 12 lines 20 last byte 267 moved above 0
+row 0 bytes 0..7 at 36,12 high 28.05 "Before." 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..33 at 36,68.1 high 28.05 "![small](pics/small.svg)" 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 9..33 0..24=9..33
+row 3 bytes 34..34 at 36,96.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 34..34 0..0=34..34
+row 4 bytes 35..61 at 36,124.2 high 28.05 "![wide|40](pics/small.svg)" 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 35..61 0..26=35..61
+row 5 bytes 62..62 at 36,152.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 62..62 0..0=62..62
+row 6 bytes 63..91 at 36,180.3 high 28.05 "![box|60x60](pics/small.svg)" 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 63..91 0..28=63..91
+row 7 bytes 92..92 at 36,208.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 92..92 0..0=92..92
+row 8 bytes 93..118 at 36,236.4 high 28.05 "![missing](pics/none.png)" 17px wide 229.5 [25 code 400] [25 #2e2e2eff] map 93..118 0..25=93..118
+row 9 bytes 119..119 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 119..119 0..0=119..119
+row 10 bytes 120..151 at 36,292.5 high 28.05 "![remote](https://example.com/a" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 120..151 0..31=120..151
+row 10 bytes 151..156 at 36,320.55 high 28.05 ".png)" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 151..156 0..5=151..156
+row 11 bytes 157..157 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 157..157 0..0=157..157
+row 12 bytes 158..181 at 36,376.65 high 28.05 "![one](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 158..181 0..23=158..181
+row 12 bytes 181..204 at 36,404.7 high 28.05 "![two](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 181..204 0..23=181..204
+row 12 bytes 204..227 at 36,432.75 high 28.05 "![three](pics/none.png)" 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 204..227 0..23=204..227
+row 13 bytes 228..228 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 228..228 0..0=228..228
+row 14 bytes 229..235 at 36,488.85 high 28.05 "After " 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 229..235 0..6=229..235
+row 14 bytes 235..266 at 36,516.9 high 28.05 "![inline](pics/small.svg) text." 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 235..266 0..31=235..266
+row 15 bytes 267..267 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+over background 36,404.7 201.96x28.05 Solid(#0000002e)
+picture elements 0
+pointer IBeam 0,0 396x593
+
+== picture line shown as text
+frame line height 28.05 total 593 wrap 2592 indent 12 gutter 0 top 12 lines 20 last byte 267 moved above 0
+row 0 bytes 0..7 at 36,12 high 28.05 "Before." 17px wide 64.26 [7 code 400] [7 #2e2e2eff] map 0..7 0..7=0..7
+row 1 bytes 8..8 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 8..8 0..0=8..8
+row 2 bytes 9..33 at 36,68.1 high 28.05 "![small](pics/small.svg)" 17px wide 220.32 [24 code 400] [24 #2e2e2eff] map 9..33 0..24=9..33
+row 3 bytes 34..34 at 36,96.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 34..34 0..0=34..34
+row 4 bytes 35..61 at 36,124.2 high 28.05 "![wide|40](pics/small.svg)" 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 35..61 0..26=35..61
+row 5 bytes 62..62 at 36,152.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 62..62 0..0=62..62
+row 6 bytes 63..91 at 36,180.3 high 28.05 "![box|60x60](pics/small.svg)" 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 63..91 0..28=63..91
+row 7 bytes 92..92 at 36,208.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 92..92 0..0=92..92
+row 8 bytes 93..118 at 36,236.4 high 28.05 "![missing](pics/none.png)" 17px wide 229.5 [25 code 400] [25 #2e2e2eff] map 93..118 0..25=93..118
+row 9 bytes 119..119 at 36,264.45 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 119..119 0..0=119..119
+row 10 bytes 120..151 at 36,292.5 high 28.05 "![remote](https://example.com/a" 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 120..151 0..31=120..151
+row 10 bytes 151..156 at 36,320.55 high 28.05 ".png)" 17px wide 45.9 [5 code 400] [5 #2e2e2eff] map 151..156 0..5=151..156
+row 11 bytes 157..157 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 157..157 0..0=157..157
+row 12 bytes 158..181 at 36,376.65 high 28.05 "![one](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 158..181 0..23=158..181
+row 12 bytes 181..204 at 36,404.7 high 28.05 "![two](pics/small.svg) " 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 181..204 0..23=181..204
+row 12 bytes 204..227 at 36,432.75 high 28.05 "![three](pics/none.png)" 17px wide 211.14 [23 code 400] [23 #2e2e2eff] map 204..227 0..23=204..227
+row 13 bytes 228..228 at 36,460.8 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 228..228 0..0=228..228
+row 14 bytes 229..235 at 36,488.85 high 28.05 "After " 17px wide 55.08 [6 code 400] [6 #2e2e2eff] map 229..235 0..6=229..235
+row 14 bytes 235..266 at 36,516.9 high 28.05 "![inline](pics/small.svg) text." 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 235..266 0..31=235..266
+row 15 bytes 267..267 at 36,544.95 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+caret 54.36,75.75 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x593
+

@@ -1,0 +1,216 @@
+== opened
+frame line height 28.05 total 637.03 wrap 2592 indent 12 gutter 0 top 16 lines 8 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,16 high 28.05 "First short line." 17px wide 173.4 [17 prose 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..42 at 36,72.1 high 28.05 "This paragraph is long " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 19..42 0..23=19..42
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 42..70 at 36,100.15 high 28.05 "enough to wrap onto several " 17px wide 285.6 [28 prose 400] [28 #2e2e2eff] map 42..70 0..28=42..70
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 70..95 at 36,128.2 high 28.05 "rows in a narrow window, " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 70..95 0..25=70..95
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 95..123 at 36,156.25 high 28.05 "with bold words that also " 17px wide 286.62 [5 prose 400] [21 prose 700] [5 #2e2e2eff, 21 #1f1f1fff] map 95..123 0..5=95..100 5..26=102..123
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 123..152 at 36,184.3 high 28.05 "wrap, a link that is long " 17px wide 269.28 [4 prose 700] [4 prose 400] [18 prose 400] [4 #1f1f1fff, 4 #2e2e2eff, 18 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 123..152 0..4=123..127 4..8=129..133 8..26=134..152
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 152..179 at 36,212.35 high 28.05 "enough to be split between " 17px wide 275.4 [27 prose 400] [27 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 152..179 0..27=152..179
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 179..229 at 36,240.4 high 28.05 "two rows, inline code and " 17px wide 253.98 [8 prose 400] [2 prose 400] [11 code 400] [5 prose 400] [8 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff, 11 #2e2e2efe on Some(#dedddbff), 5 #2e2e2eff] map 179..229 0..8=179..187 8..10=209..211 10..21=212..223 21..26=224..229
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 229..256 at 36,268.45 high 28.05 "plain words after it until " 17px wide 275.4 [27 prose 400] [27 #2e2e2eff] map 229..256 0..27=229..256
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 256..281 at 36,296.5 high 28.05 "the end of the paragraph." 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 256..281 0..25=256..281
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 3 bytes 282..282 at 36,324.55 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 60,352.6 high 28.05 "A list item that is also " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 283..310 0..25=285..310
+row 4 bytes 310..335 at 60,380.65 high 28.05 "long enough to wrap onto " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 310..335 0..25=310..335
+row 4 bytes 335..356 at 60,408.7 high 28.05 "a second row, so the " 17px wide 214.2 [21 prose 400] [21 #2e2e2eff] map 335..356 0..21=335..356
+row 4 bytes 356..378 at 60,436.75 high 28.05 "hanging indent of its " 17px wide 224.4 [22 prose 400] [22 #2e2e2eff] map 356..378 0..22=356..378
+row 4 bytes 378..401 at 60,464.8 high 28.05 "later rows is recorded " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 378..401 0..23=378..401
+row 4 bytes 401..405 at 60,492.85 high 28.05 "too." 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 401..405 0..4=401..405
+row 5 bytes 406..406 at 36,520.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,548.95 high 28.05 "Last line." 17px wide 102 [10 prose 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,577 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+behind text 46,364.12 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+caret 36,23.65 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x637
+
+== caret at "wrap onto several"
+frame line height 28.05 total 637.03 wrap 2592 indent 12 gutter 0 top 16 lines 8 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,16 high 28.05 "First short line." 17px wide 173.4 [17 prose 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..42 at 36,72.1 high 28.05 "This paragraph is long " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 19..42 0..23=19..42
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 42..70 at 36,100.15 high 28.05 "enough to wrap onto several " 17px wide 285.6 [28 prose 400] [28 #2e2e2eff] map 42..70 0..28=42..70
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 70..95 at 36,128.2 high 28.05 "rows in a narrow window, " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 70..95 0..25=70..95
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 95..123 at 36,156.25 high 28.05 "with bold words that also " 17px wide 286.62 [5 prose 400] [21 prose 700] [5 #2e2e2eff, 21 #1f1f1fff] map 95..123 0..5=95..100 5..26=102..123
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 123..152 at 36,184.3 high 28.05 "wrap, a link that is long " 17px wide 269.28 [4 prose 700] [4 prose 400] [18 prose 400] [4 #1f1f1fff, 4 #2e2e2eff, 18 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 123..152 0..4=123..127 4..8=129..133 8..26=134..152
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 152..179 at 36,212.35 high 28.05 "enough to be split between " 17px wide 275.4 [27 prose 400] [27 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 152..179 0..27=152..179
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 179..229 at 36,240.4 high 28.05 "two rows, inline code and " 17px wide 253.98 [8 prose 400] [2 prose 400] [11 code 400] [5 prose 400] [8 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff, 11 #2e2e2efe on Some(#dedddbff), 5 #2e2e2eff] map 179..229 0..8=179..187 8..10=209..211 10..21=212..223 21..26=224..229
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 229..256 at 36,268.45 high 28.05 "plain words after it until " 17px wide 275.4 [27 prose 400] [27 #2e2e2eff] map 229..256 0..27=229..256
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 256..281 at 36,296.5 high 28.05 "the end of the paragraph." 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 256..281 0..25=256..281
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 3 bytes 282..282 at 36,324.55 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 60,352.6 high 28.05 "A list item that is also " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 283..310 0..25=285..310
+row 4 bytes 310..335 at 60,380.65 high 28.05 "long enough to wrap onto " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 310..335 0..25=310..335
+row 4 bytes 335..356 at 60,408.7 high 28.05 "a second row, so the " 17px wide 214.2 [21 prose 400] [21 #2e2e2eff] map 335..356 0..21=335..356
+row 4 bytes 356..378 at 60,436.75 high 28.05 "hanging indent of its " 17px wide 224.4 [22 prose 400] [22 #2e2e2eff] map 356..378 0..22=356..378
+row 4 bytes 378..401 at 60,464.8 high 28.05 "later rows is recorded " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 378..401 0..23=378..401
+row 4 bytes 401..405 at 60,492.85 high 28.05 "too." 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 401..405 0..4=401..405
+row 5 bytes 406..406 at 36,520.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,548.95 high 28.05 "Last line." 17px wide 102 [10 prose 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,577 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+behind text 46,364.12 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+caret 138,107.8 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x637
+
+== selected "long enough" to "`inline code`"
+frame line height 28.05 total 637.03 wrap 2592 indent 12 gutter 0 top 16 lines 8 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,16 high 28.05 "First short line." 17px wide 173.4 [17 prose 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..42 at 36,72.1 high 28.05 "This paragraph is long " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 19..42 0..23=19..42
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 42..70 at 36,100.15 high 28.05 "enough to wrap onto several " 17px wide 285.6 [28 prose 400] [28 #2e2e2eff] map 42..70 0..28=42..70
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 70..95 at 36,128.2 high 28.05 "rows in a narrow window, " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 70..95 0..25=70..95
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 95..123 at 36,156.25 high 28.05 "with bold words that also " 17px wide 286.62 [5 prose 400] [21 prose 700] [5 #2e2e2eff, 21 #1f1f1fff] map 95..123 0..5=95..100 5..26=102..123
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 123..152 at 36,184.3 high 28.05 "wrap, a link that is long " 17px wide 269.28 [4 prose 700] [4 prose 400] [18 prose 400] [4 #1f1f1fff, 4 #2e2e2eff, 18 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 123..152 0..4=123..127 4..8=129..133 8..26=134..152
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 152..179 at 36,212.35 high 28.05 "enough to be split between " 17px wide 275.4 [27 prose 400] [27 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 152..179 0..27=152..179
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 179..229 at 36,240.4 high 28.05 "two rows, inline code and " 17px wide 253.98 [8 prose 400] [2 prose 400] [11 code 400] [5 prose 400] [8 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff, 11 #2e2e2efe on Some(#dedddbff), 5 #2e2e2eff] map 179..229 0..8=179..187 8..10=209..211 10..21=212..223 21..26=224..229
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 229..256 at 36,268.45 high 28.05 "plain words after it until " 17px wide 275.4 [27 prose 400] [27 #2e2e2eff] map 229..256 0..27=229..256
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 256..281 at 36,296.5 high 28.05 "the end of the paragraph." 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 256..281 0..25=256..281
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 3 bytes 282..282 at 36,324.55 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 60,352.6 high 28.05 "A list item that is also " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 283..310 0..25=285..310
+row 4 bytes 310..335 at 60,380.65 high 28.05 "long enough to wrap onto " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 310..335 0..25=310..335
+row 4 bytes 335..356 at 60,408.7 high 28.05 "a second row, so the " 17px wide 214.2 [21 prose 400] [21 #2e2e2eff] map 335..356 0..21=335..356
+row 4 bytes 356..378 at 60,436.75 high 28.05 "hanging indent of its " 17px wide 224.4 [22 prose 400] [22 #2e2e2eff] map 356..378 0..22=356..378
+row 4 bytes 378..401 at 60,464.8 high 28.05 "later rows is recorded " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 378..401 0..23=378..401
+row 4 bytes 401..405 at 60,492.85 high 28.05 "too." 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 401..405 0..4=401..405
+row 5 bytes 406..406 at 36,520.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,548.95 high 28.05 "Last line." 17px wide 102 [10 prose 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,577 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+behind text 46,364.12 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+over background 219.6,72.1 51x28.05 Solid(#0000002e)
+over background 36,100.15 285.6x28.05 Solid(#0000002e)
+over background 36,128.2 255x28.05 Solid(#0000002e)
+over background 36,156.25 286.62x28.05 Solid(#0000002e)
+over background 36,184.3 269.28x28.05 Solid(#0000002e)
+over background 36,212.35 275.4x28.05 Solid(#0000002e)
+over background 36,240.4 102x28.05 Solid(#0000002e)
+picture elements 0
+pointer IBeam 0,0 396x637
+
+== a Find hit
+frame line height 28.05 total 637.03 wrap 2592 indent 12 gutter 0 top 16 lines 8 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,16 high 28.05 "First short line." 17px wide 173.4 [17 prose 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..42 at 36,72.1 high 28.05 "This paragraph is long " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 19..42 0..23=19..42
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 42..70 at 36,100.15 high 28.05 "enough to wrap onto several " 17px wide 285.6 [28 prose 400] [28 #2e2e2eff] map 42..70 0..28=42..70
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 70..95 at 36,128.2 high 28.05 "rows in a narrow window, " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 70..95 0..25=70..95
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 95..123 at 36,156.25 high 28.05 "with bold words that also " 17px wide 286.62 [5 prose 400] [21 prose 700] [5 #2e2e2eff, 21 #1f1f1fff] map 95..123 0..5=95..100 5..26=102..123
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 123..152 at 36,184.3 high 28.05 "wrap, a link that is long " 17px wide 269.28 [4 prose 700] [4 prose 400] [18 prose 400] [4 #1f1f1fff, 4 #2e2e2eff, 18 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 123..152 0..4=123..127 4..8=129..133 8..26=134..152
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 152..179 at 36,212.35 high 28.05 "enough to be split between " 17px wide 275.4 [27 prose 400] [27 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 152..179 0..27=152..179
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 179..229 at 36,240.4 high 28.05 "two rows, inline code and " 17px wide 253.98 [8 prose 400] [2 prose 400] [11 code 400] [5 prose 400] [8 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff, 11 #2e2e2efe on Some(#dedddbff), 5 #2e2e2eff] map 179..229 0..8=179..187 8..10=209..211 10..21=212..223 21..26=224..229
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 229..256 at 36,268.45 high 28.05 "plain words after it until " 17px wide 275.4 [27 prose 400] [27 #2e2e2eff] map 229..256 0..27=229..256
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 256..281 at 36,296.5 high 28.05 "the end of the paragraph." 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 256..281 0..25=256..281
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 3 bytes 282..282 at 36,324.55 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 60,352.6 high 28.05 "A list item that is also " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 283..310 0..25=285..310
+row 4 bytes 310..335 at 60,380.65 high 28.05 "long enough to wrap onto " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 310..335 0..25=310..335
+row 4 bytes 335..356 at 60,408.7 high 28.05 "a second row, so the " 17px wide 214.2 [21 prose 400] [21 #2e2e2eff] map 335..356 0..21=335..356
+row 4 bytes 356..378 at 60,436.75 high 28.05 "hanging indent of its " 17px wide 224.4 [22 prose 400] [22 #2e2e2eff] map 356..378 0..22=356..378
+row 4 bytes 378..401 at 60,464.8 high 28.05 "later rows is recorded " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 378..401 0..23=378..401
+row 4 bytes 401..405 at 60,492.85 high 28.05 "too." 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 401..405 0..4=401..405
+row 5 bytes 406..406 at 36,520.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,548.95 high 28.05 "Last line." 17px wide 102 [10 prose 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,577 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+behind text 46,364.12 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+over background 219.6,72.1 51x28.05 Solid(#0000002e)
+over background 219.6,72.1 40.8x28.05 Solid(#ffd54f73)
+over background 36,100.15 285.6x28.05 Solid(#0000002e)
+over background 36,128.2 255x28.05 Solid(#0000002e)
+over background 36,156.25 286.62x28.05 Solid(#0000002e)
+over background 36,184.3 269.28x28.05 Solid(#0000002e)
+over background 254.28,184.3 40.8x28.05 Solid(#ffd54f73)
+over background 36,212.35 275.4x28.05 Solid(#0000002e)
+over background 36,240.4 102x28.05 Solid(#0000002e)
+over background 60,380.65 40.8x28.05 Solid(#ffd54f73)
+picture elements 0
+pointer IBeam 0,0 396x637
+
+== marked text
+frame line height 28.05 total 637.03 wrap 2592 indent 12 gutter 0 top 16 lines 8 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,16 high 28.05 "First short line." 17px wide 173.4 [17 prose 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..42 at 36,72.1 high 28.05 "This paragraph is long " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 19..42 0..23=19..42
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 42..70 at 36,100.15 high 28.05 "enough to wrap onto several " 17px wide 285.6 [28 prose 400] [28 #2e2e2eff] map 42..70 0..28=42..70
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 70..95 at 36,128.2 high 28.05 "rows in a narrow window, " 17px wide 255 [10 prose 400] [6 prose 400] [9 prose 400] [10 #2e2e2eff, 6 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 9 #2e2e2eff] map 70..95 0..25=70..95
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 95..123 at 36,156.25 high 28.05 "with bold words that also " 17px wide 286.62 [5 prose 400] [21 prose 700] [5 #2e2e2eff, 21 #1f1f1fff] map 95..123 0..5=95..100 5..26=102..123
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 123..152 at 36,184.3 high 28.05 "wrap, a link that is long " 17px wide 269.28 [4 prose 700] [4 prose 400] [18 prose 400] [4 #1f1f1fff, 4 #2e2e2eff, 18 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 123..152 0..4=123..127 4..8=129..133 8..26=134..152
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 152..179 at 36,212.35 high 28.05 "enough to be split between " 17px wide 275.4 [27 prose 400] [27 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false)] map 152..179 0..27=152..179
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 179..229 at 36,240.4 high 28.05 "two rows, inline code and " 17px wide 253.98 [8 prose 400] [2 prose 400] [11 code 400] [5 prose 400] [8 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff, 11 #2e2e2efe on Some(#dedddbff), 5 #2e2e2eff] map 179..229 0..8=179..187 8..10=209..211 10..21=212..223 21..26=224..229
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 229..256 at 36,268.45 high 28.05 "plain words after it until " 17px wide 275.4 [27 prose 400] [27 #2e2e2eff] map 229..256 0..27=229..256
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 2 bytes 256..281 at 36,296.5 high 28.05 "the end of the paragraph." 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 256..281 0..25=256..281
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 3 bytes 282..282 at 36,324.55 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 60,352.6 high 28.05 "A list item that is also " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 283..310 0..25=285..310
+row 4 bytes 310..335 at 60,380.65 high 28.05 "long enough to wrap onto " 17px wide 255 [25 prose 400] [25 #2e2e2eff] map 310..335 0..25=310..335
+row 4 bytes 335..356 at 60,408.7 high 28.05 "a second row, so the " 17px wide 214.2 [21 prose 400] [21 #2e2e2eff] map 335..356 0..21=335..356
+row 4 bytes 356..378 at 60,436.75 high 28.05 "hanging indent of its " 17px wide 224.4 [22 prose 400] [22 #2e2e2eff] map 356..378 0..22=356..378
+row 4 bytes 378..401 at 60,464.8 high 28.05 "later rows is recorded " 17px wide 234.6 [23 prose 400] [23 #2e2e2eff] map 378..401 0..23=378..401
+row 4 bytes 401..405 at 60,492.85 high 28.05 "too." 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 401..405 0..4=401..405
+row 5 bytes 406..406 at 36,520.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,548.95 high 28.05 "Last line." 17px wide 102 [10 prose 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,577 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+behind text 46,364.12 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+caret 199.2,135.85 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x637
+
+== no word wrap
+frame line height 28.05 total 272.38 wrap off indent 12 gutter 0 top 16 lines 8 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,16 high 28.05 "First short line." 17px wide 173.4 [17 prose 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..281 at 36,72.1 high 28.05 "This paragraph is long enough to wrap onto several rows in a narrow window, with bold words that also wrap, a link that is long enough to be split between two rows, inline code and plain words after it until the end of the paragraph." 17px wide 2390.88 [81 prose 400] [25 prose 700] [4 prose 400] [53 prose 400] [2 prose 400] [11 code 400] [57 prose 400] [81 #2e2e2eff, 25 #1f1f1fff, 4 #2e2e2eff, 53 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff, 11 #2e2e2efe on Some(#dedddbff), 57 #2e2e2eff] map 19..281 0..81=19..100 81..106=102..127 106..110=129..133 110..163=134..187 163..165=209..211 165..176=212..223 176..233=224..281
+  links from 19 [(LineRange { start: 115, end: 168 }, "https://example.com")]
+row 3 bytes 282..282 at 36,100.15 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..405 at 60,128.2 high 28.05 "A list item that is also long enough to wrap onto a second row, so the hanging indent of its later rows is recorded too." 17px wide 1224 [120 prose 400] [120 #2e2e2eff] map 283..405 0..120=285..405
+row 5 bytes 406..406 at 36,156.25 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,184.3 high 28.05 "Last line." 17px wide 102 [10 prose 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,212.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+behind text 46,139.73 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+caret 719.4,79.75 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x272.5
+

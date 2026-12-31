@@ -1,0 +1,164 @@
+== opened
+frame line height 28.05 total 621.05 wrap 2592 indent 12 gutter 0 top 12 lines 21 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,12 high 28.05 "First short line." 17px wide 156.06 [17 code 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..49 at 36,68.1 high 28.05 "This paragraph is long enough " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 19..49 0..30=19..49
+row 2 bytes 49..80 at 36,96.15 high 28.05 "to wrap onto several rows in a " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 49..80 0..31=49..80
+row 2 bytes 80..107 at 36,124.2 high 28.05 "narrow window, with **bold " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 80..107 0..27=80..107
+row 2 bytes 107..133 at 36,152.25 high 28.05 "words that also wrap**, a " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 107..133 0..26=107..133
+row 2 bytes 133..162 at 36,180.3 high 28.05 "[link that is long enough to " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 133..162 0..29=133..162
+row 2 bytes 162..183 at 36,208.35 high 28.05 "be split between two " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 162..183 0..21=162..183
+row 2 bytes 183..211 at 36,236.4 high 28.05 "rows](https://example.com), " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 183..211 0..28=183..211
+row 2 bytes 211..241 at 36,264.45 high 28.05 "`inline code` and plain words " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 211..241 0..30=211..241
+row 2 bytes 241..271 at 36,292.5 high 28.05 "after it until the end of the " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 241..271 0..30=241..271
+row 2 bytes 271..281 at 36,320.55 high 28.05 "paragraph." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 271..281 0..10=271..281
+row 3 bytes 282..282 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 36,376.65 high 28.05 "- A list item that is also " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 283..310 0..27=283..310
+row 4 bytes 310..337 at 36,404.7 high 28.05 "long enough to wrap onto a " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 310..337 0..27=310..337
+row 4 bytes 337..364 at 36,432.75 high 28.05 "second row, so the hanging " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 337..364 0..27=337..364
+row 4 bytes 364..392 at 36,460.8 high 28.05 "indent of its later rows is " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 364..392 0..28=364..392
+row 4 bytes 392..405 at 36,488.85 high 28.05 "recorded too." 17px wide 119.34 [13 code 400] [13 #2e2e2eff] map 392..405 0..13=392..405
+row 5 bytes 406..406 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,544.95 high 28.05 "Last line." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,573 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+caret 36,19.65 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x621
+
+== caret at "wrap onto several"
+frame line height 28.05 total 621.05 wrap 2592 indent 12 gutter 0 top 12 lines 21 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,12 high 28.05 "First short line." 17px wide 156.06 [17 code 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..49 at 36,68.1 high 28.05 "This paragraph is long enough " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 19..49 0..30=19..49
+row 2 bytes 49..80 at 36,96.15 high 28.05 "to wrap onto several rows in a " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 49..80 0..31=49..80
+row 2 bytes 80..107 at 36,124.2 high 28.05 "narrow window, with **bold " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 80..107 0..27=80..107
+row 2 bytes 107..133 at 36,152.25 high 28.05 "words that also wrap**, a " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 107..133 0..26=107..133
+row 2 bytes 133..162 at 36,180.3 high 28.05 "[link that is long enough to " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 133..162 0..29=133..162
+row 2 bytes 162..183 at 36,208.35 high 28.05 "be split between two " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 162..183 0..21=162..183
+row 2 bytes 183..211 at 36,236.4 high 28.05 "rows](https://example.com), " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 183..211 0..28=183..211
+row 2 bytes 211..241 at 36,264.45 high 28.05 "`inline code` and plain words " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 211..241 0..30=211..241
+row 2 bytes 241..271 at 36,292.5 high 28.05 "after it until the end of the " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 241..271 0..30=241..271
+row 2 bytes 271..281 at 36,320.55 high 28.05 "paragraph." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 271..281 0..10=271..281
+row 3 bytes 282..282 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 36,376.65 high 28.05 "- A list item that is also " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 283..310 0..27=283..310
+row 4 bytes 310..337 at 36,404.7 high 28.05 "long enough to wrap onto a " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 310..337 0..27=310..337
+row 4 bytes 337..364 at 36,432.75 high 28.05 "second row, so the hanging " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 337..364 0..27=337..364
+row 4 bytes 364..392 at 36,460.8 high 28.05 "indent of its later rows is " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 364..392 0..28=364..392
+row 4 bytes 392..405 at 36,488.85 high 28.05 "recorded too." 17px wide 119.34 [13 code 400] [13 #2e2e2eff] map 392..405 0..13=392..405
+row 5 bytes 406..406 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,544.95 high 28.05 "Last line." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,573 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+caret 63.54,103.8 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x621
+
+== selected "long enough" to "`inline code`"
+frame line height 28.05 total 621.05 wrap 2592 indent 12 gutter 0 top 12 lines 21 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,12 high 28.05 "First short line." 17px wide 156.06 [17 code 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..49 at 36,68.1 high 28.05 "This paragraph is long enough " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 19..49 0..30=19..49
+row 2 bytes 49..80 at 36,96.15 high 28.05 "to wrap onto several rows in a " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 49..80 0..31=49..80
+row 2 bytes 80..107 at 36,124.2 high 28.05 "narrow window, with **bold " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 80..107 0..27=80..107
+row 2 bytes 107..133 at 36,152.25 high 28.05 "words that also wrap**, a " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 107..133 0..26=107..133
+row 2 bytes 133..162 at 36,180.3 high 28.05 "[link that is long enough to " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 133..162 0..29=133..162
+row 2 bytes 162..183 at 36,208.35 high 28.05 "be split between two " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 162..183 0..21=162..183
+row 2 bytes 183..211 at 36,236.4 high 28.05 "rows](https://example.com), " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 183..211 0..28=183..211
+row 2 bytes 211..241 at 36,264.45 high 28.05 "`inline code` and plain words " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 211..241 0..30=211..241
+row 2 bytes 241..271 at 36,292.5 high 28.05 "after it until the end of the " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 241..271 0..30=241..271
+row 2 bytes 271..281 at 36,320.55 high 28.05 "paragraph." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 271..281 0..10=271..281
+row 3 bytes 282..282 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 36,376.65 high 28.05 "- A list item that is also " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 283..310 0..27=283..310
+row 4 bytes 310..337 at 36,404.7 high 28.05 "long enough to wrap onto a " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 310..337 0..27=310..337
+row 4 bytes 337..364 at 36,432.75 high 28.05 "second row, so the hanging " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 337..364 0..27=337..364
+row 4 bytes 364..392 at 36,460.8 high 28.05 "indent of its later rows is " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 364..392 0..28=364..392
+row 4 bytes 392..405 at 36,488.85 high 28.05 "recorded too." 17px wide 119.34 [13 code 400] [13 #2e2e2eff] map 392..405 0..13=392..405
+row 5 bytes 406..406 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,544.95 high 28.05 "Last line." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,573 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+over background 201.24,68.1 110.16x28.05 Solid(#0000002e)
+over background 36,96.15 284.58x28.05 Solid(#0000002e)
+over background 36,124.2 247.86x28.05 Solid(#0000002e)
+over background 36,152.25 238.68x28.05 Solid(#0000002e)
+over background 36,180.3 266.22x28.05 Solid(#0000002e)
+over background 36,208.35 192.78x28.05 Solid(#0000002e)
+over background 36,236.4 257.04x28.05 Solid(#0000002e)
+picture elements 0
+pointer IBeam 0,0 396x621
+
+== a Find hit
+frame line height 28.05 total 621.05 wrap 2592 indent 12 gutter 0 top 12 lines 21 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,12 high 28.05 "First short line." 17px wide 156.06 [17 code 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..49 at 36,68.1 high 28.05 "This paragraph is long enough " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 19..49 0..30=19..49
+row 2 bytes 49..80 at 36,96.15 high 28.05 "to wrap onto several rows in a " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 49..80 0..31=49..80
+row 2 bytes 80..107 at 36,124.2 high 28.05 "narrow window, with **bold " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 80..107 0..27=80..107
+row 2 bytes 107..133 at 36,152.25 high 28.05 "words that also wrap**, a " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 107..133 0..26=107..133
+row 2 bytes 133..162 at 36,180.3 high 28.05 "[link that is long enough to " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 133..162 0..29=133..162
+row 2 bytes 162..183 at 36,208.35 high 28.05 "be split between two " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 162..183 0..21=162..183
+row 2 bytes 183..211 at 36,236.4 high 28.05 "rows](https://example.com), " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 183..211 0..28=183..211
+row 2 bytes 211..241 at 36,264.45 high 28.05 "`inline code` and plain words " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 211..241 0..30=211..241
+row 2 bytes 241..271 at 36,292.5 high 28.05 "after it until the end of the " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 241..271 0..30=241..271
+row 2 bytes 271..281 at 36,320.55 high 28.05 "paragraph." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 271..281 0..10=271..281
+row 3 bytes 282..282 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 36,376.65 high 28.05 "- A list item that is also " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 283..310 0..27=283..310
+row 4 bytes 310..337 at 36,404.7 high 28.05 "long enough to wrap onto a " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 310..337 0..27=310..337
+row 4 bytes 337..364 at 36,432.75 high 28.05 "second row, so the hanging " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 337..364 0..27=337..364
+row 4 bytes 364..392 at 36,460.8 high 28.05 "indent of its later rows is " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 364..392 0..28=364..392
+row 4 bytes 392..405 at 36,488.85 high 28.05 "recorded too." 17px wide 119.34 [13 code 400] [13 #2e2e2eff] map 392..405 0..13=392..405
+row 5 bytes 406..406 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,544.95 high 28.05 "Last line." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,573 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+over background 201.24,68.1 110.16x28.05 Solid(#0000002e)
+over background 201.24,68.1 36.72x28.05 Solid(#ffd54f73)
+over background 36,96.15 284.58x28.05 Solid(#0000002e)
+over background 36,124.2 247.86x28.05 Solid(#0000002e)
+over background 36,152.25 238.68x28.05 Solid(#0000002e)
+over background 36,180.3 266.22x28.05 Solid(#0000002e)
+over background 164.52,180.3 36.72x28.05 Solid(#ffd54f73)
+over background 36,208.35 192.78x28.05 Solid(#0000002e)
+over background 36,236.4 257.04x28.05 Solid(#0000002e)
+over background 36,404.7 36.72x28.05 Solid(#ffd54f73)
+picture elements 0
+pointer IBeam 0,0 396x621
+
+== marked text
+frame line height 28.05 total 621.05 wrap 2592 indent 12 gutter 0 top 12 lines 21 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,12 high 28.05 "First short line." 17px wide 156.06 [17 code 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..49 at 36,68.1 high 28.05 "This paragraph is long enough " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 19..49 0..30=19..49
+row 2 bytes 49..80 at 36,96.15 high 28.05 "to wrap onto several rows in a " 17px wide 284.58 [31 code 400] [31 #2e2e2eff] map 49..80 0..31=49..80
+row 2 bytes 80..107 at 36,124.2 high 28.05 "narrow window, with **bold " 17px wide 247.86 [6 code 400] [21 code 400] [6 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 21 #2e2e2eff] map 80..107 0..27=80..107
+row 2 bytes 107..133 at 36,152.25 high 28.05 "words that also wrap**, a " 17px wide 238.68 [26 code 400] [26 #2e2e2eff] map 107..133 0..26=107..133
+row 2 bytes 133..162 at 36,180.3 high 28.05 "[link that is long enough to " 17px wide 266.22 [29 code 400] [29 #2e2e2eff] map 133..162 0..29=133..162
+row 2 bytes 162..183 at 36,208.35 high 28.05 "be split between two " 17px wide 192.78 [21 code 400] [21 #2e2e2eff] map 162..183 0..21=162..183
+row 2 bytes 183..211 at 36,236.4 high 28.05 "rows](https://example.com), " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 183..211 0..28=183..211
+row 2 bytes 211..241 at 36,264.45 high 28.05 "`inline code` and plain words " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 211..241 0..30=211..241
+row 2 bytes 241..271 at 36,292.5 high 28.05 "after it until the end of the " 17px wide 275.4 [30 code 400] [30 #2e2e2eff] map 241..271 0..30=241..271
+row 2 bytes 271..281 at 36,320.55 high 28.05 "paragraph." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 271..281 0..10=271..281
+row 3 bytes 282..282 at 36,348.6 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..310 at 36,376.65 high 28.05 "- A list item that is also " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 283..310 0..27=283..310
+row 4 bytes 310..337 at 36,404.7 high 28.05 "long enough to wrap onto a " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 310..337 0..27=310..337
+row 4 bytes 337..364 at 36,432.75 high 28.05 "second row, so the hanging " 17px wide 247.86 [27 code 400] [27 #2e2e2eff] map 337..364 0..27=337..364
+row 4 bytes 364..392 at 36,460.8 high 28.05 "indent of its later rows is " 17px wide 257.04 [28 code 400] [28 #2e2e2eff] map 364..392 0..28=364..392
+row 4 bytes 392..405 at 36,488.85 high 28.05 "recorded too." 17px wide 119.34 [13 code 400] [13 #2e2e2eff] map 392..405 0..13=392..405
+row 5 bytes 406..406 at 36,516.9 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,544.95 high 28.05 "Last line." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,573 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+caret 91.08,131.85 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x621
+
+== no word wrap
+frame line height 28.05 total 256.4 wrap off indent 12 gutter 0 top 12 lines 8 last byte 418 moved above 0
+row 0 bytes 0..17 at 36,12 high 28.05 "First short line." 17px wide 156.06 [17 code 400] [17 #2e2e2eff] map 0..17 0..17=0..17
+row 1 bytes 18..18 at 36,40.05 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 18..18 0..0=18..18
+row 2 bytes 19..281 at 36,68.1 high 28.05 "This paragraph is long enough to wrap onto several rows in a narrow window, with **bold words that also wrap**, a [link that is long enough to be split between two rows](https://example.com), `inline code` and plain words after it until the end of the paragraph." 17px wide 2405.16 [262 code 400] [262 #2e2e2eff] map 19..281 0..262=19..281
+row 3 bytes 282..282 at 36,96.15 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 282..282 0..0=282..282
+row 4 bytes 283..405 at 36,124.2 high 28.05 "- A list item that is also long enough to wrap onto a second row, so the hanging indent of its later rows is recorded too." 17px wide 1119.96 [122 code 400] [122 #2e2e2eff] map 283..405 0..122=283..405
+row 5 bytes 406..406 at 36,152.25 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 406..406 0..0=406..406
+row 6 bytes 407..417 at 36,180.3 high 28.05 "Last line." 17px wide 91.8 [10 code 400] [10 #2e2e2eff] map 407..417 0..10=407..417
+row 7 bytes 418..418 at 36,208.35 high 28.05 " " 17px wide 9.18 [1 code 400] [1 #2e2e2eff] map 418..418 0..0=418..418
+caret 651.06,75.75 2x12.75 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x256.5
+

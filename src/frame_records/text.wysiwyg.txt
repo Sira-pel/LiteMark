@@ -1,0 +1,244 @@
+== opened
+frame line height 28.05 total 640.02 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..13 at 36,27.9 high 47.6 "Title with " 34px wide 224.4 [11 prose 400] [11 #1f1f1fff] map 0..13 0..11=2..13
+row 0 bytes 13..21 at 36,75.5 high 47.6 "italic" 34px wide 122.4 [6 prose 400 italic] [6 #1f1f1fff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,123.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..61 at 36,151.15 high 28.05 "Plain bold, italic, both, " 17px wide 273.36 [6 prose 400] [4 prose 700] [2 prose 400] [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff, 6 #1f1f1fff, 2 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff] map 23..61 0..6=23..29 6..10=31..35 10..12=37..39 12..18=40..46 18..20=47..49 20..24=52..56 24..26=59..61
+row 2 bytes 61..94 at 36,179.2 high 28.05 "gone, code, marked and " 17px wide 230.52 [6 prose 400] [4 code 400] [13 prose 400] [6 #2e2e2eff, 4 #2e2e2efe on Some(#dedddbff), 2 #2e2e2eff, 6 #2e2e2eff on Some(#fef08a99), 5 #2e2e2eff] map 61..94 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..23=89..94
+row 2 bytes 94..107 at 36,207.25 high 28.05 "under." 17px wide 61.2 [5 prose 400] [1 prose 400] [5 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 1 #2e2e2eff] map 94..107 0..5=97..102 5..6=106..107
+row 3 bytes 108..162 at 36,235.3 high 28.05 "A second line with a link, " 17px wide 275.4 [21 prose 400] [4 prose 400] [2 prose 400] [21 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff] map 108..162 0..21=108..129 21..25=130..134 25..27=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..195 at 36,263.35 high 28.05 "https://auto.example and & " 17px wide 275.4 [20 prose 400] [7 prose 400] [20 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 7 #2e2e2eff] map 162..195 0..20=163..183 20..25=184..189 25..26=189..194 whole 26..27=194..195
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 195..213 at 36,291.4 high 28.05 "© * escapes." 17px wide 122.4 [12 prose 400] [13 #2e2e2eff] map 195..213 0..2=195..201 whole 2..3=201..202 3..13=203..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,319.45 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,359.4 high 47.6 "Setext heading" 34px wide 285.6 [14 prose 400] [14 #1f1f1fff] map 215..229 0..14=215..229
+row 7 bytes 245..245 at 36,407 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,441.85 high 33.28 "Third level" 22.95px wide 151.47 [11 prose 400] [11 #1f1f1fff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,475.13 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,505.18 high 18.7 " " 12.75px wide 7.65 [1 prose 400] [1 #2e2e2eff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,523.88 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,551.93 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 224.4 [21 prose 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,579.98 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+behind text 36,514.53 324x1.5 Solid(#b0b0b0ff)
+strike 36,196.09 46.8x1.75 Solid(#2e2e2eff)
+caret 36,38.95 2x34 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x640
+
+== caret at "italic*\n"
+frame line height 28.05 total 640.02 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..13 at 36,27.9 high 47.6 "Title with " 34px wide 224.4 [11 prose 400] [11 #1f1f1fff] map 0..13 0..11=2..13
+row 0 bytes 13..21 at 36,75.5 high 47.6 "italic" 34px wide 122.4 [6 prose 400 italic] [6 #1f1f1fff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,123.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..61 at 36,151.15 high 28.05 "Plain bold, italic, both, " 17px wide 273.36 [6 prose 400] [4 prose 700] [2 prose 400] [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff, 6 #1f1f1fff, 2 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff] map 23..61 0..6=23..29 6..10=31..35 10..12=37..39 12..18=40..46 18..20=47..49 20..24=52..56 24..26=59..61
+row 2 bytes 61..94 at 36,179.2 high 28.05 "gone, code, marked and " 17px wide 230.52 [6 prose 400] [4 code 400] [13 prose 400] [6 #2e2e2eff, 4 #2e2e2efe on Some(#dedddbff), 2 #2e2e2eff, 6 #2e2e2eff on Some(#fef08a99), 5 #2e2e2eff] map 61..94 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..23=89..94
+row 2 bytes 94..107 at 36,207.25 high 28.05 "under." 17px wide 61.2 [5 prose 400] [1 prose 400] [5 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 1 #2e2e2eff] map 94..107 0..5=97..102 5..6=106..107
+row 3 bytes 108..162 at 36,235.3 high 28.05 "A second line with a link, " 17px wide 275.4 [21 prose 400] [4 prose 400] [2 prose 400] [21 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff] map 108..162 0..21=108..129 21..25=130..134 25..27=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..195 at 36,263.35 high 28.05 "https://auto.example and & " 17px wide 275.4 [20 prose 400] [7 prose 400] [20 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 7 #2e2e2eff] map 162..195 0..20=163..183 20..25=184..189 25..26=189..194 whole 26..27=194..195
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 195..213 at 36,291.4 high 28.05 "© * escapes." 17px wide 122.4 [12 prose 400] [13 #2e2e2eff] map 195..213 0..2=195..201 whole 2..3=201..202 3..13=203..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,319.45 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,359.4 high 47.6 "Setext heading" 34px wide 285.6 [14 prose 400] [14 #1f1f1fff] map 215..229 0..14=215..229
+row 7 bytes 245..245 at 36,407 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,441.85 high 33.28 "Third level" 22.95px wide 151.47 [11 prose 400] [11 #1f1f1fff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,475.13 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,505.18 high 18.7 " " 12.75px wide 7.65 [1 prose 400] [1 #2e2e2eff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,523.88 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,551.93 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 224.4 [21 prose 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,579.98 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+behind text 36,514.53 324x1.5 Solid(#b0b0b0ff)
+strike 36,196.09 46.8x1.75 Solid(#2e2e2eff)
+caret 36,86.55 2x34 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x640
+
+== caret at "bold**"
+frame line height 28.05 total 640.02 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..13 at 36,27.9 high 47.6 "Title with " 34px wide 224.4 [11 prose 400] [11 #1f1f1fff] map 0..13 0..11=2..13
+row 0 bytes 13..21 at 36,75.5 high 47.6 "italic" 34px wide 122.4 [6 prose 400 italic] [6 #1f1f1fff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,123.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..61 at 36,151.15 high 28.05 "Plain bold, italic, both, " 17px wide 273.36 [6 prose 400] [4 prose 700] [2 prose 400] [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff, 6 #1f1f1fff, 2 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff] map 23..61 0..6=23..29 6..10=31..35 10..12=37..39 12..18=40..46 18..20=47..49 20..24=52..56 24..26=59..61
+row 2 bytes 61..94 at 36,179.2 high 28.05 "gone, code, marked and " 17px wide 230.52 [6 prose 400] [4 code 400] [13 prose 400] [6 #2e2e2eff, 4 #2e2e2efe on Some(#dedddbff), 2 #2e2e2eff, 6 #2e2e2eff on Some(#fef08a99), 5 #2e2e2eff] map 61..94 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..23=89..94
+row 2 bytes 94..107 at 36,207.25 high 28.05 "under." 17px wide 61.2 [5 prose 400] [1 prose 400] [5 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 1 #2e2e2eff] map 94..107 0..5=97..102 5..6=106..107
+row 3 bytes 108..162 at 36,235.3 high 28.05 "A second line with a link, " 17px wide 275.4 [21 prose 400] [4 prose 400] [2 prose 400] [21 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff] map 108..162 0..21=108..129 21..25=130..134 25..27=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..195 at 36,263.35 high 28.05 "https://auto.example and & " 17px wide 275.4 [20 prose 400] [7 prose 400] [20 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 7 #2e2e2eff] map 162..195 0..20=163..183 20..25=184..189 25..26=189..194 whole 26..27=194..195
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 195..213 at 36,291.4 high 28.05 "© * escapes." 17px wide 122.4 [12 prose 400] [13 #2e2e2eff] map 195..213 0..2=195..201 whole 2..3=201..202 3..13=203..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,319.45 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,359.4 high 47.6 "Setext heading" 34px wide 285.6 [14 prose 400] [14 #1f1f1fff] map 215..229 0..14=215..229
+row 7 bytes 245..245 at 36,407 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,441.85 high 33.28 "Third level" 22.95px wide 151.47 [11 prose 400] [11 #1f1f1fff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,475.13 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,505.18 high 18.7 " " 12.75px wide 7.65 [1 prose 400] [1 #2e2e2eff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,523.88 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,551.93 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 224.4 [21 prose 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,579.98 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+behind text 36,514.53 324x1.5 Solid(#b0b0b0ff)
+strike 36,196.09 46.8x1.75 Solid(#2e2e2eff)
+caret 97.2,158.8 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x640
+
+== caret at "&copy;"
+frame line height 28.05 total 640.02 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..13 at 36,27.9 high 47.6 "Title with " 34px wide 224.4 [11 prose 400] [11 #1f1f1fff] map 0..13 0..11=2..13
+row 0 bytes 13..21 at 36,75.5 high 47.6 "italic" 34px wide 122.4 [6 prose 400 italic] [6 #1f1f1fff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,123.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..61 at 36,151.15 high 28.05 "Plain bold, italic, both, " 17px wide 273.36 [6 prose 400] [4 prose 700] [2 prose 400] [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff, 6 #1f1f1fff, 2 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff] map 23..61 0..6=23..29 6..10=31..35 10..12=37..39 12..18=40..46 18..20=47..49 20..24=52..56 24..26=59..61
+row 2 bytes 61..94 at 36,179.2 high 28.05 "gone, code, marked and " 17px wide 230.52 [6 prose 400] [4 code 400] [13 prose 400] [6 #2e2e2eff, 4 #2e2e2efe on Some(#dedddbff), 2 #2e2e2eff, 6 #2e2e2eff on Some(#fef08a99), 5 #2e2e2eff] map 61..94 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..23=89..94
+row 2 bytes 94..107 at 36,207.25 high 28.05 "under." 17px wide 61.2 [5 prose 400] [1 prose 400] [5 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 1 #2e2e2eff] map 94..107 0..5=97..102 5..6=106..107
+row 3 bytes 108..162 at 36,235.3 high 28.05 "A second line with a link, " 17px wide 275.4 [21 prose 400] [4 prose 400] [2 prose 400] [21 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff] map 108..162 0..21=108..129 21..25=130..134 25..27=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..195 at 36,263.35 high 28.05 "https://auto.example and & " 17px wide 275.4 [20 prose 400] [7 prose 400] [20 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 7 #2e2e2eff] map 162..195 0..20=163..183 20..25=184..189 25..26=189..194 whole 26..27=194..195
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 195..213 at 36,291.4 high 28.05 "© * escapes." 17px wide 122.4 [12 prose 400] [13 #2e2e2eff] map 195..213 0..2=195..201 whole 2..3=201..202 3..13=203..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,319.45 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,359.4 high 47.6 "Setext heading" 34px wide 285.6 [14 prose 400] [14 #1f1f1fff] map 215..229 0..14=215..229
+row 7 bytes 245..245 at 36,407 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,441.85 high 33.28 "Third level" 22.95px wide 151.47 [11 prose 400] [11 #1f1f1fff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,475.13 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,505.18 high 18.7 " " 12.75px wide 7.65 [1 prose 400] [1 #2e2e2eff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,523.88 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,551.93 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 224.4 [21 prose 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,579.98 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+behind text 36,514.53 324x1.5 Solid(#b0b0b0ff)
+strike 36,196.09 46.8x1.75 Solid(#2e2e2eff)
+caret 36,299.05 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x640
+
+== caret at "end."
+frame line height 28.05 total 640.02 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..13 at 36,27.9 high 47.6 "Title with " 34px wide 224.4 [11 prose 400] [11 #1f1f1fff] map 0..13 0..11=2..13
+row 0 bytes 13..21 at 36,75.5 high 47.6 "italic" 34px wide 122.4 [6 prose 400 italic] [6 #1f1f1fff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,123.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..61 at 36,151.15 high 28.05 "Plain bold, italic, both, " 17px wide 273.36 [6 prose 400] [4 prose 700] [2 prose 400] [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff, 6 #1f1f1fff, 2 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff] map 23..61 0..6=23..29 6..10=31..35 10..12=37..39 12..18=40..46 18..20=47..49 20..24=52..56 24..26=59..61
+row 2 bytes 61..94 at 36,179.2 high 28.05 "gone, code, marked and " 17px wide 230.52 [6 prose 400] [4 code 400] [13 prose 400] [6 #2e2e2eff, 4 #2e2e2efe on Some(#dedddbff), 2 #2e2e2eff, 6 #2e2e2eff on Some(#fef08a99), 5 #2e2e2eff] map 61..94 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..23=89..94
+row 2 bytes 94..107 at 36,207.25 high 28.05 "under." 17px wide 61.2 [5 prose 400] [1 prose 400] [5 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 1 #2e2e2eff] map 94..107 0..5=97..102 5..6=106..107
+row 3 bytes 108..162 at 36,235.3 high 28.05 "A second line with a link, " 17px wide 275.4 [21 prose 400] [4 prose 400] [2 prose 400] [21 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff] map 108..162 0..21=108..129 21..25=130..134 25..27=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..195 at 36,263.35 high 28.05 "https://auto.example and & " 17px wide 275.4 [20 prose 400] [7 prose 400] [20 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 7 #2e2e2eff] map 162..195 0..20=163..183 20..25=184..189 25..26=189..194 whole 26..27=194..195
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 195..213 at 36,291.4 high 28.05 "© * escapes." 17px wide 122.4 [12 prose 400] [13 #2e2e2eff] map 195..213 0..2=195..201 whole 2..3=201..202 3..13=203..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,319.45 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,359.4 high 47.6 "Setext heading" 34px wide 285.6 [14 prose 400] [14 #1f1f1fff] map 215..229 0..14=215..229
+row 7 bytes 245..245 at 36,407 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,441.85 high 33.28 "Third level" 22.95px wide 151.47 [11 prose 400] [11 #1f1f1fff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,475.13 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,505.18 high 18.7 " " 12.75px wide 7.65 [1 prose 400] [1 #2e2e2eff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,523.88 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,551.93 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 224.4 [21 prose 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,579.98 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+behind text 36,514.53 324x1.5 Solid(#b0b0b0ff)
+strike 36,196.09 46.8x1.75 Solid(#2e2e2eff)
+caret 219.6,559.58 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x640
+
+== pointer on "link]("
+frame line height 28.05 total 640.02 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..13 at 36,27.9 high 47.6 "Title with " 34px wide 224.4 [11 prose 400] [11 #1f1f1fff] map 0..13 0..11=2..13
+row 0 bytes 13..21 at 36,75.5 high 47.6 "italic" 34px wide 122.4 [6 prose 400 italic] [6 #1f1f1fff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,123.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 22..22 0..0=22..22
+row 2 bytes 23..61 at 36,151.15 high 28.05 "Plain bold, italic, both, " 17px wide 273.36 [6 prose 400] [4 prose 700] [2 prose 400] [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff, 6 #1f1f1fff, 2 #2e2e2eff, 4 #1f1f1fff, 2 #2e2e2eff] map 23..61 0..6=23..29 6..10=31..35 10..12=37..39 12..18=40..46 18..20=47..49 20..24=52..56 24..26=59..61
+row 2 bytes 61..94 at 36,179.2 high 28.05 "gone, code, marked and " 17px wide 230.52 [6 prose 400] [4 code 400] [13 prose 400] [6 #2e2e2eff, 4 #2e2e2efe on Some(#dedddbff), 2 #2e2e2eff, 6 #2e2e2eff on Some(#fef08a99), 5 #2e2e2eff] map 61..94 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..23=89..94
+row 2 bytes 94..107 at 36,207.25 high 28.05 "under." 17px wide 61.2 [5 prose 400] [1 prose 400] [5 #2e2e2eff, underline: Some(UnderlineStyle { thickness: 1px Some(#2e2e2eff), wavy: false), 1 #2e2e2eff] map 94..107 0..5=97..102 5..6=106..107
+row 3 bytes 108..162 at 36,235.3 high 28.05 "A second line with a link, " 17px wide 275.4 [21 prose 400] [4 prose 400] [2 prose 400] [21 #2e2e2eff, 4 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 2 #2e2e2eff] map 108..162 0..21=108..129 21..25=130..134 25..27=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..195 at 36,263.35 high 28.05 "https://auto.example and & " 17px wide 275.4 [20 prose 400] [7 prose 400] [20 #262626ff, underline: Some(UnderlineStyle { thickness: 1px Some(#262626ff), wavy: false), 7 #2e2e2eff] map 162..195 0..20=163..183 20..25=184..189 25..26=189..194 whole 26..27=194..195
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 195..213 at 36,291.4 high 28.05 "© * escapes." 17px wide 122.4 [12 prose 400] [13 #2e2e2eff] map 195..213 0..2=195..201 whole 2..3=201..202 3..13=203..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,319.45 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,359.4 high 47.6 "Setext heading" 34px wide 285.6 [14 prose 400] [14 #1f1f1fff] map 215..229 0..14=215..229
+row 7 bytes 245..245 at 36,407 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,441.85 high 33.28 "Third level" 22.95px wide 151.47 [11 prose 400] [11 #1f1f1fff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,475.13 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,505.18 high 18.7 " " 12.75px wide 7.65 [1 prose 400] [1 #2e2e2eff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,523.88 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,551.93 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 224.4 [21 prose 400] [41 #2e2e2eff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,579.98 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 310..310 0..0=310..310
+behind text 36,514.53 324x1.5 Solid(#b0b0b0ff)
+strike 36,196.09 46.8x1.75 Solid(#2e2e2eff)
+caret 219.6,559.58 2x17 Solid(#1f1f1fff)
+picture elements 0
+pointer IBeam 0,0 396x640
+link tint 250.2,235.3 40.8x28.05 #2626261f opens false
+link tip 210.4,267.35 181.6x46 #e6e6e3ff border #b0b0b0ff line 18 "https://example.com/a_b" 12px wide 165.6 [23 prose 400] [23 #262626ff] "Ctrl+Click to open" 12px wide 129.6 [18 prose 400] [18 #5e5e5eff]
+
+== dark theme
+frame line height 28.05 total 640.02 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..13 at 36,27.9 high 47.6 "Title with " 34px wide 224.4 [11 prose 400] [11 #e8e8e8ff] map 0..13 0..11=2..13
+row 0 bytes 13..21 at 36,75.5 high 47.6 "italic" 34px wide 122.4 [6 prose 400 italic] [6 #e8e8e8ff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,123.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #d4d4d4ff] map 22..22 0..0=22..22
+row 2 bytes 23..61 at 36,151.15 high 28.05 "Plain bold, italic, both, " 17px wide 273.36 [6 prose 400] [4 prose 700] [2 prose 400] [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #d4d4d4ff, 4 #ffffffff, 2 #d4d4d4ff, 6 #ffffffff, 2 #d4d4d4ff, 4 #ffffffff, 2 #d4d4d4ff] map 23..61 0..6=23..29 6..10=31..35 10..12=37..39 12..18=40..46 18..20=47..49 20..24=52..56 24..26=59..61
+row 2 bytes 61..94 at 36,179.2 high 28.05 "gone, code, marked and " 17px wide 230.52 [6 prose 400] [4 code 400] [13 prose 400] [6 #d4d4d4ff, 4 #dcdcdcff on Some(#2a2a2aff), 2 #d4d4d4ff, 6 #d4d4d4ff on Some(#eab30847), 5 #d4d4d4ff] map 61..94 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..23=89..94
+row 2 bytes 94..107 at 36,207.25 high 28.05 "under." 17px wide 61.2 [5 prose 400] [1 prose 400] [5 #d4d4d4ff, underline: Some(UnderlineStyle { thickness: 1px Some(#d4d4d4ff), wavy: false), 1 #d4d4d4ff] map 94..107 0..5=97..102 5..6=106..107
+row 3 bytes 108..162 at 36,235.3 high 28.05 "A second line with a link, " 17px wide 275.4 [21 prose 400] [4 prose 400] [2 prose 400] [21 #d4d4d4ff, 4 #e6e6e6ff, underline: Some(UnderlineStyle { thickness: 1px Some(#e6e6e6ff), wavy: false), 2 #d4d4d4ff] map 108..162 0..21=108..129 21..25=130..134 25..27=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..195 at 36,263.35 high 28.05 "https://auto.example and & " 17px wide 275.4 [20 prose 400] [7 prose 400] [20 #e6e6e6ff, underline: Some(UnderlineStyle { thickness: 1px Some(#e6e6e6ff), wavy: false), 7 #d4d4d4ff] map 162..195 0..20=163..183 20..25=184..189 25..26=189..194 whole 26..27=194..195
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 195..213 at 36,291.4 high 28.05 "© * escapes." 17px wide 122.4 [12 prose 400] [13 #d4d4d4ff] map 195..213 0..2=195..201 whole 2..3=201..202 3..13=203..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,319.45 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #d4d4d4ff] map 214..214 0..0=214..214
+row 5 bytes 215..229 at 36,359.4 high 47.6 "Setext heading" 34px wide 285.6 [14 prose 400] [14 #e8e8e8ff] map 215..229 0..14=215..229
+row 7 bytes 245..245 at 36,407 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #d4d4d4ff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,441.85 high 33.28 "Third level" 22.95px wide 151.47 [11 prose 400] [11 #ffffffff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,475.13 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #d4d4d4ff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,505.18 high 18.7 " " 12.75px wide 7.65 [1 prose 400] [1 #d4d4d4ff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,523.88 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #d4d4d4ff] map 267..267 0..0=267..267
+row 12 bytes 268..309 at 36,551.93 high 28.05 "Café 😀 日本語 ខ\u{17d2}មែរ end." 17px wide 224.4 [21 prose 400] [41 #d4d4d4ff] map 268..309 0..41=268..309
+row 13 bytes 310..310 at 36,579.98 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #d4d4d4ff] map 310..310 0..0=310..310
+behind text 36,514.53 324x1.5 Solid(#4a4a4aff)
+strike 36,196.09 46.8x1.75 Solid(#d4d4d4ff)
+caret 219.6,559.58 2x17 Solid(#ffffffff)
+picture elements 0
+pointer IBeam 0,0 396x640
+link tint 250.2,235.3 40.8x28.05 #e6e6e61f opens false
+link tip 210.4,267.35 181.6x46 #292929ff border #4a4a4aff line 18 "https://example.com/a_b" 12px wide 165.6 [23 prose 400] [23 #e6e6e6ff] "Ctrl+Click to open" 12px wide 129.6 [18 prose 400] [18 #9a9a9aff]
+
+== zoomed, with line numbers
+frame line height 42.08 total 1246.16 wrap 2592 indent 12 gutter 0 top 16 lines 14 last byte 310 moved above 0
+row 0 bytes 0..8 at 36,33.85 high 71.4 "Title " 51px wide 183.6 [6 prose 400] [6 #e8e8e8ff] map 0..8 0..6=2..8
+row 0 bytes 8..13 at 36,105.25 high 71.4 "with " 51px wide 153 [5 prose 400] [5 #e8e8e8ff] map 8..13 0..5=8..13
+row 0 bytes 13..21 at 36,176.65 high 71.4 "italic" 51px wide 183.6 [6 prose 400 italic] [6 #e8e8e8ff] map 13..21 0..6=14..20
+row 1 bytes 22..22 at 36,248.05 high 42.08 " " 25.5px wide 15.3 [1 prose 400] [1 #d4d4d4ff] map 22..22 0..0=22..22
+row 2 bytes 23..39 at 36,290.12 high 42.08 "Plain bold, " 25.5px wide 189.72 [6 prose 400] [4 prose 700] [2 prose 400] [6 #d4d4d4ff, 4 #ffffffff, 2 #d4d4d4ff] map 23..39 0..6=23..29 6..10=31..35 10..12=37..39
+row 2 bytes 39..61 at 36,332.2 high 42.08 "italic, both, " 25.5px wide 220.32 [6 prose 400 italic] [2 prose 400] [4 prose 700 italic] [2 prose 400] [6 #ffffffff, 2 #d4d4d4ff, 4 #ffffffff, 2 #d4d4d4ff] map 39..61 0..6=40..46 6..8=47..49 8..12=52..56 12..14=59..61
+row 2 bytes 61..90 at 36,374.27 high 42.08 "gone, code, marked " 25.5px wide 284.58 [6 prose 400] [4 code 400] [9 prose 400] [6 #d4d4d4ff, 4 #dcdcdcff on Some(#2a2a2aff), 2 #d4d4d4ff, 6 #d4d4d4ff on Some(#eab30847), 1 #d4d4d4ff] map 61..90 0..4=63..67 4..6=69..71 6..10=72..76 10..12=77..79 12..18=81..87 18..19=89..90
+row 2 bytes 90..107 at 36,416.35 high 42.08 "and under." 25.5px wide 153 [4 prose 400] [5 prose 400] [1 prose 400] [4 #d4d4d4ff, 5 #d4d4d4ff, underline: Some(UnderlineStyle { thickness: 1px Some(#d4d4d4ff), wavy: false), 1 #d4d4d4ff] map 90..107 0..4=90..94 4..9=97..102 9..10=106..107
+row 3 bytes 108..127 at 36,458.43 high 42.08 "A second line with " 25.5px wide 290.7 [19 prose 400] [19 #d4d4d4ff] map 108..127 0..19=108..127
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 127..162 at 36,500.5 high 42.08 "a link, " 25.5px wide 122.4 [2 prose 400] [4 prose 400] [2 prose 400] [2 #d4d4d4ff, 4 #e6e6e6ff, underline: Some(UnderlineStyle { thickness: 1px Some(#e6e6e6ff), wavy: false), 2 #d4d4d4ff] map 127..162 0..2=127..129 2..6=130..134 6..8=160..162
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 162..182 at 36,542.58 high 42.08 "https://auto.exampl" 25.5px wide 290.7 [19 prose 400] [19 #e6e6e6ff, underline: Some(UnderlineStyle { thickness: 1px Some(#e6e6e6ff), wavy: false)] map 162..182 0..19=163..182
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 182..205 at 36,584.65 high 42.08 "e and & © * " 25.5px wide 183.6 [1 prose 400] [11 prose 400] [1 #e6e6e6ff, underline: Some(UnderlineStyle { thickness: 1px Some(#e6e6e6ff), wavy: false), 12 #d4d4d4ff] map 182..205 0..1=182..183 1..6=184..189 6..7=189..194 whole 7..8=194..195 8..10=195..201 whole 10..11=201..202 11..13=203..205
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 3 bytes 205..213 at 36,626.73 high 42.08 "escapes." 25.5px wide 122.4 [8 prose 400] [8 #d4d4d4ff] map 205..213 0..8=205..213
+  links from 108 [(LineRange { start: 22, end: 26 }, "https://example.com/a_b"), (LineRange { start: 55, end: 75 }, "https://auto.example")]
+row 4 bytes 214..214 at 36,668.8 high 42.08 " " 25.5px wide 15.3 [1 prose 400] [1 #d4d4d4ff] map 214..214 0..0=214..214
+row 5 bytes 215..222 at 36,728.73 high 71.4 "Setext " 51px wide 214.2 [7 prose 400] [7 #e8e8e8ff] map 215..222 0..7=215..222
+row 5 bytes 222..229 at 36,800.13 high 71.4 "heading" 51px wide 214.2 [7 prose 400] [7 #e8e8e8ff] map 222..229 0..7=222..229
+row 7 bytes 245..245 at 36,871.53 high 42.08 " " 25.5px wide 15.3 [1 prose 400] [1 #d4d4d4ff] map 245..245 0..0=245..245
+row 8 bytes 246..261 at 36,923.8 high 49.92 "Third level" 34.42px wide 227.21 [11 prose 400] [11 #ffffffff] map 246..261 0..11=250..261
+row 9 bytes 262..262 at 36,973.72 high 42.08 " " 25.5px wide 15.3 [1 prose 400] [1 #d4d4d4ff] map 262..262 0..0=262..262
+row 10 bytes 263..266 at 36,1017.79 high 28.05 " " 19.12px wide 11.48 [1 prose 400] [1 #d4d4d4ff] map 263..266 0..0=266..266
+row 11 bytes 267..267 at 36,1045.84 high 42.08 " " 25.5px wide 15.3 [1 prose 400] [1 #d4d4d4ff] map 267..267 0..0=267..267
+row 12 bytes 268..305 at 36,1087.92 high 42.08 "Café 😀 日本語 ខ\u{17d2}មែរ " 25.5px wide 275.4 [17 prose 400] [37 #d4d4d4ff] map 268..305 0..37=268..305
+row 12 bytes 305..309 at 36,1129.99 high 42.08 "end." 25.5px wide 61.2 [4 prose 400] [4 #d4d4d4ff] map 305..309 0..4=305..309
+row 13 bytes 310..310 at 36,1172.07 high 42.08 " " 25.5px wide 15.3 [1 prose 400] [1 #d4d4d4ff] map 310..310 0..0=310..310
+behind text 36,1031.82 324x1.5 Solid(#4a4a4aff)
+strike 36,399.62 67.2x1.75 Solid(#d4d4d4ff)
+caret 36,1141.47 2x25.5 Solid(#ffffffff)
+picture elements 0
+pointer IBeam 0,0 396x1246
+

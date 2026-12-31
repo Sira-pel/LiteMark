@@ -1,0 +1,164 @@
+== opened
+frame line height 28.05 total 489.97 wrap 2592 indent 12 gutter 0 top 16 lines 21 last byte 174 moved above 0
+row 0 bytes 0..42 at 36,16 high 28.05 "Inline \u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007} and \u{2007}\u{2007} here." 17px wide 266.22 [7 prose 400] [7 code 400] [5 prose 400] [2 code 400] [6 prose 400] [7 #2e2e2eff, 21 #2e2e2efe, 5 #2e2e2eff, 6 #2e2e2efe, 6 #2e2e2eff] map 0..42 0..7=0..7 7..28=7..18 whole 28..33=18..23 33..39=23..36 whole 39..45=36..42
+row 1 bytes 43..43 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,72.1 high 75
+row 3 bytes 65..65 at 36,147.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,175.15 high 29
+row 8 bytes 90..90 at 36,204.15 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,232.2 high 29
+row 12 bytes 115..115 at 36,261.2 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 60,289.25 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 116..122 0..4=118..122
+row 14 bytes 123..123 at 36,317.3 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,345.35 high 28.5
+row 18 bytes 148..148 at 36,373.85 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,401.9 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 234.6 [7 prose 400] [10 code 400] [7 prose 400] [7 #2e2e2eff, 10 #2e2e2efe, 7 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,429.95 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+behind text 40,232.2 3x29 Solid(#b0b0b0ff)
+behind text 46,300.77 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+strike 107.4,428.97 91.8x1 Solid(#dd3c3cff)
+caret 36,23.65 2x17 Solid(#1f1f1fff)
+formula 111.53,26.07 56x17 from 112x34 pixels
+formula 226.09,21.55 11.5x22.5 from 23x45 pixels
+formula 179.5,80.6 37x58 from 74x116 pixels
+formula 151,183.65 94x12 from 188x24 pixels
+formula 184.5,240.7 43x12 from 86x24 pixels
+formula 177.75,353.85 40.5x11.5 from 81x23 pixels
+picture elements 0
+pointer IBeam 0,0 396x490
+
+== caret at "a^2"
+frame line height 28.05 total 518.02 wrap 2592 indent 12 gutter 0 top 16 lines 21 last byte 174 moved above 0
+row 0 bytes 0..37 at 36,16 high 28.05 "Inline $a^2 + b^2$ and \u{2007}\u{2007} " 17px wide 251.94 [7 prose 400] [11 code 400] [5 prose 400] [2 code 400] [1 prose 400] [7 #2e2e2eff, 11 #2e2e2efe, 5 #2e2e2eff, 6 #2e2e2efe, 1 #2e2e2eff] map 0..37 0..23=0..23 23..29=23..36 whole 29..30=36..37
+row 0 bytes 37..42 at 36,44.05 high 28.05 "here." 17px wide 51 [5 prose 400] [5 #2e2e2eff] map 37..42 0..5=37..42
+row 1 bytes 43..43 at 36,72.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,100.15 high 75
+row 3 bytes 65..65 at 36,175.15 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,203.2 high 29
+row 8 bytes 90..90 at 36,232.2 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,260.25 high 29
+row 12 bytes 115..115 at 36,289.25 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 60,317.3 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 116..122 0..4=118..122
+row 14 bytes 123..123 at 36,345.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,373.4 high 28.5
+row 18 bytes 148..148 at 36,401.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,429.95 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 234.6 [7 prose 400] [10 code 400] [7 prose 400] [7 #2e2e2eff, 10 #2e2e2efe, 7 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,458 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+behind text 40,260.25 3x29 Solid(#b0b0b0ff)
+behind text 46,328.82 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+strike 107.4,457.02 91.8x1 Solid(#dd3c3cff)
+caret 116.58,23.65 2x17 Solid(#1f1f1fff)
+formula 262.81,21.55 11.5x22.5 from 23x45 pixels
+formula 179.5,108.65 37x58 from 74x116 pixels
+formula 151,211.7 94x12 from 188x24 pixels
+formula 184.5,268.75 43x12 from 86x24 pixels
+formula 177.75,381.9 40.5x11.5 from 81x23 pixels
+picture elements 0
+pointer IBeam 0,0 396x518
+
+== caret at "\\sum"
+frame line height 28.05 total 443.02 wrap 2592 indent 12 gutter 0 top 16 lines 21 last byte 174 moved above 0
+row 0 bytes 0..42 at 36,16 high 28.05 "Inline \u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007} and \u{2007}\u{2007} here." 17px wide 266.22 [7 prose 400] [7 code 400] [5 prose 400] [2 code 400] [6 prose 400] [7 #2e2e2eff, 21 #2e2e2efe, 5 #2e2e2eff, 6 #2e2e2efe, 6 #2e2e2eff] map 0..42 0..7=0..7 7..28=7..18 whole 28..33=18..23 33..39=23..36 whole 39..45=36..42
+row 1 bytes 43..43 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,72.1 high 28.05 "$$\\sum_{i=0}^{n} i$$" 17px wide 183.6 [20 code 400] [20 #2e2e2eff] map 44..64 0..20=44..64
+row 3 bytes 65..65 at 36,100.15 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,128.2 high 29
+row 8 bytes 90..90 at 36,157.2 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,185.25 high 29
+row 12 bytes 115..115 at 36,214.25 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 60,242.3 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 116..122 0..4=118..122
+row 14 bytes 123..123 at 36,270.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,298.4 high 28.5
+row 18 bytes 148..148 at 36,326.9 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,354.95 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 234.6 [7 prose 400] [10 code 400] [7 prose 400] [7 #2e2e2eff, 10 #2e2e2efe, 7 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,383 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+behind text 40,185.25 3x29 Solid(#b0b0b0ff)
+behind text 46,253.82 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+strike 107.4,382.02 91.8x1 Solid(#dd3c3cff)
+caret 54.36,79.75 2x17 Solid(#1f1f1fff)
+formula 111.53,26.07 56x17 from 112x34 pixels
+formula 226.09,21.55 11.5x22.5 from 23x45 pixels
+formula 151,136.7 94x12 from 188x24 pixels
+formula 184.5,193.75 43x12 from 86x24 pixels
+formula 177.75,306.9 40.5x11.5 from 81x23 pixels
+picture elements 0
+pointer IBeam 0,0 396x443
+
+== caret at "x = y"
+frame line height 28.05 total 549.38 wrap 2592 indent 12 gutter 0 top 16 lines 21 last byte 174 moved above 0
+row 0 bytes 0..42 at 36,16 high 28.05 "Inline \u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007} and \u{2007}\u{2007} here." 17px wide 266.22 [7 prose 400] [7 code 400] [5 prose 400] [2 code 400] [6 prose 400] [7 #2e2e2eff, 21 #2e2e2efe, 5 #2e2e2eff, 6 #2e2e2efe, 6 #2e2e2eff] map 0..42 0..7=0..7 7..28=7..18 whole 28..33=18..23 33..39=23..36 whole 39..45=36..42
+row 1 bytes 43..43 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,72.1 high 75
+row 3 bytes 65..65 at 36,147.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 48,175.15 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 66..73 0..0=73..73
+row 5 bytes 74..79 at 50,193.85 high 25.5 "x = y" 15.64px wide 42.23 [5 code 400] [5 #2e2e2eff] map 74..79 0..5=74..79
+row 6 bytes 80..85 at 50,219.35 high 25.5 "z = w" 15.64px wide 42.23 [5 code 400] [5 #2e2e2eff] map 80..85 0..5=80..85
+row 7 bytes 86..89 at 48,244.85 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 86..89 0..0=89..89
+row 8 bytes 90..90 at 36,263.55 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 36,291.6 high 29
+row 12 bytes 115..115 at 36,320.6 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 60,348.65 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 116..122 0..4=118..122
+row 14 bytes 123..123 at 36,376.7 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,404.75 high 28.5
+row 18 bytes 148..148 at 36,433.25 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,461.3 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 234.6 [7 prose 400] [10 code 400] [7 prose 400] [7 #2e2e2eff, 10 #2e2e2efe, 7 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,489.35 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+behind text 36,175.15 324x18.7 Solid(#e6e6e3ff)
+behind text 36,175.15 324x1 Solid(#b0b0b0ff)
+behind text 36,193.85 324x25.5 Solid(#e6e6e3ff)
+behind text 36,219.35 324x25.5 Solid(#e6e6e3ff)
+behind text 36,244.85 324x18.7 Solid(#e6e6e3ff)
+behind text 36,262.55 324x1 Solid(#b0b0b0ff)
+behind text 40,291.6 3x29 Solid(#b0b0b0ff)
+behind text 46,360.17 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+strike 107.4,488.38 91.8x1 Solid(#dd3c3cff)
+caret 50,200.74 2x15.64 Solid(#1f1f1fff)
+marker at 303.24,175.15 high 18.7 "math" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+copy button 340.78,178.89 11.22x11.22 #5e5e5eff press 336.78,175.15 19.22x18.7 for line 4
+formula 111.53,26.07 56x17 from 112x34 pixels
+formula 226.09,21.55 11.5x22.5 from 23x45 pixels
+formula 179.5,80.6 37x58 from 74x116 pixels
+formula 184.5,300.1 43x12 from 86x24 pixels
+formula 177.75,413.25 40.5x11.5 from 81x23 pixels
+picture elements 0
+pointer IBeam 0,0 396x549.5
+
+== caret at "q = r"
+frame line height 28.05 total 523.88 wrap 2592 indent 12 gutter 0 top 16 lines 21 last byte 174 moved above 0
+row 0 bytes 0..42 at 36,16 high 28.05 "Inline \u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007} and \u{2007}\u{2007} here." 17px wide 266.22 [7 prose 400] [7 code 400] [5 prose 400] [2 code 400] [6 prose 400] [7 #2e2e2eff, 21 #2e2e2efe, 5 #2e2e2eff, 6 #2e2e2efe, 6 #2e2e2eff] map 0..42 0..7=0..7 7..28=7..18 whole 28..33=18..23 33..39=23..36 whole 39..45=36..42
+row 1 bytes 43..43 at 36,44.05 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 43..43 0..0=43..43
+row 2 bytes 44..64 at 36,72.1 high 75
+row 3 bytes 65..65 at 36,147.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 65..65 0..0=65..65
+row 4 bytes 66..73 at 36,175.15 high 29
+row 8 bytes 90..90 at 36,204.15 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 90..90 0..0=90..90
+row 9 bytes 91..100 at 64,232.2 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 91..100 0..0=100..100
+row 10 bytes 101..108 at 66,250.9 high 25.5 "q = r" 15.64px wide 42.23 [5 code 400] [5 #2e2e2eff] map 101..108 0..5=103..108
+row 11 bytes 109..114 at 64,276.4 high 18.7 " " 13.26px wide 7.16 [1 code 400] [1 #2e2e2eff] map 109..114 0..0=114..114
+row 12 bytes 115..115 at 36,295.1 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 115..115 0..0=115..115
+row 13 bytes 116..122 at 60,323.15 high 28.05 "item" 17px wide 40.8 [4 prose 400] [4 #2e2e2eff] map 116..122 0..4=118..122
+row 14 bytes 123..123 at 36,351.2 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 123..123 0..0=123..123
+row 15 bytes 124..133 at 36,379.25 high 28.5
+row 18 bytes 148..148 at 36,407.75 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 148..148 0..0=148..148
+row 19 bytes 149..173 at 36,435.8 high 28.05 "Broken $\\frac{1}$ stays." 17px wide 234.6 [7 prose 400] [10 code 400] [7 prose 400] [7 #2e2e2eff, 10 #2e2e2efe, 7 #2e2e2eff] map 149..173 0..24=149..173
+row 20 bytes 174..174 at 36,463.85 high 28.05 " " 17px wide 10.2 [1 prose 400] [1 #2e2e2eff] map 174..174 0..0=174..174
+behind text 40,232.2 3x18.7 Solid(#b0b0b0ff)
+behind text 52,232.2 308x18.7 Solid(#e6e6e3ff)
+behind text 52,232.2 308x1 Solid(#b0b0b0ff)
+behind text 40,250.9 3x25.5 Solid(#b0b0b0ff)
+behind text 52,250.9 308x25.5 Solid(#e6e6e3ff)
+behind text 40,276.4 3x18.7 Solid(#b0b0b0ff)
+behind text 52,276.4 308x18.7 Solid(#e6e6e3ff)
+behind text 52,294.1 308x1 Solid(#b0b0b0ff)
+behind text 46,334.68 5x5 Solid(#5e5e5eff) round 2.5/2.5/2.5/2.5
+strike 107.4,462.88 91.8x1 Solid(#dd3c3cff)
+caret 66,257.79 2x15.64 Solid(#1f1f1fff)
+marker at 303.24,232.2 high 18.7 "math" 12.75px wide 27.54 [4 code 400] [4 #5e5e5eff]
+copy button 340.78,235.94 11.22x11.22 #5e5e5eff press 336.78,232.2 19.22x18.7 for line 9
+formula 111.53,26.07 56x17 from 112x34 pixels
+formula 226.09,21.55 11.5x22.5 from 23x45 pixels
+formula 179.5,80.6 37x58 from 74x116 pixels
+formula 151,183.65 94x12 from 188x24 pixels
+formula 177.75,387.75 40.5x11.5 from 81x23 pixels
+picture elements 0
+pointer IBeam 0,0 396x524
+
