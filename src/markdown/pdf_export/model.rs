@@ -274,6 +274,11 @@ impl Container {
     }
 }
 
+/// Deepest quote and list nesting kept in the PDF. The layout and the drop of
+/// the block tree recurse once per level, so without a limit a line of a few
+/// thousand `>` overflows the stack. Deeper text is kept, at this level.
+const MAX_CONTAINER_DEPTH: usize = 64;
+
 struct ActiveImage {
     dest_url: String,
     size: Option<(u32, Option<u32>)>,
@@ -332,6 +337,10 @@ fn build_markdown_model(
     let (markdown, events) = parse_text_export_events(markdown, true, true);
 
     let mut containers: Vec<Container> = vec![Container::Root(Vec::new())];
+    // Open containers below the depth limit, which have no entry above, and
+    // that count outside each open footnote definition.
+    let mut skipped = 0usize;
+    let mut skipped_outside_note: Vec<usize> = Vec::new();
     let mut footnotes: Vec<FootnoteEntry> = Vec::new();
     // Keyed by heading text, so std's randomly seeded hasher (not FxHash).
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
@@ -543,11 +552,19 @@ fn build_markdown_model(
             Event::Start(Tag::BlockQuote(_)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
+                if skipped > 0 || containers.len() >= MAX_CONTAINER_DEPTH {
+                    skipped += 1;
+                    continue;
+                }
                 containers.push(Container::BlockQuote(Vec::new()));
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
+                if skipped > 0 {
+                    skipped -= 1;
+                    continue;
+                }
                 if let Some(Container::BlockQuote(blocks)) = containers.pop() {
                     if let Some(top) = containers.last_mut() {
                         top.push_block(PdfBlock::BlockQuote(blocks));
@@ -558,6 +575,11 @@ fn build_markdown_model(
             Event::Start(Tag::List(start)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
+                // A list is no use without room for its items.
+                if skipped > 0 || containers.len() + 1 >= MAX_CONTAINER_DEPTH {
+                    skipped += 1;
+                    continue;
+                }
                 containers.push(Container::List {
                     ordered_start: start,
                     items: Vec::new(),
@@ -566,6 +588,10 @@ fn build_markdown_model(
             Event::End(TagEnd::List(_)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
+                if skipped > 0 {
+                    skipped -= 1;
+                    continue;
+                }
                 if let Some(Container::List {
                     ordered_start,
                     items,
@@ -583,6 +609,10 @@ fn build_markdown_model(
             Event::Start(Tag::Item) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
+                if skipped > 0 {
+                    skipped += 1;
+                    continue;
+                }
                 containers.push(Container::ListItem {
                     task: None,
                     blocks: Vec::new(),
@@ -591,6 +621,10 @@ fn build_markdown_model(
             Event::End(TagEnd::Item) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
+                if skipped > 0 {
+                    skipped -= 1;
+                    continue;
+                }
                 if let Some(Container::ListItem { task, blocks }) = containers.pop() {
                     if let Some(Container::List { items, .. }) = containers.last_mut() {
                         items.push(ListItem { task, blocks });
@@ -598,6 +632,8 @@ fn build_markdown_model(
                 }
             }
 
+            // The box of a skipped item must not land on the item around it.
+            Event::TaskListMarker(_) if skipped > 0 => {}
             Event::TaskListMarker(checked) => {
                 if let Some(Container::ListItem { task, .. }) = containers.last_mut() {
                     *task = Some(checked);
@@ -675,10 +711,12 @@ fn build_markdown_model(
                     label: label.into_string(),
                     blocks: Vec::new(),
                 });
+                skipped_outside_note.push(std::mem::take(&mut skipped));
             }
             Event::End(TagEnd::FootnoteDefinition) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
+                skipped = skipped_outside_note.pop().unwrap_or(0);
                 if let Some(Container::Footnote { label, blocks }) = containers.pop() {
                     footnotes.push(FootnoteEntry { label, blocks });
                 }
@@ -1076,5 +1114,119 @@ mod tests {
             spans.iter().all(|s| !s.style.highlight),
             "highlight leaked into next heading: {spans:?}"
         );
+    }
+
+    fn block_depth(blocks: &[PdfBlock]) -> usize {
+        blocks
+            .iter()
+            .map(|block| match block {
+                PdfBlock::BlockQuote(inner) => 1 + block_depth(inner),
+                PdfBlock::List { items, .. } => {
+                    2 + items
+                        .iter()
+                        .map(|item| block_depth(&item.blocks))
+                        .max()
+                        .unwrap_or(0)
+                }
+                PdfBlock::FootnoteSection(notes) => notes
+                    .iter()
+                    .map(|note| block_depth(&note.blocks))
+                    .max()
+                    .unwrap_or(0),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn all_text(blocks: &[PdfBlock], out: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                PdfBlock::Paragraph(spans) => {
+                    out.push(spans.iter().map(|s| s.text.as_str()).collect());
+                }
+                PdfBlock::BlockQuote(inner) => all_text(inner, out),
+                PdfBlock::List { items, .. } => {
+                    for item in items {
+                        assert_eq!(item.task, None);
+                        all_text(&item.blocks, out);
+                    }
+                }
+                PdfBlock::FootnoteSection(notes) => {
+                    for note in notes {
+                        all_text(&note.blocks, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Each level was a level of recursion, so a few thousand overflowed the
+    /// stack, which ends the app.
+    #[test]
+    fn very_deep_nesting_keeps_its_text_at_a_bounded_depth() {
+        let deep = 3_000;
+        let cases = [
+            (
+                format!("{}in\n\nafter", "> ".repeat(deep)),
+                vec!["in", "after"],
+            ),
+            (
+                format!("{}in\n\nafter", "- ".repeat(deep)),
+                vec!["in", "after"],
+            ),
+            (
+                format!("{}in\n\nafter", "> - ".repeat(deep)),
+                vec!["in", "after"],
+            ),
+            // Around the limit, where a list could fit without its items.
+            (
+                format!("{}- in\n\nafter", "> ".repeat(61)),
+                vec!["in", "after"],
+            ),
+            (
+                format!("{}- in\n\nafter", "> ".repeat(62)),
+                vec!["in", "after"],
+            ),
+            (
+                format!("{}- in\n\nafter", "> ".repeat(63)),
+                vec!["in", "after"],
+            ),
+        ];
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                for (md, expected) in cases {
+                    let head: String = md.chars().take(8).collect();
+                    let doc = build_markdown_model(&md, None, None);
+                    assert!(block_depth(&doc.blocks) < MAX_CONTAINER_DEPTH, "{head:?}");
+                    let mut text = Vec::new();
+                    all_text(&doc.blocks, &mut text);
+                    assert_eq!(text, expected, "{head:?}");
+                    let out = crate::markdown::export_to_pdf(
+                        "deep",
+                        &md,
+                        crate::model::FileType::Markdown,
+                        crate::model::PdfExportSettings::default(),
+                        None,
+                        None,
+                    );
+                    assert!(out.is_ok(), "{head:?}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_task_or_footnote_below_the_depth_limit_does_not_change_the_text_around_it() {
+        let q = "> ".repeat(80);
+        let md = format!("{q}- [x] done\n\n{q}[^n]: note\n{q}\n{q}ref[^n]\n\nafter\n");
+        let doc = build_markdown_model(&md, None, None);
+        let mut text = Vec::new();
+        all_text(&doc.blocks, &mut text);
+        assert_eq!(text, ["done", "ref[n]", "after", "note"]);
     }
 }

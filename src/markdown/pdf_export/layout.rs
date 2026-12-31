@@ -2471,8 +2471,12 @@ fn distribute_column_widths(desired: &[f32], total_width: f32) -> Vec<f32> {
     if n == 0 {
         return Vec::new();
     }
+    if n == 1 {
+        return vec![total_width];
+    }
     let min_col = (total_width / n as f32).min(42.0);
-    let max_col = total_width * 0.65;
+    // `clamp` panics when the floor is above the cap, as in a very narrow table.
+    let max_col = (total_width * 0.65).max(min_col);
     let mut clamped: Vec<f32> = desired.iter().map(|&w| w.clamp(min_col, max_col)).collect();
     let sum: f32 = clamped.iter().sum();
     if sum <= 0.0 {
@@ -2897,5 +2901,27 @@ let {} = 1;
             col0_w < col1_w * 0.5,
             "multi-line <br> column ({col0_w}) should stay much narrower than wide column ({col1_w})"
         );
+    }
+
+    #[test]
+    fn a_table_in_a_very_narrow_place_gets_valid_column_widths() {
+        assert_eq!(distribute_column_widths(&[30.0], 50.0), [50.0]);
+        for total in [10.0f32, 50.0, 64.0, 65.0, 500.0] {
+            for n in 1..6 {
+                let widths = distribute_column_widths(&vec![30.0; n], total);
+                let sum: f32 = widths.iter().sum();
+                assert!(
+                    (sum - total).abs() < 0.1,
+                    "{n} columns in {total}: {widths:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_column_table_in_deep_quotes_is_laid_out() {
+        let q = "> ".repeat(40);
+        let doc = lay_out(&format!("{q}| a |\n{q}| --- |\n{q}| b |\n"));
+        assert!(!doc.pages.is_empty());
     }
 }
