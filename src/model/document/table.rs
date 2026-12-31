@@ -150,7 +150,8 @@ impl DocumentTab {
             }
             let start = table.source.start;
             if start == 0 {
-                self.edit(0..0, "\n\n");
+                let br = self.line_break(0);
+                self.edit(0..0, &br.repeat(2));
                 self.caret.move_to(0);
             } else {
                 let ending = line_ending_len_before(&self.content, start);

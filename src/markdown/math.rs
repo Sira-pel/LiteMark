@@ -139,7 +139,9 @@ pub fn split_formula(source: &str) -> Option<(&str, MathMode)> {
 pub fn lone_display_formula(line: &str) -> Option<&str> {
     let text = line.trim();
     let inner = text.strip_prefix("$$")?.strip_suffix("$$")?;
-    if inner.trim().is_empty() || inner.contains("$$") || inner.ends_with('\\') {
+    // `\\$$` is a line break and then the closing `$$`; only `\$$` is escaped.
+    let escaped = super::engine::is_escaped_at(inner.as_bytes(), inner.len());
+    if inner.trim().is_empty() || inner.contains("$$") || escaped {
         return None;
     }
     Some(inner)
@@ -378,6 +380,7 @@ mod tests {
         assert_eq!(lone_display_formula("see $$x$$"), None);
         assert_eq!(lone_display_formula("$$a$$ and $$b$$"), None);
         assert_eq!(lone_display_formula("$$a\\$$"), None);
+        assert_eq!(lone_display_formula(r"$$a\\$$"), Some(r"a\\"));
         assert_eq!(lone_display_formula("$x$"), None);
     }
 

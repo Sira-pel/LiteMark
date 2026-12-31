@@ -2374,9 +2374,12 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             let placeholder_h = placeholder_height(self.font_size);
             for &img_line_idx in &self.parsed.meta.image_lines {
                 let idx = img_line_idx as usize;
-                let showing_raw = self.raw_picture_line == Some(idx);
                 if let Some(pline) = self.parsed.lines.get(idx) {
-                    if let Some(line_text) = content.get(pline.source()) {
+                    let src = pline.source();
+                    let showing_raw = self.raw_picture_line == Some(src.start)
+                        && self.selection.start >= src.start
+                        && self.selection.end <= src.end;
+                    if let Some(line_text) = content.get(src) {
                         if let Some(image) = parse_image_line(line_text) {
                             let target =
                                 resolve_image_target(&image.target, self.base_dir.as_deref());
@@ -2978,7 +2981,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         // shaping, even when an edit elsewhere moved a column width.
                         let fits_one_line = || -> Option<Pixels> {
                             for col_idx in 0..num_cols {
-                                let cell_range = row.cells_rel.get(col_idx)?.to_abs(row.line_start);
+                                let cell_range = row.cell_rel(col_idx)?.to_abs(row.line_start);
                                 let raw = content.get(cell_range.clone()).unwrap_or("");
                                 let key = table_cell_key(
                                     raw,
@@ -3026,9 +3029,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                                 let cell_geoms: Vec<(usize, Bounds<Pixels>)> = (0..num_cols)
                                     .map(|col_idx| {
                                         let anchor = row
-                                            .raw_cells_rel
-                                            .get(col_idx)
-                                            .or_else(|| row.cells_rel.get(col_idx))
+                                            .raw_cell_rel(col_idx)
                                             .map_or(parsed_line.source_start(), |r| {
                                                 r.to_abs(row.line_start).start
                                             });
@@ -3082,13 +3083,11 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         let mut cell_preps = Vec::with_capacity(num_cols);
                         for col_idx in 0..num_cols {
                             let cell_range = row
-                                .cells_rel
-                                .get(col_idx)
+                                .cell_rel(col_idx)
                                 .map(|r| r.to_abs(row.line_start))
                                 .unwrap_or(parsed_line.source_start()..parsed_line.source_start());
                             let raw_range = row
-                                .raw_cells_rel
-                                .get(col_idx)
+                                .raw_cell_rel(col_idx)
                                 .map(|r| r.to_abs(row.line_start))
                                 .unwrap_or_else(|| cell_range.clone());
                             let align = alignments

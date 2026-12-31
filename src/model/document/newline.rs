@@ -216,6 +216,19 @@ impl DocumentTab {
             return true;
         }
 
+        // Spans that open right at the caret have no text before it: they move
+        // to the new line whole. Closing them here would leave `****` behind.
+        let mut before_end = cursor;
+        let mut leading_space = String::new();
+        for p in spanning.iter().rev() {
+            let between = &self.content[p.open_delim.end.min(before_end)..before_end];
+            if !between.trim().is_empty() {
+                break;
+            }
+            leading_space.insert_str(0, between);
+            before_end = before_end.min(p.open_delim.start);
+        }
+
         let run_start = spanning
             .iter()
             .map(|p| p.open_delim.start)
@@ -229,8 +242,13 @@ impl DocumentTab {
 
         let open_ranges =
             merge_adjacent_ranges(spanning.iter().map(|p| p.open_delim.clone()).collect());
-        let close_ranges =
-            merge_adjacent_ranges(spanning.iter().map(|p| p.close_delim.clone()).collect());
+        let close_ranges = merge_adjacent_ranges(
+            spanning
+                .iter()
+                .filter(|p| p.open_delim.start < before_end)
+                .map(|p| p.close_delim.clone())
+                .collect(),
+        );
         let openers: String = open_ranges
             .iter()
             .map(|r| &self.content[r.clone()])
@@ -240,7 +258,7 @@ impl DocumentTab {
             .map(|r| &self.content[r.clone()])
             .collect();
 
-        let prefix = self.content[run_start..cursor].to_string();
+        let prefix = self.content[run_start..before_end].to_string();
         let suffix = self.content[cursor..run_end].to_string();
         let before_core_len = prefix.trim_end().len();
         let before_tail = &prefix[before_core_len..];
@@ -253,6 +271,7 @@ impl DocumentTab {
             repl.push_str(&closers);
         }
         repl.push_str(before_tail);
+        repl.push_str(&leading_space);
         repl.push_str(line_ins);
         if !after_core.is_empty() {
             repl.push_str(after_head);
@@ -1081,7 +1100,7 @@ impl DocumentTab {
                         let start = line_start + q_len + item.marker_end;
                         self.edit(start..cursor, "");
                     } else {
-                        self.edit(line_start + q_len..cursor, "");
+                        self.edit_removing(line_start + q_len..cursor);
                     }
                     return true;
                 }

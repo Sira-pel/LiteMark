@@ -617,7 +617,7 @@ pub fn snap_off_ending_interior(content: &str, offset: usize) -> usize {
 
 /// Byte length of the line ending that ends immediately before `offset`.
 pub fn line_ending_len_before(content: &str, offset: usize) -> usize {
-    if offset == 0 {
+    if offset == 0 || offset > content.len() {
         return 0;
     }
     let bytes = content.as_bytes();

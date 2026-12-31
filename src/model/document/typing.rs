@@ -303,7 +303,10 @@ impl DocumentTab {
             let prev_is_lt = typed_tag_cont
                 && range.start > 0
                 && self.content[..range.start].ends_with('<')
-                && !self.content[..range.start].ends_with("\\<");
+                && !crate::markdown::engine::is_escaped_at(
+                    self.content.as_bytes(),
+                    range.start - 1,
+                );
             if starts_tag || prev_is_lt {
                 let in_code = {
                     let parsed = self.parsed();

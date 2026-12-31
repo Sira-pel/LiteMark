@@ -120,7 +120,7 @@ impl TablePlan {
             }
         }
         let rel = point - start;
-        start + rel.min(new_len)
+        start + crate::model::text_ops::floor_char_boundary(&self.new_text, rel)
     }
 }
 
@@ -1202,8 +1202,7 @@ mod tests {
             if let Some(trow) = parsed.table_row_ref(line) {
                 if seen == row {
                     return trow
-                        .cells_rel
-                        .get(col)
+                        .cell_rel(col)
                         .map(|range| range.to_abs(trow.line_start).start)
                         .unwrap_or(0);
                 }

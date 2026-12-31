@@ -7745,3 +7745,110 @@ fn inline_toggle_formats_part_of_a_code_span_with_text_around_it() {
         assert_eq!(doc.content, expected);
     }
 }
+
+/// `1000.` becomes `1.` under the bullet, so the text gets shorter although
+/// it moves right. The length was subtracted without a sign.
+#[test]
+fn indenting_a_long_number_under_a_bullet_keeps_the_caret_on_its_text() {
+    let source = "- bar\n1000. foo";
+    for mode in [ViewMode::Wysiwyg, ViewMode::Raw] {
+        for (selection, expected) in [(15..15, ""), (12..12, "foo"), (12..15, "foo")] {
+            let mut doc = find_doc(source);
+            doc.view_mode = mode;
+            doc.caret.range = selection.clone();
+            doc.indent();
+            assert_eq!(doc.content, "- bar\n  1. foo", "{mode:?} {selection:?}");
+            let caret = doc.selection_range();
+            assert_eq!(
+                &doc.content[caret.start..],
+                expected,
+                "{mode:?} {selection:?}"
+            );
+            assert_eq!(caret.len(), selection.len(), "{mode:?} {selection:?}");
+        }
+        // Inside the number, and a number much longer than the indent.
+        for (source, at) in [(source, 8), ("- bar\n100000000. foo", 20)] {
+            let mut doc = find_doc(source);
+            doc.view_mode = mode;
+            doc.caret.range = at..at;
+            doc.indent();
+            assert!(doc.cursor_offset() >= 8, "{mode:?} {source:?}");
+            assert!(
+                doc.cursor_offset() <= doc.content.len(),
+                "{mode:?} {source:?}"
+            );
+        }
+    }
+}
+
+/// Enter before the first letter of a span closed it first, which left an
+/// empty `****` on the old line.
+#[test]
+fn enter_at_the_start_of_a_span_moves_the_whole_span_down() {
+    for (source, at, expected, caret) in [
+        ("**bold** x", 2, "\n**bold** x", 3),
+        ("a **bold** x", 4, "a \n**bold** x", 5),
+        ("a *it* x", 3, "a \n*it* x", 4),
+        ("a `code`", 3, "a \n`code`", 4),
+        ("a ***both*** x", 5, "a \n***both*** x", 6),
+        // Only the inner span starts at the caret.
+        ("**a *b* c**", 5, "**a** \n***b* c**", 10),
+        // In the middle, both halves keep the format.
+        ("**bold**", 4, "**bo**\n**ld**", 9),
+    ] {
+        let mut doc = find_doc(source);
+        doc.view_mode = ViewMode::Wysiwyg;
+        doc.caret.range = at..at;
+        doc.smart_newline(false);
+        assert_eq!(doc.content, expected, "{source:?}");
+        assert_eq!(doc.caret.range, caret..caret, "{source:?}");
+        doc.undo();
+        assert_eq!(doc.content, source);
+    }
+}
+
+#[test]
+fn leaving_a_table_at_the_top_uses_the_notes_line_ending() {
+    for br in ["\n", "\r\n"] {
+        let source = format!("| a |{br}| --- |{br}| b |{br}");
+        let mut doc = find_doc(&source);
+        doc.caret.range = 2..2;
+        assert!(doc.table_edge_exit(-1));
+        assert_eq!(doc.content, format!("{br}{br}{source}"));
+        assert_eq!(doc.caret.range, 0..0);
+    }
+}
+
+#[test]
+fn removing_a_quoted_list_number_renumbers_the_items_below() {
+    for quote in ["", "> ", "> > "] {
+        let list = |lines: [&str; 3]| lines.map(|line| format!("{quote}{line}\n")).concat();
+        let source = list(["1. a", "2. b", "3. c"]);
+        let mut doc = find_doc(&source);
+        doc.view_mode = ViewMode::Wysiwyg;
+        let at = source.find('b').unwrap();
+        doc.caret.range = at..at;
+        assert!(doc.smart_backspace());
+        let plain = {
+            let mut doc = find_doc("1. a\n2. b\n3. c\n");
+            doc.view_mode = ViewMode::Wysiwyg;
+            doc.caret.range = 8..8;
+            doc.smart_backspace();
+            doc.content.clone()
+        };
+        let expected: String = plain.lines().map(|l| format!("{quote}{l}\n")).collect();
+        assert_eq!(doc.content, expected);
+        doc.undo();
+        assert_eq!(doc.content, source);
+    }
+}
+
+#[test]
+fn a_typed_tag_after_two_backslashes_is_still_escaped() {
+    for (source, expected) in [("x\\<", "x\\<b"), ("x\\\\<", "x\\\\\\<b"), ("x<", "x\\<b")] {
+        let mut doc = find_doc(source);
+        let at = source.len();
+        doc.insert_text_in_mode(at..at, "b", ViewMode::Wysiwyg);
+        assert_eq!(doc.content, expected, "{source:?}");
+    }
+}
