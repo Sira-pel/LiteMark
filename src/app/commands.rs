@@ -395,6 +395,8 @@ impl LiteMarkApp {
         let tab = DocumentTab::new(new_id.clone(), title, String::new(), None, None);
         self.tabs.push(tab);
         self.activate_tab(new_id);
+        // The hits belong to the note left behind.
+        self.refresh_find();
     }
 
     pub fn handle_close_tab(&mut self, id: String) {

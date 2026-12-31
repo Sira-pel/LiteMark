@@ -478,12 +478,12 @@ impl LiteMarkApp {
                     None,
                     None,
                 ));
+                self.activate_tab(new_id.clone());
                 Some(new_id)
             } else {
                 let pos = removed.first().map(|(ix, _)| *ix).unwrap_or(0);
-                if let Some(tab) = self.tabs.get(pos.min(self.tabs.len() - 1)) {
-                    self.active_tab_id = tab.id.clone();
-                }
+                let next = self.tabs[pos.min(self.tabs.len() - 1)].id.clone();
+                self.activate_tab(next);
                 None
             }
         } else {
@@ -523,7 +523,18 @@ impl LiteMarkApp {
             let at = ix.min(self.tabs.len());
             self.tabs.insert(at, tab);
         }
-        self.active_tab_id = prev_active;
+        // The user may have closed that tab while the trash was running.
+        let open = |id: &str| self.tabs.iter().any(|tab| tab.id == id);
+        let target = if open(&prev_active) {
+            Some(prev_active)
+        } else if open(&self.active_tab_id) {
+            None
+        } else {
+            self.tabs.first().map(|tab| tab.id.clone())
+        };
+        if let Some(target) = target {
+            self.activate_tab(target);
+        }
         if restore_selection {
             self.selected_target = prev_selected;
         }

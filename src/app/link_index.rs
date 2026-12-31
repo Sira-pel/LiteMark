@@ -280,7 +280,7 @@ impl LiteMarkApp {
         tab.edit(link.range.clone(), &text);
         tab.caret.move_to(link.range.start + caret);
         tab.refresh_cursor();
-        self.active_tab_id = link.tab_id;
+        self.activate_tab(link.tab_id);
         self.refresh_find();
         self.scroll_selection_into_view();
         cx.notify();
@@ -408,7 +408,7 @@ impl LiteMarkApp {
         tab.edit(link.range.clone(), &text);
         tab.caret.move_to(link.range.start + text.len());
         tab.refresh_cursor();
-        self.active_tab_id = link.tab_id;
+        self.activate_tab(link.tab_id);
         self.refresh_find();
         self.scroll_selection_into_view();
         cx.notify();
