@@ -560,6 +560,8 @@ pub const LINE_ROWS_CACHE_MAX: usize = 1024;
 pub struct LayoutCache {
     /// `ParseMeta::generation` of the parse these entries belong to.
     pub(super) generation: u64,
+    /// Which reference labels were defined when the rows were wrapped.
+    reference_generation: u64,
     /// WYSIWYG: bounded per-line cache of wrapped visual rows for recently
     /// painted lines (`<= LINE_ROWS_CACHE_MAX` entries instead of an O(N) Vec).
     pub(super) lines: crate::fxhash::FxHashMap<usize, CachedRows>,
@@ -683,9 +685,12 @@ impl LayoutCache {
         if self.generation == meta.generation && self.estimate.len() == doc.lines.len() {
             return;
         }
+        // A definition can change display byte ranges anywhere in the note.
+        // Only follow a local splice when the same labels still resolve.
         match meta.last_splice {
             Some((from, start, removed, inserted))
                 if from == self.generation
+                    && self.reference_generation == meta.reference_generation
                     && start + removed <= self.estimate.len()
                     && self.estimate.len() - removed + inserted == doc.lines.len() =>
             {
@@ -732,6 +737,7 @@ impl LayoutCache {
             }
         }
         self.generation = meta.generation;
+        self.reference_generation = meta.reference_generation;
     }
 
     /// Estimate the height of every line `estimate` has none for, from the

@@ -79,6 +79,77 @@ fn assert_same_relative_geometry(edited: &Geometry, fresh: &Geometry) {
     }
 }
 
+/// Rename a definition past the first parser checkpoint. The first line is
+/// outside the splice, but its reference now resolves to just "x".
+fn resolve_distant_reference(
+    view: &Entity<LiteMarkApp>,
+    cx: &mut VisualTestContext,
+    text: &str,
+) -> String {
+    let at = text.find("X]:").unwrap();
+    let mut expected = text.to_owned();
+    expected.replace_range(at..at + 1, "e");
+    view.update(cx, |app, _| {
+        let tab = app.active_tab_mut().unwrap();
+        tab.insert_text_in_mode(at..at + 1, "e", ViewMode::Wysiwyg);
+        tab.place(0, false);
+        assert_eq!(tab.content, expected);
+        let (_, start, _, _) = tab.parsed().meta.last_splice.unwrap();
+        assert!(start > 2, "the reference must be outside the splice");
+    });
+    redraw(cx);
+    expected
+}
+
+#[std_test]
+fn resolving_distant_reference_rewraps_cached_paragraph() {
+    let text = format!(
+        "{}[x][long-reference] tail\n{}[long-referencX]: https://example.com\n",
+        "word ".repeat(30),
+        "\n".repeat(68),
+    );
+    let (view, mut cx) = harness(&text, ViewMode::Wysiwyg);
+    let first_line = |view: &Entity<LiteMarkApp>, cx: &VisualTestContext| {
+        view.read_with(cx, |app, _| {
+            app.editor_paint
+                .borrow()
+                .rows
+                .iter()
+                .filter(|row| row.line_index == 0)
+                .map(|row| row.shaped.text.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(first_line(&view, &cx).len() > 1);
+    let edited = resolve_distant_reference(&view, &mut cx, &text);
+    let (fresh, fresh_cx) = harness(&edited, ViewMode::Wysiwyg);
+    assert_eq!(first_line(&view, &cx), first_line(&fresh, &fresh_cx));
+}
+
+#[std_test]
+fn resolving_distant_reference_resizes_cached_table() {
+    let text = format!(
+        "| a | b |\n|---|---|\n| [x][long-reference] | {} |\n{}[long-referencX]: https://example.com\n",
+        "wide ".repeat(30),
+        "\n".repeat(68),
+    );
+    let width = |view: &Entity<LiteMarkApp>, cx: &VisualTestContext| {
+        view.read_with(cx, |app, _| {
+            app.editor_paint.borrow().tables[0].columns[0]
+                .header_bounds
+                .size
+                .width
+        })
+    };
+    let (view, mut cx) = harness(&text, ViewMode::Wysiwyg);
+    let before = width(&view, &cx);
+    let edited = resolve_distant_reference(&view, &mut cx, &text);
+    let (fresh, fresh_cx) = harness(&edited, ViewMode::Wysiwyg);
+    let expected = width(&fresh, &fresh_cx);
+    assert!(expected < before);
+    assert_eq!(width(&view, &cx), expected);
+}
+
 /// Indices of rows whose text was shaped this frame.
 fn shaped_rows(view: &Entity<LiteMarkApp>, cx: &VisualTestContext) -> Vec<usize> {
     view.read_with(cx, |app, _| {

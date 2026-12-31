@@ -2569,6 +2569,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             layout_cache.table_keys = None;
             None
         } else {
+            table_width_cache.keep_for(&self.parsed);
             let font_key = table_width_key(
                 "",
                 &self.font_family,

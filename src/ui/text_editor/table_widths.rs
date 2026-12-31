@@ -18,6 +18,8 @@ pub type WrappedCellLines = Rc<[(usize, usize, Rc<ShapedLine>)]>;
 /// changing it, and must not force it to be measured and shaped again.
 #[derive(Clone, Default)]
 pub struct TableWidthCache {
+    /// A definition outside a table can change the text visible in its cells.
+    reference_generation: u64,
     pub entries: std::collections::HashMap<u64, TableWidthEntry>,
     /// Measured width of one cell, keyed by `table_cell_key`. An edit in one
     /// cell changes the table's key but leaves every other cell's entry, so
@@ -38,6 +40,13 @@ pub struct TableWidthCache {
 }
 
 impl TableWidthCache {
+    pub(super) fn keep_for(&mut self, doc: &ParsedDocument) {
+        if self.reference_generation != doc.meta.reference_generation {
+            self.clear_and_shrink();
+            self.reference_generation = doc.meta.reference_generation;
+        }
+    }
+
     pub fn clear_and_shrink(&mut self) {
         if !self.entries.is_empty() || self.entries.capacity() > 0 {
             self.entries.clear();
