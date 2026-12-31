@@ -150,6 +150,93 @@ fn resolving_distant_reference_resizes_cached_table() {
     assert_eq!(width(&view, &cx), expected);
 }
 
+/// Scrolls through the whole note, so the real height of every line is known.
+fn read_to_the_end(view: &Entity<LiteMarkApp>, cx: &mut VisualTestContext) {
+    for step in 0..=60 {
+        view.update(cx, |app, cx| {
+            let max = app.editor_scroll.max_offset().y;
+            let y = -max * (step as f32 / 60.0);
+            app.editor_scroll.set_offset(point(px(0.0), y));
+            cx.notify();
+        });
+        redraw(cx);
+    }
+}
+
+/// Paragraphs, tables and code. The first parts are full of references: they
+/// take up more room until they resolve, and their real height is not the one
+/// first estimated.
+fn note_with_references(definition: &str) -> String {
+    let mut text = String::new();
+    for i in 0..25 {
+        text.push_str(&format!(
+            "## Part {i}\n\n{}\n\n| a | [x][long-reference] |\n|---|---|\n| {i} | wide cell |\n\n- [ ] item\n  - nested\n\n```rust\nlet i = {i};\n```\n\n",
+            "word [x][long-reference] ".repeat(if i < 8 { 12 } else { 1 }),
+        ));
+    }
+    text + "[" + definition + "]: https://example.com\n"
+}
+
+/// The heights measured so far must outlive a new definition: going back to
+/// estimates for the lines above moves the page under the caret.
+#[std_test]
+fn adding_a_definition_does_not_move_the_page() {
+    let text = note_with_references("long-reference");
+    for typed in ["[^new]: note", "[new]: https://example.com"] {
+        let (view, mut cx) = harness(&text, ViewMode::Wysiwyg);
+        read_to_the_end(&view, &mut cx);
+        let at = text.find("## Part 12").unwrap();
+        view.update(&mut cx, |app, _| {
+            let tab = app.active_tab_mut().unwrap();
+            tab.insert_text_in_mode(at..at, "\n\n", ViewMode::Wysiwyg);
+            tab.place(at, false);
+        });
+        redraw(&mut cx);
+        redraw(&mut cx);
+        let caret_row = |cx: &VisualTestContext| {
+            view.read_with(cx, |app, _| {
+                let paint = app.editor_paint.borrow();
+                let row = crate::ui::text_editor::row_at_or_before(&paint.rows, at).unwrap();
+                row.origin.y
+            })
+        };
+        let before = caret_row(&cx);
+        view.update(&mut cx, |app, _| {
+            let tab = app.active_tab_mut().unwrap();
+            let labels = tab.parsed().meta.reference_generation;
+            tab.insert_text_in_mode(at..at, typed, ViewMode::Wysiwyg);
+            assert_ne!(tab.parsed().meta.reference_generation, labels);
+        });
+        redraw(&mut cx);
+        redraw(&mut cx);
+        let moved = caret_row(&cx) - before;
+        assert!(
+            moved.abs() < px(1.0),
+            "{typed:?} moved the page by {moved:?}"
+        );
+    }
+}
+
+/// Heights kept from before a rename are put right as their lines come into
+/// view, so the note ends up as tall as when it is opened afresh.
+#[std_test]
+fn renaming_a_definition_leaves_no_old_heights_behind() {
+    let text = note_with_references("long-referencX");
+    let (view, mut cx) = harness(&text, ViewMode::Wysiwyg);
+    read_to_the_end(&view, &mut cx);
+    let heights = |view: &Entity<LiteMarkApp>, cx: &VisualTestContext| {
+        view.read_with(cx, |app, _| app.editor_paint.borrow().total_height)
+    };
+    let before = heights(&view, &cx);
+    let edited = resolve_distant_reference(&view, &mut cx, &text);
+    read_to_the_end(&view, &mut cx);
+    let (fresh, mut fresh_cx) = harness(&edited, ViewMode::Wysiwyg);
+    read_to_the_end(&fresh, &mut fresh_cx);
+    let expected = heights(&fresh, &fresh_cx);
+    assert!(expected < before, "the rename must make lines shorter");
+    assert_eq!(heights(&view, &cx), expected);
+}
+
 /// Indices of rows whose text was shaped this frame.
 fn shaped_rows(view: &Entity<LiteMarkApp>, cx: &VisualTestContext) -> Vec<usize> {
     view.read_with(cx, |app, _| {

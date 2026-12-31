@@ -685,12 +685,9 @@ impl LayoutCache {
         if self.generation == meta.generation && self.estimate.len() == doc.lines.len() {
             return;
         }
-        // A definition can change display byte ranges anywhere in the note.
-        // Only follow a local splice when the same labels still resolve.
         match meta.last_splice {
             Some((from, start, removed, inserted))
                 if from == self.generation
-                    && self.reference_generation == meta.reference_generation
                     && start + removed <= self.estimate.len()
                     && self.estimate.len() - removed + inserted == doc.lines.len() =>
             {
@@ -723,6 +720,13 @@ impl LayoutCache {
                             self.math_lines.insert((idx as isize + delta) as usize, val);
                         }
                     }
+                }
+                // A new or renamed definition changes the text shown by lines
+                // anywhere in the note, so no wrapped row can be reused. The
+                // heights stay: they are put right as lines come into view,
+                // and measuring the note anew would move the page.
+                if self.reference_generation != meta.reference_generation {
+                    self.lines.clear();
                 }
                 self.estimate.splice(start, removed, inserted);
                 self.code.splice_for_edit(doc, start, removed, inserted);
