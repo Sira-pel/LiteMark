@@ -1,4 +1,8 @@
-//! Test-only: writes down everything one editor frame draws, as text.
+//! Test-only: writes down everything one editor frame is about to draw, as text.
+//!
+//! The frame is taken before `paint` draws it, so a mistake inside `paint`
+//! itself (a list it skips, a wrong order or clip) is not noticed. Add a check
+//! of what `paint` draws before changing how it works.
 //!
 //! `prepaint` fills a [`Prepaint`] and `paint` then empties most of its lists,
 //! so nothing outside this module could check the backgrounds, strikes, icons,

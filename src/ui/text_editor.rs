@@ -33,7 +33,8 @@ use super::note_images::{
     IMAGE_MARGIN_Y, IMAGE_RADIUS, MAX_IMAGE_HEIGHT, THUMB_GAP, THUMB_HEIGHT,
 };
 
-#[cfg(test)]
+// Linux only, like the tests that use it.
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod frame_record;
 mod layout_cache;
 mod table_widths;
@@ -5171,7 +5172,7 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         frame_record::note(bounds, prepaint);
         window.handle_input(
             &self.focus,

@@ -267,7 +267,7 @@ fn record_path(name: &str, mode: ViewMode) -> PathBuf {
 /// Draws the note in both views, once per frame that `frames` asks for, and
 /// compares each view's frames with its record.
 fn check(name: &str, content: &str, dir: Option<&Path>, frames: impl Fn(&mut Session)) {
-    let update = std::env::var_os("UPDATE_FRAME_RECORDS").is_some();
+    let update = std::env::var_os("UPDATE_FRAME_RECORDS").is_some_and(|value| value == "1");
     let mut wrong = String::new();
     for mode in [ViewMode::Raw, ViewMode::Wysiwyg] {
         let mut session = Session::open(content, mode, dir);
