@@ -7,6 +7,8 @@ use std::sync::Arc;
 use gpui::*;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::model::text_ops::{floor_char_boundary, range_from_utf16};
+
 type FieldChange = Arc<dyn Fn(&str, &mut App) + 'static>;
 pub type FieldSubmit = Arc<dyn Fn(&str, bool, &mut App) + 'static>;
 type FieldFocus = Arc<dyn Fn(&mut App) + 'static>;
@@ -494,7 +496,16 @@ impl LineField {
     }
 
     fn splice_text(&mut self, range_utf16: Option<Range<usize>>, new_text: &str) {
-        let new_text = new_text.replace(['\n', '\r'], "");
+        self.splice_clean_text(range_utf16, &new_text.replace(['\n', '\r'], ""));
+    }
+
+    /// Replace the range (or the preedit, or the selection) with `new_text`,
+    /// which must hold no line breaks. Returns where the new text landed.
+    fn splice_clean_text(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+    ) -> Range<usize> {
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
@@ -502,11 +513,11 @@ impl LineField {
             .unwrap_or_else(|| self.selected_range.clone());
         let range = clamp_range(&self.content, range);
         self.content =
-            (self.content[..range.start].to_owned() + &new_text + &self.content[range.end..])
-                .into();
+            (self.content[..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         let cursor = range.start + new_text.len();
         self.selected_range = cursor..cursor;
         self.marked_range = None;
+        range.start..cursor
     }
 }
 
@@ -518,7 +529,7 @@ impl EntityInputHandler for LineField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
+        let range = clamp_range(&self.content, self.range_from_utf16(&range_utf16));
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
     }
@@ -565,24 +576,21 @@ impl EntityInputHandler for LineField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace_text_in_range(range_utf16, new_text, window, cx);
-        if !new_text.is_empty() {
-            let end = self.selected_range.end;
-            let start = end.saturating_sub(new_text.replace(['\n', '\r'], "").len());
-            self.marked_range = Some(start..end);
+        let clean = new_text.replace(['\n', '\r'], "");
+        let placed = self.splice_clean_text(range_utf16, &clean);
+        if !clean.is_empty() {
+            if let Some(range) = new_selected_range {
+                // The IME counts from the start of the text it just sent, not
+                // from the start of the field.
+                let inner = clamp_range(&clean, range_from_utf16(&clean, &range));
+                self.selected_range = placed.start + inner.start..placed.start + inner.end;
+                self.selection_reversed = false;
+            }
+            self.marked_range = Some(placed);
         }
-        if let Some(range) = new_selected_range {
-            let utf8 = self.range_from_utf16(&range);
-            let base = self
-                .marked_range
-                .as_ref()
-                .map(|mark| mark.start)
-                .unwrap_or(0);
-            let start = (base + utf8.start).min(self.content.len());
-            let end = (base + utf8.end).min(self.content.len());
-            self.selected_range = start..end.max(start);
-        }
+        self.notify_change(cx);
         cx.notify();
+        window.refresh();
     }
 
     fn bounds_for_range(
@@ -667,8 +675,8 @@ impl Render for LineField {
 }
 
 fn clamp_range(content: &str, mut range: Range<usize>) -> Range<usize> {
-    range.start = range.start.min(content.len());
-    range.end = range.end.min(content.len());
+    range.start = floor_char_boundary(content, range.start);
+    range.end = floor_char_boundary(content, range.end);
     if range.end < range.start {
         range.end..range.start
     } else {
@@ -738,7 +746,12 @@ impl Element for FieldElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked) = field.marked_range.clone() {
+        let marked = field
+            .marked_range
+            .clone()
+            .filter(|_| !content.is_empty())
+            .map(|marked| clamp_range(&display, marked));
+        let runs = if let Some(marked) = marked {
             vec![
                 TextRun {
                     len: marked.start,
@@ -903,5 +916,91 @@ mod tests {
         // Crossing back over the anchor flips direction cleanly
         let (range, rev) = extend_selection(range, rev, 7);
         assert_eq!((range, rev), (5..7, false));
+    }
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    // `use gpui::*` re-exports a `test` attribute that is not Rust's.
+    use ::core::prelude::v1::test as std_test;
+
+    fn field(cx: &mut TestAppContext, text: &str) -> (Entity<LineField>, VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            LineField::new(
+                cx,
+                "field",
+                "Find",
+                Arc::new(|_, _| {}),
+                Arc::new(|_, _, _| {}),
+                Arc::new(|_| {}),
+            )
+        });
+        let mut cx = cx.clone();
+        view.update(&mut cx, |field, _| {
+            field.set_text(text);
+            field.selected_range = text.len()..text.len();
+        });
+        (view, cx)
+    }
+
+    fn mark(
+        view: &Entity<LineField>,
+        cx: &mut VisualTestContext,
+        text: &str,
+        selected: Range<usize>,
+    ) {
+        cx.update(|window, app| {
+            view.update(app, |field, cx| {
+                field.replace_and_mark_text_in_range(None, text, Some(selected), window, cx);
+            });
+            window.refresh();
+        });
+        cx.run_until_parked();
+    }
+
+    /// The caret offset was read against the whole field, so after an ASCII
+    /// letter it landed inside the composed character.
+    #[std_test]
+    fn composing_after_other_text_keeps_the_caret_on_a_character() {
+        let mut cx = TestAppContext::single();
+        let (view, mut cx) = field(&mut cx, "A");
+        mark(&view, &mut cx, "\u{6f22}", 1..1);
+        view.update(&mut cx, |field, _| {
+            assert_eq!(field.selected_range, 4..4);
+            assert_eq!(field.marked_range, Some(1..4));
+            assert_eq!(field.previous_boundary(field.cursor_offset()), 1);
+        });
+        mark(&view, &mut cx, "\u{6f22}\u{5b57}", 1..2);
+        view.update(&mut cx, |field, _| {
+            assert_eq!(field.content.as_ref(), "A\u{6f22}\u{5b57}");
+            assert_eq!(field.selected_range, 4..7);
+            assert_eq!(field.marked_range, Some(1..7));
+        });
+        // Unmark, then type: this replaced a range inside a character.
+        cx.update(|window, app| {
+            view.update(app, |field, cx| {
+                field.unmark_text(window, cx);
+                field.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(field.content.as_ref(), "A\u{6f22}x");
+            });
+        });
+    }
+
+    #[std_test]
+    fn a_cancelled_or_line_break_only_composition_leaves_no_mark() {
+        let mut cx = TestAppContext::single();
+        let (view, mut cx) = field(&mut cx, "A");
+        for text in ["", "\n"] {
+            mark(&view, &mut cx, "\u{e9}", 1..1);
+            mark(&view, &mut cx, text, 0..0);
+            view.update(&mut cx, |field, _| {
+                assert_eq!(field.content.as_ref(), "A", "{text:?}");
+                assert_eq!(field.selected_range, 1..1, "{text:?}");
+                assert_eq!(field.marked_range, None, "{text:?}");
+            });
+        }
     }
 }
