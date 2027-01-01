@@ -180,17 +180,35 @@ pub fn load_drafts(dir: &Path) -> Vec<(String, DraftRecord)> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
+            if is_left_over(&entry) {
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 return None;
             }
             let id = path.file_stem()?.to_str()?.to_string();
-            let bytes = std::fs::read(&path).ok()?;
+            let bytes = super::fs_service::read_regular(&path, u64::MAX).ok()?;
             let record: DraftRecord = serde_json::from_slice(&bytes).ok()?;
             (record.format == DRAFT_FORMAT).then_some((id, record))
         })
         .collect();
     drafts.sort_by(|a, b| a.1.saved_at.cmp(&b.1.saved_at).then(a.0.cmp(&b.0)));
     drafts
+}
+
+/// A temporary file from a draft write that a crash or a power cut stopped.
+/// It holds part of a note and nothing reads it. One from the last day may
+/// still be in use.
+fn is_left_over(entry: &std::fs::DirEntry) -> bool {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let name = entry.file_name();
+    name.to_string_lossy()
+        .ends_with(super::fs_service::TEMP_SUFFIX)
+        && entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DAY))
 }
 
 /// Write one draft, replacing any earlier version of it.
@@ -466,7 +484,7 @@ fn stream_draft_base(path: &Path, seen: &DiskVersion) -> Option<DraftBase> {
     if meta.len() != seen.len {
         return None;
     }
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = super::fs_service::open_regular(path).ok()?;
     let mut content_hasher = crate::model::ContentHasher::new(seen.len);
     let mut fnv = FNV1A_OFFSET_BASIS;
     let mut buf = [0u8; 64 * 1024];
@@ -589,6 +607,29 @@ mod tests {
             base: base.map(DraftBase::of),
             saved_at: 1,
         }
+    }
+
+    #[test]
+    fn a_draft_write_cut_short_is_cleaned_up_later() {
+        let dir = temp_dir("leftover");
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+        let make = |name: &str, old: bool| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            if old {
+                file.set_modified(day_ago).unwrap();
+            }
+        };
+        make(".00000000000000aa.litemark-tmp", true);
+        make(".00000000000000bb.litemark-tmp", false);
+        make("unreadable.json", true);
+        assert!(load_drafts(&dir).is_empty());
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".00000000000000bb.litemark-tmp", "unreadable.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

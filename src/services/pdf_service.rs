@@ -69,7 +69,16 @@ fn extract_with_limits(path: &Path, limits: &Limits) -> Result<(String, usize), 
             mib(limits.file_bytes)
         ));
     }
-    let bytes = fs::read(path).map_err(|err| format!("Failed to read PDF document: {err}"))?;
+    let bytes = super::fs_service::read_regular(path, limits.file_bytes).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::FileTooLarge {
+            // It grew since its size was read.
+            return format!(
+                "The file is larger than the {} limit for PDFs.",
+                mib(limits.file_bytes)
+            );
+        }
+        format!("Failed to read PDF document: {err}")
+    })?;
     let started = Instant::now();
     let doc = load_document(&bytes, limits)?;
     // The parsed document is all the page loop needs; the raw file is not

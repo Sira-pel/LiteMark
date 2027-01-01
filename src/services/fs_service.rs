@@ -15,8 +15,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "linux")]
@@ -407,7 +409,7 @@ fn renameat2_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Suffix of the temporary files `atomic_save` writes next to their target.
-const TEMP_SUFFIX: &str = ".litemark-tmp";
+pub(super) const TEMP_SUFFIX: &str = ".litemark-tmp";
 
 /// Write `content` to a new temporary file next to `target`. When `target`
 /// exists, the temp file gets its permissions and, on Unix, its owner and
@@ -608,7 +610,8 @@ pub fn disk_version(path: &Path, content: &str) -> Option<DiskVersion> {
 /// the filesystem's timestamp granularity leaves all three unchanged.
 pub fn disk_change(path: &Path, seen: &DiskVersion) -> DiskChange {
     let len = match fs::metadata(path) {
-        Ok(meta) => meta.len(),
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(_) => return DiskChange::Changed,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return DiskChange::Deleted,
         // Can't tell; let the save itself report the problem.
         Err(_) => return DiskChange::Unchanged,
@@ -619,6 +622,7 @@ pub fn disk_change(path: &Path, seen: &DiskVersion) -> DiskChange {
     }
     match hash_file(path, len) {
         Ok(Some(hash)) if hash == seen.content_hash => DiskChange::Unchanged,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DiskChange::Deleted,
         _ => DiskChange::Changed,
     }
 }
@@ -633,7 +637,7 @@ fn hash_file(path: &Path, len: u64) -> io::Result<Option<u64>> {
 const HASH_CHUNK: usize = 64 * 1024;
 
 fn hash_file_chunked(path: &Path, len: u64, chunk: usize) -> io::Result<Option<u64>> {
-    let mut file = fs::File::open(path)?;
+    let mut file = open_regular(path)?;
     let mut hasher = ContentHasher::new(len);
     let mut buf = vec![0u8; chunk];
     let mut total = 0u64;
@@ -762,24 +766,39 @@ pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 /// Copy the file at `src` into `note_dir/assets` under its own name (numbered
 /// when taken). The original is left alone.
 pub fn copy_into_note_assets(note_dir: &Path, src: &Path) -> io::Result<PathBuf> {
+    copy_into_note_assets_with_limit(note_dir, src, MAX_ASSET_BYTES)
+}
+
+fn copy_into_note_assets_with_limit(
+    note_dir: &Path,
+    src: &Path,
+    max_bytes: u64,
+) -> io::Result<PathBuf> {
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the image is larger than 64 MB",
+        )
+    };
     let meta = fs::metadata(src)?;
     if !meta.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
     }
-    if meta.len() > MAX_ASSET_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the image is larger than 64 MB",
-        ));
+    if meta.len() > max_bytes {
+        return Err(too_large());
     }
     let name = src
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"))?;
     // Streamed: a 64 MB picture is never held in memory whole.
-    let mut source = fs::File::open(src)?;
+    let mut source = open_regular(src)?.take(max_bytes.saturating_add(1));
     save_note_asset_with(note_dir, name, &mut |file| {
-        io::copy(&mut source, file).map(|_| ())
+        // It may have grown since its size was read.
+        if io::copy(&mut source, file)? > max_bytes {
+            return Err(too_large());
+        }
+        Ok(())
     })
 }
 
@@ -827,6 +846,37 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const O_NONBLOCK: i32 = 0o4000;
 #[cfg(target_os = "macos")]
 const O_NONBLOCK: i32 = 0x0004;
+
+/// Open a regular file for reading. Anything else (a FIFO, a device) is an
+/// error rather than a wait that may never end, even when it takes the file's
+/// place just before it is opened.
+pub fn open_regular(path: &Path) -> io::Result<fs::File> {
+    let check = |meta: fs::Metadata| {
+        let wrong = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+        meta.is_file().then_some(()).ok_or_else(wrong)
+    };
+    check(fs::metadata(path)?)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    options.custom_flags(O_NONBLOCK);
+    let file = options.open(path)?;
+    check(file.metadata()?)?;
+    Ok(file)
+}
+
+/// The bytes of a regular file, or a `FileTooLarge` error when there are more
+/// than `max_bytes`, whatever size the file had before it was read.
+pub fn read_regular(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let file = open_regular(path)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
 
 /// Why `meta` can't be opened as a note under `max_bytes`, if it can't.
 fn note_open_block_with_limit(meta: &fs::Metadata, max_bytes: u64) -> Option<String> {
@@ -1024,9 +1074,15 @@ pub fn safe_create_file(parent: &Path, name: &str, content: &str) -> io::Result<
         .write(true)
         .create_new(true)
         .open(&target)?;
-    file.write_all(content.as_bytes())?;
-    file.sync_all()?;
+    let written = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all());
     drop(file);
+    if let Err(err) = written {
+        // A half-written note would pass for the whole one.
+        let _ = fs::remove_file(&target);
+        return Err(err);
+    }
     fsync_parent(&target)?;
     Ok(target)
 }
@@ -1286,6 +1342,31 @@ pub fn probe_file_dialog() -> PortalProbe {
     PortalProbe::Ready
 }
 
+/// How long the window may wait for the session bus to answer.
+#[cfg(target_os = "linux")]
+const BUS_ANSWER_TIME: Duration = Duration::from_secs(3);
+
+/// What `command` prints, or a `TimedOut` error (and the command ended) when
+/// it is still running after `limit`. For commands that print a few lines.
+#[cfg(target_os = "linux")]
+fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    while child.try_wait()?.is_none() {
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    child.wait_with_output()
+}
+
 /// Ask the session bus whether a file dialog can be shown.
 #[cfg(target_os = "linux")]
 pub fn probe_file_dialog() -> PortalProbe {
@@ -1300,17 +1381,20 @@ pub fn probe_file_dialog() -> PortalProbe {
     let portal_installed = Path::new("/usr/libexec/xdg-desktop-portal").exists()
         || Path::new("/usr/bin/xdg-desktop-portal").exists();
 
-    match Command::new("dbus-send")
-        .args([
+    // `dbus-send` itself waits forever for a bus that accepts the connection
+    // and then says nothing; its `--reply-timeout` only starts later.
+    let asked = output_within(
+        Command::new("dbus-send").args([
             "--session",
             "--dest=org.freedesktop.DBus",
             "--print-reply",
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus.NameHasOwner",
             "string:org.freedesktop.portal.Desktop",
-        ])
-        .output()
-    {
+        ]),
+        BUS_ANSWER_TIME,
+    );
+    match asked {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout);
             if text.contains("boolean true") {
@@ -1320,9 +1404,9 @@ pub fn probe_file_dialog() -> PortalProbe {
             }
         }
         Ok(_) => PortalProbe::HelperMissing { portal_installed },
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            PortalProbe::HelperMissing { portal_installed }
-        }
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => PortalProbe::HelperMissing {
+            portal_installed: true,
+        },
         Err(_) => PortalProbe::HelperMissing { portal_installed },
     }
 }
@@ -2975,6 +3059,65 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(copy_into_note_assets(&note_dir, &root.join("missing.png")).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_that_never_ends_is_ended() {
+        let started = Instant::now();
+        let limit = Duration::from_millis(50);
+        let err = output_within(Command::new("sleep").arg("60"), limit).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let said = output_within(Command::new("echo").arg("hi"), Duration::from_secs(30)).unwrap();
+        assert!(said.status.success());
+        assert_eq!(said.stdout, b"hi\n");
+    }
+
+    /// Opening a FIFO waits for a writer. An empty note replaced by one has
+    /// the size the note had, so the check went on to read it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_in_place_of_a_note_is_a_change_not_a_wait() {
+        let dir = std::env::temp_dir().join(format!("litemark-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n.md");
+        assert!(Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        // On its own thread, so a wait fails the test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let empty = DiskVersion {
+                len: 0,
+                content_hash: content_hash(b""),
+            };
+            let _ = tx.send((disk_change(&path, &empty), open_regular(&path).is_err()));
+        });
+        let (change, refused) = rx.recv_timeout(Duration::from_secs(10)).expect("waited");
+        assert!(change == DiskChange::Changed && refused);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Files in `/proc` say they are empty and then hold more, like a file
+    /// that grows between the size check and the read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_grows_while_it_is_read_stays_within_the_limit() {
+        let growing = Path::new("/proc/self/status");
+        assert_eq!(fs::metadata(growing).unwrap().len(), 0);
+        let err = read_regular(growing, 10).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+        assert!(read_regular(growing, 1 << 20).unwrap().len() > 10);
+
+        let dir = std::env::temp_dir().join(format!("litemark-grow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(copy_into_note_assets_with_limit(&dir, growing, 10).is_err());
+        assert_eq!(fs::read_dir(dir.join(ASSETS_DIR)).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn pseudo_random_bytes(n: usize, mut seed: u64) -> Vec<u8> {

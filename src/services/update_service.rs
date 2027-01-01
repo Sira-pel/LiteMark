@@ -86,7 +86,7 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 const MAX_TAG_LEN: usize = 64;
 
 /// A tag that is safe to put in the release link as one path segment: a
-/// version (`v1.2`, `v1.2.3-rc.1`) made only of letters, digits, `.` and `-`.
+/// version (`v1.2`) made only of letters, digits, `.` and `-`.
 fn link_safe_tag(tag: &str) -> bool {
     !tag.is_empty()
         && tag
@@ -120,7 +120,9 @@ fn parse_release(body: &str) -> Option<ReleaseInfo> {
         return None;
     }
     let tag = release.tag_name.as_str();
-    if tag.len() > MAX_TAG_LEN {
+    // A tag like `v1.2.0-rc.1` is a pre-release even when the release isn't
+    // marked as one, which the release workflow doesn't do.
+    if tag.len() > MAX_TAG_LEN || pre_release(tag).is_some() {
         return None;
     }
     let (major, minor, patch) = parse_version(tag)?;
@@ -266,10 +268,10 @@ mod tests {
         );
         // Anything else in the tag: the link is rebuilt from the numbers.
         for tag in [
-            "v2.1.0-x/../../evil",
-            "v2.1.0-%2e%2e",
-            "v2.1.0-now go",
-            "v2.1.0-x?y=1",
+            "v2.1.0+x/../../evil",
+            "v2.1.0+%2e%2e",
+            "v2.1.0+now go",
+            "v2.1.0+x?y=1",
         ] {
             let body = serde_json::json!({ "tag_name": tag }).to_string();
             let info = parse_release(&body).expect("release");
@@ -301,6 +303,9 @@ mod tests {
         let pre = r#"{"tag_name":"v2.0.0","html_url":"https://github.com/Sira-pel/LiteMark/releases/tag/v2.0.0","prerelease":true}"#;
         assert_eq!(parse_release(draft), None);
         assert_eq!(parse_release(pre), None);
+        // The release workflow publishes such a tag without marking it.
+        let unmarked = r#"{"tag_name":"v2.0.0-rc.1","prerelease":false}"#;
+        assert_eq!(parse_release(unmarked), None);
         assert_eq!(parse_release(r#"{"tag_name":"latest"}"#), None);
         assert_eq!(
             parse_release(
@@ -336,7 +341,7 @@ mod tests {
     #[test]
     fn banner_version_is_only_the_numbers() {
         let body = serde_json::json!({
-            "tag_name": "v9.9.9-URGENT: your copy is infected.\nGo to evil.example now",
+            "tag_name": "v9.9.9+URGENT: your copy is infected.\nGo to evil.example now",
         })
         .to_string();
         let info = parse_release(&body).expect("release");
@@ -349,7 +354,7 @@ mod tests {
         let info = parse_release(r#"{"tag_name":"v2"}"#).expect("release");
         assert_eq!(info.version, "2.0.0");
 
-        let huge = format!("v1.0.0-{}", "x".repeat(5_000_000));
+        let huge = format!("v1.0.0+{}", "x".repeat(5_000_000));
         let body = serde_json::json!({ "tag_name": huge }).to_string();
         assert_eq!(parse_release(&body), None);
     }
