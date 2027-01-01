@@ -483,7 +483,24 @@ impl EditorSettings {
 /// returns, so the UI can report that write's outcome as soon as it lands.
 pub struct SettingsWriter {
     tx: std::sync::mpsc::Sender<WriterMsg>,
+    outcome: WriteOutcome,
+}
+
+/// Where each write's result goes, and the wake-up that follows it.
+#[derive(Clone)]
+struct WriteOutcome {
     result: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
+    written: futures::channel::mpsc::UnboundedSender<()>,
+}
+
+impl WriteOutcome {
+    fn report(&self, result: Result<(), String>) {
+        if let Ok(mut slot) = self.result.lock() {
+            *slot = Some(result);
+        }
+        // Nobody listening (window gone) is fine.
+        let _ = self.written.unbounded_send(());
+    }
 }
 
 enum WriterMsg {
@@ -493,10 +510,19 @@ enum WriterMsg {
 
 impl SettingsWriter {
     pub fn spawn() -> (Self, futures::channel::mpsc::UnboundedReceiver<()>) {
+        Self::spawn_with(EditorSettings::save)
+    }
+
+    fn spawn_with(
+        write: impl Fn(&EditorSettings) -> Result<(), String> + Send + 'static,
+    ) -> (Self, futures::channel::mpsc::UnboundedReceiver<()>) {
         let (tx, rx) = std::sync::mpsc::channel::<WriterMsg>();
-        let (written_tx, written_rx) = futures::channel::mpsc::unbounded::<()>();
-        let result = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let shared = result.clone();
+        let (written, written_rx) = futures::channel::mpsc::unbounded::<()>();
+        let outcome = WriteOutcome {
+            result: Default::default(),
+            written,
+        };
+        let shared = outcome.clone();
         let spawned = std::thread::Builder::new()
             .name("settings-writer".into())
             .spawn(move || {
@@ -511,11 +537,9 @@ impl SettingsWriter {
                         }
                     }
                     if let Some(settings) = latest {
-                        if let Ok(mut slot) = shared.lock() {
-                            *slot = Some(settings.save());
-                        }
-                        // Nobody listening (window gone) is fine.
-                        let _ = written_tx.unbounded_send(());
+                        // Written before the result is locked: the UI takes
+                        // results and must not wait for the disk.
+                        shared.report(write(&settings));
                     }
                     for ack in acks {
                         let _ = ack.send(());
@@ -525,17 +549,25 @@ impl SettingsWriter {
         if spawned.is_err() {
             eprintln!("litemark: could not start the settings writer thread");
         }
-        (Self { tx, result }, written_rx)
+        (Self { tx, outcome }, written_rx)
     }
 
     /// Queue `settings` for writing.
     pub fn save(&self, settings: &EditorSettings) {
-        let _ = self.tx.send(WriterMsg::Save(Box::new(settings.clone())));
+        let queued = self.tx.send(WriterMsg::Save(Box::new(settings.clone())));
+        if queued.is_err() {
+            // The thread couldn't start: write here rather than not at all.
+            self.outcome.report(settings.save());
+        }
     }
 
     /// The outcome of the latest finished write, once.
     pub fn take_result(&self) -> Option<Result<(), String>> {
-        self.result.lock().ok().and_then(|mut slot| slot.take())
+        self.outcome
+            .result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     /// Wait until every queued write has reached the disk.
@@ -575,6 +607,46 @@ mod tests {
         assert_eq!(writer.take_result(), Some(Err("blocked for test".into())));
         // Reported once.
         assert_eq!(writer.take_result(), None);
+    }
+
+    #[test]
+    fn taking_a_result_does_not_wait_for_a_write() {
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (finish, finish_rx) = std::sync::mpsc::channel::<()>();
+        let (writer, _written) = SettingsWriter::spawn_with(move |_| {
+            started_tx.send(()).unwrap();
+            let _ = finish_rx.recv();
+            Ok(())
+        });
+        writer.save(&EditorSettings::default());
+        started.recv().unwrap();
+        // Another thread takes it, so a wait fails the test, not hangs it.
+        let (taken_tx, taken) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| taken_tx.send(writer.take_result()).unwrap());
+            let result = taken.recv_timeout(std::time::Duration::from_secs(5));
+            finish.send(()).unwrap();
+            assert_eq!(result, Ok(None), "take_result waited for the write");
+        });
+    }
+
+    #[test]
+    fn settings_are_still_written_without_the_writer_thread() {
+        let (written, mut wake) = futures::channel::mpsc::unbounded();
+        let writer = SettingsWriter {
+            // Its receiver is gone, as after a failed thread start.
+            tx: std::sync::mpsc::channel().0,
+            outcome: WriteOutcome {
+                result: Default::default(),
+                written,
+            },
+        };
+        writer.save(&EditorSettings {
+            save_blocked: Some("blocked for test".into()),
+            ..EditorSettings::default()
+        });
+        assert!(wake.try_recv().is_ok());
+        assert_eq!(writer.take_result(), Some(Err("blocked for test".into())));
     }
 
     #[test]

@@ -330,7 +330,7 @@ impl LiteMarkApp {
         true
     }
 
-    fn finish_async_save(
+    pub(super) fn finish_async_save(
         &mut self,
         id: &str,
         path: &Path,
@@ -339,13 +339,14 @@ impl LiteMarkApp {
         cx: &mut Context<Self>,
     ) {
         self.saves_in_flight.remove(id);
-        let saved = matches!(outcome, AsyncSave::Saved(_));
         // The note may have been closed or renamed meanwhile; the write
         // itself still happened, so only update a tab that is still that file.
         let still_there = self
             .tabs
             .iter()
             .any(|tab| tab.id == id && tab.file_path.as_deref() == Some(path));
+        // A note that got another file meanwhile isn't held up by this one.
+        let settled = matches!(outcome, AsyncSave::Saved(_)) || !still_there;
         match outcome {
             AsyncSave::Saved(version) => {
                 if still_there {
@@ -366,30 +367,64 @@ impl LiteMarkApp {
                         deleted,
                     });
                 }
-                self.resave_after.remove(id);
             }
             AsyncSave::Failed(err) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-                    tab.is_modified = true;
+                if still_there {
+                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                        tab.is_modified = true;
+                    }
                 }
                 self.show_file_error(err);
-                self.resave_after.remove(id);
             }
         }
         // A tab closed mid-write closes now if the write landed; on a
         // conflict or failure it stays open with its text.
         // A re-save queued meanwhile keeps the close pending until it lands.
-        let resave = self.resave_after.remove(id) && still_there && saved;
+        let resave =
+            self.resave_after.remove(id) && settled && self.tabs.iter().any(|tab| tab.id == id);
         if resave && self.start_async_save(id, cx) {
             // Its own finish decides the close.
-        } else if self.close_after_save.remove(id) && saved {
-            self.handle_close_tab(id.to_string());
+        } else {
+            let settled = settled && (!resave || self.save_now(id, cx));
+            if self.close_after_save.remove(id) && settled {
+                self.handle_close_tab(id.to_string());
+            }
         }
         if self.close_when_saved && self.saves_in_flight.is_empty() {
             self.close_when_saved = false;
-            self.request_close_window();
+            // A conflict is asked about first; the window stays open.
+            if !matches!(self.prompt, Some(Prompt::ExternalChange { .. })) {
+                self.request_close_window();
+            }
         }
         cx.notify();
+    }
+
+    /// Save a note on the spot, asking first when its file was changed or
+    /// deleted by another program. Returns whether it was saved.
+    pub(super) fn save_now(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let change = self.disk_change_for(id);
+        if change != DiskChange::Unchanged {
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.is_modified = true;
+            }
+            self.show_prompt(Prompt::ExternalChange {
+                id: id.to_string(),
+                deleted: change == DiskChange::Deleted,
+            });
+            return false;
+        }
+        // Just verified `Unchanged`; don't hash the file a second time.
+        match self.overwrite_tab(id) {
+            Ok(title) => {
+                self.show_toast(format!("Saved {title}"), cx);
+                true
+            }
+            Err(err) => {
+                self.show_file_error(err);
+                false
+            }
+        }
     }
 
     fn save_tab_with(&mut self, id: &str, overwrite: bool) -> Result<String, String> {
@@ -946,15 +981,12 @@ impl LiteMarkApp {
         else {
             return;
         };
-        if self.deferred_loading_tab.as_deref() == Some(id.as_str()) {
+        if !self.deferred_loading_tabs.insert(id.clone()) {
             return;
         }
-        self.deferred_loading_tab = Some(id.clone());
         let expected_path = path.clone();
         self.read_note_then(path, cx, move |this, result, cx| {
-            if this.deferred_loading_tab.as_deref() == Some(id.as_str()) {
-                this.deferred_loading_tab = None;
-            }
+            this.deferred_loading_tabs.remove(&id);
             let still_deferred = this.tabs.iter().any(|t| {
                 t.id == id
                     && t.deferred_load
