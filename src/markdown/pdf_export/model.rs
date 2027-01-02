@@ -12,7 +12,7 @@ use crate::services::link_policy::openable_link;
 use krilla::image::Image as KrillaImage;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Largest single image dimension (width or height) allowed for PDF embedding.
@@ -355,7 +355,7 @@ fn build_markdown_model(
     let mut image_stack: Vec<ActiveImage> = Vec::new();
     let mut standalone_images_in_para: Vec<(PdfImage, InlineStyle)> = Vec::new();
     let mut para_has_non_image_content = false;
-    let mut image_budget = MAX_EMBED_TOTAL;
+    let mut images = LoadedImages::new(MAX_EMBED_TOTAL);
 
     let push_inline_image = |buf: &mut Vec<InlineSpan>,
                              built: PdfImage,
@@ -432,7 +432,7 @@ fn build_markdown_model(
                                 img.size,
                                 base_dir,
                                 scope,
-                                &mut image_budget,
+                                &mut images,
                             );
                             if in_paragraph
                                 && !para_has_non_image_content
@@ -875,7 +875,7 @@ fn resolve_pdf_image(
     size: Option<(u32, Option<u32>)>,
     base_dir: Option<&Path>,
     scope: Option<&Path>,
-    budget: &mut u64,
+    images: &mut LoadedImages,
 ) -> PdfImage {
     let (requested_width, requested_height) = match size {
         Some((w, h)) => (Some(w), h),
@@ -887,7 +887,8 @@ fn resolve_pdf_image(
         ImageTarget::Local(path) => {
             if let Some(base) = base_dir {
                 let effective_scope = scope.unwrap_or(base);
-                load_local_krilla_image(&path, effective_scope, budget)
+                images
+                    .load(&path, effective_scope)
                     .map(
                         |(image, pixel_width, pixel_height)| PdfImageSource::Embedded {
                             image,
@@ -914,11 +915,37 @@ fn resolve_pdf_image(
     }
 }
 
-fn load_local_krilla_image(
-    path: &Path,
-    scope: &Path,
-    budget: &mut u64,
-) -> Option<(KrillaImage, u32, u32)> {
+/// The local pictures of one export. A picture used again is shared, so it is
+/// read, decoded, and counted against the size allowance once.
+struct LoadedImages {
+    /// What is left of the export's size allowance.
+    budget: u64,
+    /// By real path; `None` for one that can't be shown.
+    loaded: HashMap<PathBuf, Option<(KrillaImage, u32, u32)>>,
+}
+
+impl LoadedImages {
+    fn new(budget: u64) -> Self {
+        Self {
+            budget,
+            loaded: HashMap::new(),
+        }
+    }
+
+    fn load(&mut self, path: &Path, scope: &Path) -> Option<(KrillaImage, u32, u32)> {
+        let (ext, path) = embeddable_image_path(path, scope)?;
+        if let Some(image) = self.loaded.get(&path) {
+            return image.clone();
+        }
+        let image = read_krilla_image(&ext, &path, &mut self.budget);
+        self.loaded.insert(path, image.clone());
+        image
+    }
+}
+
+/// The lower-case extension and real path of a picture PDF export can embed:
+/// a supported format, inside `scope`.
+fn embeddable_image_path(path: &Path, scope: &Path) -> Option<(String, PathBuf)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(
         ext.as_str(),
@@ -931,10 +958,14 @@ fn load_local_krilla_image(
     if !canon_path.starts_with(&canon_scope) {
         return None;
     }
-    let bytes = read_regular(&canon_path, MAX_EMBED_BYTES.min(*budget)).ok()?;
+    Some((ext, canon_path))
+}
+
+fn read_krilla_image(ext: &str, path: &Path, budget: &mut u64) -> Option<(KrillaImage, u32, u32)> {
+    let bytes = read_regular(path, MAX_EMBED_BYTES.min(*budget)).ok()?;
     let len = bytes.len() as u64;
 
-    let (krilla_img, w, h) = decode_to_krilla_image(&ext, bytes)?;
+    let (krilla_img, w, h) = decode_to_krilla_image(ext, bytes)?;
     *budget = budget.saturating_sub(len);
     Some((krilla_img, w, h))
 }
@@ -1014,6 +1045,33 @@ mod tests {
             [PdfBlock::Paragraph(spans)] => spans.iter().map(|s| s.text.as_str()).collect(),
             other => panic!("expected one paragraph, got {} blocks", other.len()),
         }
+    }
+
+    /// Each use of a picture was read and decoded again, and counted against
+    /// the export's size allowance.
+    #[test]
+    fn a_picture_used_twice_is_loaded_once() {
+        let dir = std::env::temp_dir().join(format!("litemark-pdf-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (one, two) = (dir.join("one.png"), dir.join("two.png"));
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255]))
+            .save(&one)
+            .unwrap();
+        std::fs::copy(&one, &two).unwrap();
+        let size = std::fs::metadata(&one).unwrap().len();
+
+        // Room for one picture, not for two.
+        let mut images = LoadedImages::new(size + size / 2);
+        let (first, w, h) = images.load(&one, &dir).expect("fits");
+        assert_eq!((w, h), (4, 2));
+        // Overwritten since: a second read would fail.
+        std::fs::write(&one, "not a picture").unwrap();
+        let again = dir.join(".").join("one.png");
+        assert!(images.load(&again, &dir).expect("shared").0 == first);
+        assert!(images.load(&two, &dir).is_none(), "the allowance is used");
+        // Sharing is no way around the folder check.
+        assert!(images.load(&one, &dir.join("elsewhere")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

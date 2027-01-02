@@ -56,12 +56,14 @@ impl Render for LiteMarkApp {
             tab.ensure_cursor_formats();
         }
         // Tabs closed since the last frame: release the pictures no open tab
-        // references; the open tabs keep theirs.
+        // references, and their formulas; the open tabs keep theirs.
         if !self.closed_tab_ids.is_empty() {
             let closed = std::mem::take(&mut self.closed_tab_ids);
             self.note_image_cache.update(cx, |cache, cx| {
                 cache.forget_tabs(&closed, Some(window), cx);
             });
+            self.math_cache
+                .update(cx, |cache, _| cache.forget_tabs(&closed, window));
             self.sweep_speed_note();
         }
         let stats_selection = self.selection_word_count();

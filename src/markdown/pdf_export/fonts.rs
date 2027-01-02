@@ -5,6 +5,7 @@ use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::{load_bundled_font_bytes, BundledFont};
 use krilla::text::{Font as KrillaFont, GlyphId, KrillaGlyph};
 use rustybuzz::{Direction, UnicodeBuffer};
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -139,6 +140,9 @@ pub(crate) struct FontBook {
     system_db: Option<fontdb::Database>,
     /// System face IDs already loaded into `self.faces` (`None` = unloadable).
     system_loaded: FxHashMap<fontdb::ID, Option<usize>>,
+    /// Character tables of the system faces looked into but not loaded, so
+    /// the next missing character doesn't open every font file again.
+    system_cmaps: FxHashMap<fontdb::ID, Box<[u8]>>,
     /// Cached face index for `(is_mono, is_bold, is_italic, ch)` fallback queries.
     char_fallback: FxHashMap<(bool, bool, bool, char), Option<usize>>,
     /// Characters no installed font covers. Every style probes the same set
@@ -183,6 +187,7 @@ impl FontBook {
             khmer_face: None,
             system_db: None,
             system_loaded: FxHashMap::default(),
+            system_cmaps: FxHashMap::default(),
             char_fallback: FxHashMap::default(),
             uncovered: FxHashSet::default(),
             system_candidates: FxHashMap::default(),
@@ -485,21 +490,23 @@ impl FontBook {
             if self.system_loaded.contains_key(&id) {
                 continue;
             }
-            let covers = db.with_face_data(id, |data, index| {
-                ttf_parser::Face::parse(data, index)
-                    .ok()
-                    .is_some_and(|f| f.glyph_index(ch).is_some_and(|g| g.0 != 0))
-            });
-            let Some(covers) = covers else {
-                // Unreadable font file: skip it for good rather than ending
-                // the search (and wrongly treating `ch` as uncovered).
-                self.system_loaded.insert(id, None);
-                continue;
+            let cmap = match self.system_cmaps.entry(id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => match db.with_face_data(id, face_cmap) {
+                    Some(cmap) => new.insert(cmap),
+                    // Unreadable font file: skip it for good rather than ending
+                    // the search (and wrongly treating `ch` as uncovered).
+                    None => {
+                        self.system_loaded.insert(id, None);
+                        continue;
+                    }
+                },
             };
-            if !covers {
+            if !cmap_covers(cmap, ch) {
                 continue;
             }
             // Load this face into `self.faces`.
+            self.system_cmaps.remove(&id);
             let loaded_bytes = db.with_face_data(id, |data, index| (data.to_vec(), index));
             let Some((bytes, index)) = loaded_bytes else {
                 self.system_loaded.insert(id, None);
@@ -733,9 +740,78 @@ fn is_preferred_fallback_family(name: &str) -> bool {
         .any(|p| starts_with_ignore_ascii_case(name, p))
 }
 
+/// A copy of the face's character table; empty for one that can't be used.
+fn face_cmap(data: &[u8], index: u32) -> Box<[u8]> {
+    ttf_parser::Face::parse(data, index)
+        .ok()
+        .and_then(|face| face.raw_face().table(ttf_parser::Tag::from_bytes(b"cmap")))
+        .map_or_else(Box::default, Box::from)
+}
+
+/// [`ttf_parser::Face::glyph_index`] finds a glyph for `ch`, from the face's
+/// character table alone.
+fn cmap_covers(cmap: &[u8], ch: char) -> bool {
+    ttf_parser::cmap::Table::parse(cmap).is_some_and(|table| {
+        table
+            .subtables
+            .into_iter()
+            .filter(|subtable| subtable.is_unicode())
+            .find_map(|subtable| subtable.glyph_index(u32::from(ch)))
+            .is_some_and(|glyph| glyph.0 != 0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every character no font has opened every font file again: seconds for
+    /// a few hundred of them.
+    #[test]
+    fn a_second_missing_character_opens_no_font_file() {
+        let file = std::env::temp_dir().join(format!("litemark-font-{}.ttf", std::process::id()));
+        std::fs::write(&file, load_bundled_font_bytes(BundledFont::Khmer).unwrap()).unwrap();
+        let mut db = fontdb::Database::new();
+        db.load_font_file(&file).unwrap();
+        let id = db.faces().next().expect("one face").id;
+        let mut book = FontBook::new().unwrap();
+        book.system_db = Some(db);
+
+        let role = FontRole::Regular;
+        assert_eq!(book.find_system_fallback('\u{50000}', role), None);
+        let hidden = file.with_extension("hidden");
+        std::fs::rename(&file, &hidden).unwrap();
+        assert_eq!(book.find_system_fallback('\u{50001}', role), None);
+        assert!(
+            !book.system_loaded.contains_key(&id),
+            "the file was opened again, and not found"
+        );
+
+        // A character the font does have still loads it.
+        std::fs::rename(&hidden, &file).unwrap();
+        let face = book.find_system_fallback('ក', role).expect("found");
+        assert!(book.face(face).has_glyph('ក'));
+        assert!(book.system_cmaps.is_empty());
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_character_table_answers_as_the_whole_font_does() {
+        for font in [BundledFont::Khmer, FontRole::MonoRegular.bundled()] {
+            let bytes = load_bundled_font_bytes(font).unwrap();
+            let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+            let cmap = face_cmap(&bytes, 0);
+            let mut covered = 0;
+            for ch in '\0'..='\u{1ffff}' {
+                let whole = face.glyph_index(ch).is_some_and(|glyph| glyph.0 != 0);
+                assert_eq!(cmap_covers(&cmap, ch), whole, "{ch:?}");
+                covered += usize::from(whole);
+            }
+            assert!(covered > 50, "{covered}");
+        }
+        assert!(face_cmap(b"not a font", 0).is_empty());
+        assert!(!cmap_covers(&[], 'a'));
+    }
 
     #[test]
     fn khmer_shapes_without_system_fonts() {

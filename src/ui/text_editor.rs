@@ -2476,8 +2476,9 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
             }
         }
         let initial_intervals = merge_line_intervals(intervals);
-        self.math_cache
-            .update(cx, |cache, _| cache.begin_frame(window, self.text_color));
+        self.math_cache.update(cx, |cache, _| {
+            cache.begin_frame(&self.content_key.0, window, self.text_color)
+        });
         let math_version = self.math_cache.read(cx).version();
         // ```math blocks in reach, drawn as one formula while the caret is
         // outside them. Their lines from the opening fence on are laid out

@@ -2,6 +2,7 @@
 //! thread, never while a key is being handled, and kept for the frames that
 //! show it again. Until it is ready the editor shows the formula's source.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{px, size, App, AppContext, Context, Entity, Pixels, RenderImage, Size, Window};
@@ -67,6 +68,8 @@ pub enum MathState {
 struct Entry {
     state: MathState,
     last_frame: u64,
+    /// The tab that showed it last.
+    tab: Rc<str>,
     /// The window scale it was asked for at, in 1/1024.
     scale: u32,
     request_id: u64,
@@ -77,6 +80,13 @@ impl Entry {
         match &self.state {
             MathState::Ready(img) => image_bytes(&img.image),
             _ => 0,
+        }
+    }
+
+    fn shown(&mut self, frame: u64, tab: &Rc<str>) {
+        self.last_frame = frame;
+        if self.tab != *tab {
+            self.tab = tab.clone();
         }
     }
 }
@@ -97,6 +107,8 @@ pub struct MathImageCache {
     bytes: usize,
     /// Text color and window scale of the last frame.
     style: Option<([u8; 4], u32)>,
+    /// The tab being drawn.
+    tab: Rc<str>,
     /// Goes up whenever a kept formula changes (drawn, failed or dropped),
     /// so a line laid out around its formulas knows to lay out again.
     version: u64,
@@ -117,19 +129,23 @@ impl MathImageCache {
             frame: 0,
             bytes: 0,
             style: None,
+            tab: "".into(),
             version: 0,
             next_request_id: 0,
         })
     }
 
-    /// Call once per editor frame, before [`Self::get`], with the color the
-    /// editor draws formulas in. When the color or the window scale changes,
+    /// Call once per editor frame, before [`Self::get`], with the tab shown
+    /// and the color the editor draws formulas in. When the color or the window scale changes,
     /// formulas drawn for the old ones are dropped at once (they would never
     /// be shown again). Otherwise formulas not drawn in the last frame are
     /// dropped, oldest first, once more than a few hundred are kept or their
     /// pixels pass [`KEEP_OFF_SCREEN_BYTES`].
-    pub fn begin_frame(&mut self, window: &mut Window, color: gpui::Hsla) {
+    pub fn begin_frame(&mut self, tab_id: &str, window: &mut Window, color: gpui::Hsla) {
         self.frame = self.frame.wrapping_add(1);
+        if *self.tab != *tab_id {
+            self.tab = tab_id.into();
+        }
         let style = (color_bytes(color), scale_key(window.scale_factor()));
         if self.style.replace(style) != Some(style) && !self.entries.is_empty() {
             let stale: Vec<MathKey> = self
@@ -164,6 +180,20 @@ impl MathImageCache {
         }
     }
 
+    /// Drop the formulas that closed tabs were the last to show: up to
+    /// [`KEEP_OFF_SCREEN_BYTES`] would otherwise stay until the app quits.
+    pub fn forget_tabs(&mut self, tab_ids: &[String], window: &mut Window) {
+        let closed: Vec<MathKey> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| tab_ids.iter().any(|id| **id == *e.tab))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in closed {
+            self.remove(&key, window);
+        }
+    }
+
     /// Drop one formula, and its texture.
     fn remove(&mut self, key: &MathKey, window: &mut Window) {
         if let Some(entry) = self.entries.remove(key) {
@@ -183,10 +213,9 @@ impl MathImageCache {
     /// Mark formulas as shown this frame without asking for them again, for
     /// a line laid out in an earlier frame.
     pub fn touch<'a>(&mut self, keys: impl IntoIterator<Item = &'a MathKey>) {
-        let frame = self.frame;
         for key in keys {
             if let Some(entry) = self.entries.get_mut(key) {
-                entry.last_frame = frame;
+                entry.shown(self.frame, &self.tab);
             }
         }
     }
@@ -230,9 +259,8 @@ impl MathImageCache {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> MathState {
-        let frame = self.frame;
         if let Some(entry) = self.entries.get_mut(key) {
-            entry.last_frame = frame;
+            entry.shown(self.frame, &self.tab);
             return entry.state.clone();
         }
         self.next_request_id = self.next_request_id.wrapping_add(1);
@@ -241,7 +269,8 @@ impl MathImageCache {
             key.clone(),
             Entry {
                 state: MathState::Pending,
-                last_frame: frame,
+                last_frame: self.frame,
+                tab: self.tab.clone(),
                 scale: scale_key(scale),
                 request_id: req_id,
             },
@@ -321,6 +350,7 @@ impl MathImageCache {
                     baseline: px(0.0),
                 }),
                 last_frame: self.frame,
+                tab: self.tab.clone(),
                 scale: scale_key(scale),
                 request_id: req_id,
             },
@@ -345,6 +375,7 @@ mod tests {
             frame: 1,
             bytes: 0,
             style: None,
+            tab: "".into(),
             version: 0,
             next_request_id: 0,
         }
@@ -358,6 +389,7 @@ mod tests {
             Entry {
                 state: MathState::Pending,
                 last_frame: cache.frame,
+                tab: cache.tab.clone(),
                 scale: scale_key(scale),
                 request_id: req_id,
             },
