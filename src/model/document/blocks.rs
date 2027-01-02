@@ -205,6 +205,7 @@ impl DocumentTab {
         let numbering = list_pad
             .as_ref()
             .map(|pad| self.number_at_level(start_line, level + pad.len()));
+        let list_moved = numbering.is_some();
         let unit = list_pad.unwrap_or_else(|| style.unit());
         let lines_str = self.content[start_line..end_line].to_string();
         let mut modified = Vec::new();
@@ -242,7 +243,8 @@ impl DocumentTab {
         let replacement = modified.join("\n");
         // Both can be negative: `1000.` indented under a bullet becomes `1.`.
         let added_len = replacement.len() as isize - lines_str.len() as isize;
-        let text_start = if range.start > start_line + level {
+        // Only a changed number can pull the caret back into the indent.
+        let text_start = if list_moved && range.start > start_line + level {
             start_line + level + unit.len()
         } else {
             start_line
