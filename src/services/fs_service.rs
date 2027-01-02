@@ -869,6 +869,9 @@ pub fn open_regular(path: &Path) -> io::Result<fs::File> {
 /// than `max_bytes`, whatever size the file had before it was read.
 pub fn read_regular(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     let file = open_regular(path)?;
+    if file.metadata()?.len() > max_bytes {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -3118,6 +3121,27 @@ mod tests {
         assert!(copy_into_note_assets_with_limit(&dir, growing, 10).is_err());
         assert_eq!(fs::read_dir(dir.join(ASSETS_DIR)).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A picture over the export limit was read up to the limit, then dropped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_over_the_limit_is_refused_without_reading_it() {
+        // Bytes this thread has read so far.
+        let bytes_read = || -> u64 {
+            let io = fs::read_to_string("/proc/thread-self/io").unwrap();
+            let count = io.lines().find_map(|line| line.strip_prefix("rchar: "));
+            count.unwrap().parse().unwrap()
+        };
+        let path = std::env::temp_dir().join(format!("litemark-big-{}", std::process::id()));
+        fs::File::create(&path).unwrap().set_len(4 << 20).unwrap();
+        let before = bytes_read();
+        let err = read_regular(&path, 2 << 20).unwrap_err();
+        let read = bytes_read() - before;
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+        assert!(read < 1 << 20, "{read} bytes were read");
+        assert_eq!(read_regular(&path, 4 << 20).unwrap().len(), 4 << 20);
+        let _ = fs::remove_file(&path);
     }
 
     fn pseudo_random_bytes(n: usize, mut seed: u64) -> Vec<u8> {
