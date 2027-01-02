@@ -21,18 +21,26 @@ impl ScrollMomentum {
     const REST_GAP: Duration = Duration::from_millis(120);
     const MIN_START: f32 = 200.0;
     const MIN_KEEP: f32 = 25.0;
+    /// Two events can reach the app microseconds apart although the fingers
+    /// moved for a whole frame, so a shorter gap does not count as faster.
+    const MIN_GAP: Duration = Duration::from_millis(2);
+    /// Fastest coast, in pixels per second.
+    const MAX_SPEED: f32 = 12_000.0;
     /// Time constant of the speed decay, in seconds.
     const DECAY: f32 = 0.35;
 
     /// A touchpad scroll event of `dy` pixels arrived (stops any coasting).
     pub fn on_event(&mut self, now: Instant, dy: f32) {
+        if !dy.is_finite() {
+            return;
+        }
         let instant_speed = match self.last_event {
             Some(prev) if !self.coasting => {
                 let dt = now.duration_since(prev);
                 if dt.is_zero() || dt > Self::REST_GAP {
                     0.0
                 } else {
-                    dy / dt.as_secs_f32()
+                    dy / dt.max(Self::MIN_GAP).as_secs_f32()
                 }
             }
             _ => 0.0,
@@ -40,7 +48,7 @@ impl ScrollMomentum {
         self.velocity = if instant_speed == 0.0 {
             0.0
         } else {
-            0.6 * instant_speed + 0.4 * self.velocity
+            (0.6 * instant_speed + 0.4 * self.velocity).clamp(-Self::MAX_SPEED, Self::MAX_SPEED)
         };
         self.coasting = false;
         self.last_event = Some(now);
@@ -231,6 +239,28 @@ mod tests {
         assert!(m.tick(t0 + Duration::from_millis(130)).is_some());
         m.on_event(t0 + Duration::from_millis(140), 3.0);
         assert_eq!(m.tick(t0 + Duration::from_millis(150)), None);
+    }
+
+    #[test]
+    fn events_microseconds_apart_do_not_fling_the_note() {
+        use super::ScrollMomentum;
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut m = ScrollMomentum::default();
+        for i in 0..10u64 {
+            m.on_event(t0 + Duration::from_millis(i * 8), 4.0); // 500 px/s
+        }
+        // Two events delivered together: this read as 200,000 px/s.
+        m.on_event(t0 + Duration::from_micros(72_020), 4.0);
+        assert!(m.velocity < 2_000.0, "{}", m.velocity);
+
+        m.on_event(t0 + Duration::from_millis(80), f32::NAN);
+        m.on_event(t0 + Duration::from_millis(80), f32::INFINITY);
+        assert!(m.velocity.is_finite());
+        for i in 11..30u64 {
+            m.on_event(t0 + Duration::from_millis(i * 8), -5_000.0);
+        }
+        assert_eq!(m.velocity, -ScrollMomentum::MAX_SPEED);
     }
 
     #[test]

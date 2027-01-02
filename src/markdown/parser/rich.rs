@@ -756,7 +756,7 @@ pub(crate) fn multiline_inline_pairs_for_lines(
 ) -> Vec<InlinePair> {
     let mut out = Vec::new();
     let len = lines.len();
-    if len < 2 || range.start >= range.end {
+    if len < 2 || range.start >= range.end.min(len) {
         return out;
     }
     let limit = range.end.min(len);

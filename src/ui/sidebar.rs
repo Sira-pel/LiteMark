@@ -1391,63 +1391,66 @@ where
             dismiss_right(cx);
             cx.stop_propagation();
         })
-        .child(
-            div()
-                .absolute()
-                .left(menu.position.x)
-                .top(menu.position.y)
-                .w(px(168.0))
-                .py(px(4.0))
-                .rounded(sz::R_MD)
-                .bg(theme.menu_bg)
-                .border_1()
-                .border_color(theme.border_surface)
-                .shadow_lg()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .child({
-                    let on_rename = on_rename.clone();
+        .child(deferred(
+            anchored()
+                .position(menu.position)
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(
                     div()
-                        .id("sidebar-menu-rename")
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .cursor_pointer()
-                        .text_size(px(13.0))
-                        .text_color(if selected_ix == 0 {
-                            theme.text_hi
-                        } else {
-                            theme.text_primary
+                        .w(px(168.0))
+                        .py(px(4.0))
+                        .rounded(sz::R_MD)
+                        .bg(theme.menu_bg)
+                        .border_1()
+                        .border_color(theme.border_surface)
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .child({
+                            let on_rename = on_rename.clone();
+                            div()
+                                .id("sidebar-menu-rename")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .cursor_pointer()
+                                .text_size(px(13.0))
+                                .text_color(if selected_ix == 0 {
+                                    theme.text_hi
+                                } else {
+                                    theme.text_primary
+                                })
+                                .bg(if selected_ix == 0 {
+                                    theme.bg_hover
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .hover(|style| style.bg(theme.bg_hover))
+                                .on_click(move |_, _, cx| on_rename(cx))
+                                .child("Rename")
                         })
-                        .bg(if selected_ix == 0 {
-                            theme.bg_hover
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .hover(|style| style.bg(theme.bg_hover))
-                        .on_click(move |_, _, cx| on_rename(cx))
-                        .child("Rename")
-                })
-                .child({
-                    let on_delete = on_delete.clone();
-                    div()
-                        .id("sidebar-menu-delete")
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .cursor_pointer()
-                        .text_size(px(13.0))
-                        .text_color(if selected_ix == 1 {
-                            theme.text_hi
-                        } else {
-                            theme.text_primary
-                        })
-                        .bg(if selected_ix == 1 {
-                            theme.bg_hover
-                        } else {
-                            rgba(0x00000000)
-                        })
-                        .hover(|style| style.bg(theme.bg_hover))
-                        .on_click(move |_, _, cx| on_delete(cx))
-                        .child("Delete")
-                }),
-        )
+                        .child({
+                            let on_delete = on_delete.clone();
+                            div()
+                                .id("sidebar-menu-delete")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .cursor_pointer()
+                                .text_size(px(13.0))
+                                .text_color(if selected_ix == 1 {
+                                    theme.text_hi
+                                } else {
+                                    theme.text_primary
+                                })
+                                .bg(if selected_ix == 1 {
+                                    theme.bg_hover
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .hover(|style| style.bg(theme.bg_hover))
+                                .on_click(move |_, _, cx| on_delete(cx))
+                                .child("Delete")
+                        }),
+                ),
+        ))
 }

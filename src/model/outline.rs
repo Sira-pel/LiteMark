@@ -445,8 +445,19 @@ fn scan_raw_entries_range(
         let line_start = pos;
         let (line_end, line_next) = raw_line_bounds(bytes, pos, end);
         let line = &content[line_start..line_end];
-        let can_start_setext = after_block && line_start >= frontmatter_end;
+        let can_start_setext = after_block;
         after_block = std::mem::take(&mut setext_underline);
+
+        // `# comment` and ``` in frontmatter are YAML, not Markdown.
+        if line_start < frontmatter_end {
+            after_block |= line_next == frontmatter_end;
+            line_index += 1;
+            if line_next >= end {
+                break;
+            }
+            pos = line_next;
+            continue;
+        }
 
         if let Some((marker, open_len, open_start, open_end)) = open_fence {
             if let Some((ch, len, rest)) = leading_fence_info(line) {
@@ -509,8 +520,7 @@ fn scan_raw_entries_range(
             after_block |= heading.is_some()
                 || first_non_ws.is_none()
                 || (matches!(first_non_ws, Some(b'-' | b'*' | b'_'))
-                    && exact_thematic_break(line, 0))
-                || (line_start < frontmatter_end && line_next == frontmatter_end);
+                    && exact_thematic_break(line, 0));
         }
 
         line_index += 1;
@@ -632,6 +642,18 @@ pub fn patch_outline_entries_raw(
         } else {
             new_win_end = bytes.len();
         }
+    }
+    // Frontmatter decides which lines below it are headings at all, so rebuild
+    // when the edit is in it or may have added or removed it.
+    let (frontmatter, decided_at) = crate::markdown::engine::scan_frontmatter(content);
+    let touches_frontmatter = if win_start == 0 {
+        frontmatter.is_some()
+            || crate::markdown::engine::frontmatter_may_close_in(&content[new_win_end..])
+    } else {
+        content.starts_with("---") && win_start < decided_at
+    };
+    if touches_frontmatter {
+        return OutlinePatch::Rebuild;
     }
     let Some(old_win_end_signed) = (new_win_end as isize).checked_sub(byte_delta) else {
         return OutlinePatch::Rebuild;
@@ -1061,6 +1083,74 @@ mod tests {
             }
             assert_eq!(cached, outline_items(&doc, &text), "step {step}");
         }
+    }
+
+    #[test]
+    fn raw_outline_skips_comments_and_fences_in_frontmatter() {
+        let text = "---\ntitle: x\n# comment\n  ```\n---\nSetext\n---\n\n# Real\n";
+        let (items, fences) = outline_items_and_fences_raw(text);
+        let found: Vec<_> = items
+            .iter()
+            .map(|i| (i.text.as_str(), i.line_index))
+            .collect();
+        assert_eq!(found, [("Setext", 5), ("Real", 8)]);
+        assert!(fences.is_empty());
+        let doc = parse_document(text);
+        assert_eq!(items, outline_items(&doc, text));
+    }
+
+    #[test]
+    fn raw_outline_patch_matches_full_scan_when_frontmatter_changes() {
+        let texts = [
+            "---\ntitle: x\n# comment\n---\n\n# Real\n\ntext\n",
+            "---\r\ntitle: x\r\n# comment\r\n---\r\n# Real\r\n",
+            "---\ntitle: x\n# comment\n# more\n",
+            "--\ntitle: x\n# comment\n---\n# Real\n",
+            "# Top\n\ntext\n",
+        ];
+        let snippets = [
+            "",
+            "-",
+            "---\n",
+            "---\na: b\n",
+            "x",
+            "\n",
+            "# h\n",
+            "a: b\n",
+        ];
+        let mut patched = 0;
+        for text in texts {
+            for start in 0..=text.len() {
+                for len in [0, 1, 4, 5] {
+                    let end = (start + len).min(text.len());
+                    for ins in snippets {
+                        let mut new = text.to_string();
+                        new.replace_range(start..end, ins);
+                        let lines =
+                            |t: &str| crate::model::text_ops::count_line_endings(t.as_bytes());
+                        let (mut items, mut fences) = outline_entries_and_fences_raw(text);
+                        let outcome = patch_outline_entries_raw(
+                            &mut items,
+                            &mut fences,
+                            &new,
+                            start..end,
+                            ins.len(),
+                            lines(&new) as isize - lines(text) as isize,
+                            |_, at| lines(&new[..at]) as u32,
+                        );
+                        if outcome != OutlinePatch::Rebuild {
+                            patched += 1;
+                            assert_eq!(
+                                (items, fences),
+                                outline_entries_and_fences_raw(&new),
+                                "{text:?} {start}..{end} -> {ins:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(patched > 500, "only {patched} edits were patched");
     }
 
     #[test]

@@ -368,18 +368,24 @@ pub struct TableMeta {
     pub source: LineRange,
 }
 
-/// Compact metadata for one table row in [`TableRows`] (`12 B`, `Copy`).
+/// Compact metadata for one table row in [`TableRows`] (`16 B`, `Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableRowData {
     pub table_index: u32,
     range_start: u32,
+    /// Columns of the table, which every row has.
     col_count: u32,
+    /// Cells the row's line really has, at most `col_count`.
+    stored: u32,
 }
 
 /// Flat contiguous storage for all parsed table row cell ranges in a document.
-/// For each row, `ranges[range_start..range_start + cols]` stores editable `cells`
-/// and `ranges[range_start + cols..range_start + 2 * cols]` stores `raw_cells`
+/// For each row, `ranges[range_start..range_start + stored]` stores editable `cells`
+/// and `ranges[range_start + stored..range_start + 2 * stored]` stores `raw_cells`
 /// (all relative to the row's `ParsedLine::source_start()`).
+/// Cells a short row leaves out are not stored: a table of 2,000 columns and
+/// 2,000 one-cell rows is 16 KB of text but would need 4 million cells.
+/// [`TableRowRef`] fills them in.
 /// Eliminates per-row heap allocations on large tables (e.g. 20k-row tables).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableRows {
@@ -436,24 +442,23 @@ impl TableRows {
     }
 
     #[inline]
-    pub(super) fn get(&self, row_index: usize) -> Option<(u32, &[LineRange], &[LineRange])> {
+    pub(super) fn get(
+        &self,
+        row_index: usize,
+    ) -> Option<(TableRowData, &[LineRange], &[LineRange])> {
         let row = *self.rows.get(row_index)?;
         let start = row.range_start as usize;
-        let cols = row.col_count as usize;
-        let mid = start + cols;
-        let end = mid + cols;
-        Some((
-            row.table_index,
-            &self.ranges[start..mid],
-            &self.ranges[mid..end],
-        ))
+        let mid = start + row.stored as usize;
+        let end = mid + row.stored as usize;
+        Some((row, &self.ranges[start..mid], &self.ranges[mid..end]))
     }
 
+    /// The cells the row's line really has.
     #[inline]
     pub(super) fn cells_rel(&self, row_index: usize) -> &[LineRange] {
         let row = self.rows[row_index];
         let start = row.range_start as usize;
-        &self.ranges[start..start + row.col_count as usize]
+        &self.ranges[start..start + row.stored as usize]
     }
 
     #[inline]
@@ -462,27 +467,26 @@ impl TableRows {
         self.ranges.reserve(ranges);
     }
 
-    /// Append a row slot of `cols * 2` ranges initialized to `default_range`,
-    /// returning the mutable slice `[cells.. | raw_cells..]` to populate directly.
+    /// Append a row of `cols` columns whose line has `stored` cells, returning
+    /// the mutable slice `[cells.. | raw_cells..]` to populate directly.
     #[inline]
     pub(super) fn push_row(
         &mut self,
         table_index: u32,
         cols: usize,
-        default_range: LineRange,
+        stored: usize,
     ) -> (u32, &mut [LineRange]) {
         let row_index = table_index_u32(self.rows.len());
         let range_start = self.ranges.len();
-        self.ranges.resize(range_start + cols * 2, default_range);
+        self.ranges
+            .resize(range_start + stored * 2, LineRange::default());
         self.rows.push(TableRowData {
             table_index,
             range_start: table_index_u32(range_start),
             col_count: table_index_u32(cols),
+            stored: table_index_u32(stored),
         });
-        (
-            row_index,
-            &mut self.ranges[range_start..range_start + cols * 2],
-        )
+        (row_index, &mut self.ranges[range_start..])
     }
 
     pub(super) fn offset_table_indices(&mut self, base_t: u32) {
@@ -548,8 +552,13 @@ impl TableRows {
 #[derive(Debug, Clone)]
 pub struct TableRowRef<'a> {
     pub line_start: usize,
-    pub cells_rel: &'a [LineRange],
-    pub raw_cells_rel: &'a [LineRange],
+    /// Cells the line really has. Use [`Self::cell_rel`] and [`Self::cells`]
+    /// to also see the ones it leaves out.
+    stored_cells: &'a [LineRange],
+    stored_raw_cells: &'a [LineRange],
+    cols: usize,
+    /// Range of a cell the line leaves out: empty, at the end of the line.
+    missing: LineRange,
     pub alignments: &'a Arc<[TableColumnAlign]>,
     pub table_source: std::ops::Range<usize>,
 }
@@ -557,29 +566,62 @@ pub struct TableRowRef<'a> {
 impl<'a> TableRowRef<'a> {
     #[inline]
     pub fn col_count(&self) -> usize {
-        self.cells_rel.len()
+        self.cols
+    }
+
+    /// Line-relative range of cell `col`, or `None` outside the table.
+    #[inline]
+    pub fn cell_rel(&self, col: usize) -> Option<LineRange> {
+        (col < self.cols).then(|| self.stored_cells.get(col).copied().unwrap_or(self.missing))
+    }
+
+    /// Like [`Self::cell_rel`], with the padding next to the pipes.
+    #[inline]
+    pub fn raw_cell_rel(&self, col: usize) -> Option<LineRange> {
+        (col < self.cols).then(|| {
+            self.stored_raw_cells
+                .get(col)
+                .copied()
+                .unwrap_or(self.missing)
+        })
     }
 
     #[inline]
     pub fn cell(&self, col: usize) -> std::ops::Range<usize> {
-        self.cells_rel[col].to_abs(self.line_start)
+        self.cell_rel(col)
+            .expect("column inside the table")
+            .to_abs(self.line_start)
     }
 
     #[inline]
     pub fn cells(
         &self,
     ) -> impl ExactSizeIterator<Item = std::ops::Range<usize>> + DoubleEndedIterator + 'a {
-        let base = self.line_start;
-        self.cells_rel.iter().map(move |r| r.to_abs(base))
+        abs_cells(self.stored_cells, self.cols, self.missing, self.line_start)
     }
 
     #[inline]
     pub fn raw_cells(
         &self,
     ) -> impl ExactSizeIterator<Item = std::ops::Range<usize>> + DoubleEndedIterator + 'a {
-        let base = self.line_start;
-        self.raw_cells_rel.iter().map(move |r| r.to_abs(base))
+        abs_cells(
+            self.stored_raw_cells,
+            self.cols,
+            self.missing,
+            self.line_start,
+        )
     }
+}
+
+/// Absolute ranges of all `cols` cells, with `missing` for those not stored.
+#[inline]
+fn abs_cells(
+    stored: &[LineRange],
+    cols: usize,
+    missing: LineRange,
+    base: usize,
+) -> impl ExactSizeIterator<Item = std::ops::Range<usize>> + DoubleEndedIterator + '_ {
+    (0..cols).map(move |col| stored.get(col).copied().unwrap_or(missing).to_abs(base))
 }
 
 /// Line-relative byte range (`u32` offsets from `ParsedLine::source.start`).
@@ -2717,12 +2759,15 @@ impl ParsedDocument {
         let LineKind::TableRow { row_index, .. } = line.kind() else {
             return None;
         };
-        let (table_index, cells_rel, raw_cells_rel) = self.table_rows.get(row_index as usize)?;
-        let meta = self.tables.get(table_index as usize)?;
+        let (row, stored_cells, stored_raw_cells) = self.table_rows.get(row_index as usize)?;
+        let meta = self.tables.get(row.table_index as usize)?;
+        let line_len = table_index_u32(line.source_end() - line.source_start());
         Some(TableRowRef {
             line_start: line.source_start(),
-            cells_rel,
-            raw_cells_rel,
+            stored_cells,
+            stored_raw_cells,
+            cols: row.col_count as usize,
+            missing: LineRange::new(line_len, line_len),
             alignments: &meta.alignments,
             table_source: meta.source.to_abs(0),
         })
@@ -2942,7 +2987,7 @@ impl ParsedDocument {
                     }
                 }
                 let unescaped_dollar =
-                    memchr::memchr_iter(b'$', bytes).any(|at| at == 0 || bytes[at - 1] != b'\\');
+                    memchr::memchr_iter(b'$', bytes).any(|at| !is_escaped_at(bytes, at));
                 if (open.is_some() && unescaped_dollar) || t.contains("$$") {
                     break;
                 }
@@ -4212,7 +4257,10 @@ pub(super) fn parse_inline_with_pulldown(
                 }
                 if abs_end > abs_start {
                     if let Some(raw_slice) = input.get(range.start..range.end) {
-                        if raw_slice.len() >= 4
+                        // An event that starts in the `x ` put before a table
+                        // cell is longer than its slice without being an entity.
+                        if raw_range.start >= offset_shift
+                            && raw_slice.len() >= 4
                             && raw_slice.starts_with('&')
                             && raw_slice.ends_with(';')
                             && t.as_ref() != raw_slice
@@ -5049,7 +5097,12 @@ fn normalize_shared_run_pairs(inline_pairs: &mut [InlinePair], input: &str, base
     // including any nested formatting. Their closing syntax always ends in `]`.
     let is_reference = |pair: &InlinePair| {
         pair.kind == InlineTagKind::Link
-            && input.as_bytes().get(pair.close_delim.end - base - 1) == Some(&b']')
+            && pair
+                .close_delim
+                .end
+                .checked_sub(base + 1)
+                .and_then(|at| input.as_bytes().get(at))
+                == Some(&b']')
     };
     // Pairs by their outer extent, in index order; delims never change here.
     // Few pairs (the usual line) are scanned directly instead.
@@ -7075,7 +7128,11 @@ fn parse_lines(
                 has_pending_header_cells = true;
                 let row_count = block.last - cur_local;
                 let cols = block.alignments.len();
-                table_rows.reserve(row_count, row_count * cols * 2);
+                // Every stored cell takes at least one byte of the table's text.
+                let max_cells = row_count
+                    .saturating_mul(cols)
+                    .min(block.last_byte_end - sline.start);
+                table_rows.reserve(row_count, max_cells * 2);
                 let alignments: Arc<[TableColumnAlign]> = block.alignments.into();
                 let source = sline.start..block.last_byte_end;
                 tables.push(TableMeta {
@@ -7118,13 +7175,11 @@ fn parse_lines(
                 };
                 let line_len_u32 = line.len() as u32;
                 let table_index = (tables.len() - 1) as u32;
-                let (row_index, ranges) = table_rows.push_row(
-                    table_index,
-                    cols,
-                    LineRange::new(line_len_u32, line_len_u32),
-                );
+                let cells = &cells[..cells.len().min(cols)];
+                let stored = cells.len();
+                let (row_index, ranges) = table_rows.push_row(table_index, cols, stored);
                 let mut has_triggers = false;
-                for (col, raw) in cells.iter().take(cols).enumerate() {
+                for (col, raw) in cells.iter().enumerate() {
                     let cell_slice = &line[raw.clone()];
                     let lead = usize::from(cell_slice.starts_with(' '));
                     let rem = &cell_slice[lead..];
@@ -7132,7 +7187,7 @@ fn parse_lines(
                     let c_start_rel = raw.start + lead;
                     let c_end_rel = raw.end - trail;
                     ranges[col] = LineRange::from_rel(c_start_rel..c_end_rel);
-                    ranges[cols + col] = LineRange::from_rel(raw.clone());
+                    ranges[stored + col] = LineRange::from_rel(raw.clone());
                     if !has_triggers && c_end_rel > c_start_rel {
                         let inner_trimmed =
                             line[c_start_rel..c_end_rel].trim_start_matches([' ', '\t']);

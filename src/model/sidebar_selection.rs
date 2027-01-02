@@ -218,7 +218,7 @@ impl BulkTrashReport {
         }
         Some(format!(
             "Moved {} of {} to the Trash. {}",
-            self.total - self.failures.len(),
+            self.total.saturating_sub(self.failures.len()),
             self.total,
             self.failures[0]
         ))

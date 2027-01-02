@@ -415,3 +415,64 @@ fn clamped_zoom_skips_redundant_settings_save() {
         assert_eq!(app.settings.zoom_level, 100);
     });
 }
+
+#[std_test]
+fn trashing_the_only_open_note_leaves_a_tab_to_type_in() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("old", cx));
+    view.update(cx, |app, cx| {
+        let path = PathBuf::from("/notes/only.md");
+        app.active_tab_mut().unwrap().file_path = Some(path.clone());
+        let old = app.active_tab_id.clone();
+
+        let closed = app.optimistic_close_tabs(|p| p == path);
+        let tab = app.active_tab_mut().expect("an active tab");
+        assert_ne!(tab.id, old);
+        assert_eq!(tab.content, "");
+
+        // The trash failed: the note is back and the unused tab is gone.
+        app.restore_optimistic_close(closed, true, cx);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.active_tab().unwrap().content, "old");
+
+        // Text typed in the new tab meanwhile is kept.
+        let closed = app.optimistic_close_tabs(|p| p == path);
+        app.active_tab_mut().unwrap().edit(0..0, "typed");
+        app.restore_optimistic_close(closed, true, cx);
+        let texts: Vec<_> = app.tabs.iter().map(|t| t.content.as_str()).collect();
+        assert_eq!(texts, ["old", "typed"]);
+        assert_eq!(app.active_tab().unwrap().content, "old");
+    });
+}
+
+#[std_test]
+fn a_failed_trash_does_not_activate_a_tab_closed_meanwhile() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("a", cx));
+    view.update(cx, |app, cx| {
+        let path = PathBuf::from("/notes/a.md");
+        app.active_tab_mut().unwrap().file_path = Some(path.clone());
+        app.handle_new_tab();
+        app.handle_new_tab();
+        let last = app.active_tab_id.clone();
+        let closed = app.optimistic_close_tabs(|p| p == path);
+        app.discard_tab(&last);
+        app.restore_optimistic_close(closed, true, cx);
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.active_tab().is_some());
+    });
+}
+
+#[std_test]
+fn a_new_tab_drops_the_find_hits_of_the_old_note() {
+    let mut cx = TestAppContext::single();
+    let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("cat cat", cx));
+    view.update(cx, |app, _| {
+        app.show_find_replace = true;
+        app.find_term = "cat".into();
+        app.refresh_find();
+        assert_eq!(app.find_hits.len(), 2);
+        app.handle_new_tab();
+        assert!(app.find_hits.is_empty());
+    });
+}

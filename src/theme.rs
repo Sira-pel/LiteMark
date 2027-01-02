@@ -10,14 +10,6 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub fn is_dark(&self) -> bool {
-        match self {
-            ThemeMode::YaruDark => true,
-            ThemeMode::YaruLight => false,
-            ThemeMode::System => true,
-        }
-    }
-
     pub fn resolved_is_dark(&self, appearance: WindowAppearance) -> bool {
         match self {
             ThemeMode::YaruDark => true,
@@ -77,7 +69,9 @@ pub mod sz {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
-    pub mode: ThemeMode,
+    /// The colours below are the dark set. In System mode this follows the
+    /// window's appearance.
+    pub is_dark: bool,
     pub bg_editor: Rgba,
     pub bg_header: Rgba,
     pub bg_toolbar: Rgba,
@@ -159,7 +153,7 @@ impl Theme {
     pub fn resolve(mode: ThemeMode, appearance: WindowAppearance) -> Self {
         if mode.resolved_is_dark(appearance) {
             Self {
-                mode,
+                is_dark: true,
                 bg_editor: rgb(0x1e1e1e),
                 bg_header: rgb(0x181818),
                 bg_toolbar: rgb(0x242424),
@@ -211,7 +205,7 @@ impl Theme {
             }
         } else {
             Self {
-                mode,
+                is_dark: false,
                 bg_editor: rgb(0xf7f7f5),
                 bg_header: rgb(0xdcdcda),
                 bg_toolbar: rgb(0xefefed),
@@ -285,5 +279,20 @@ mod sidebar_width_tests {
         assert_eq!(sidebar_width(px(300.0)), sz::SIDEBAR_MIN_W);
         let mid = sidebar_width(px(480.0));
         assert!(mid > sz::SIDEBAR_MIN_W && mid < sz::SIDEBAR_W);
+    }
+}
+
+#[cfg(test)]
+mod dark_tests {
+    use super::{Theme, ThemeMode};
+    use gpui::WindowAppearance;
+
+    #[test]
+    fn system_mode_follows_the_window() {
+        let dark = |mode, appearance| Theme::resolve(mode, appearance).is_dark;
+        assert!(dark(ThemeMode::System, WindowAppearance::Dark));
+        assert!(!dark(ThemeMode::System, WindowAppearance::Light));
+        assert!(dark(ThemeMode::YaruDark, WindowAppearance::Light));
+        assert!(!dark(ThemeMode::YaruLight, WindowAppearance::Dark));
     }
 }

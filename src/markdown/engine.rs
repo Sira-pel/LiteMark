@@ -82,9 +82,13 @@ fn is_yaml_frontmatter_body_line(line: &str, seen_key: bool) -> bool {
 /// lines in between so ordinary horizontal rules (`---\nParagraph\n---`) are
 /// never mistaken for frontmatter.
 pub fn detect_frontmatter(markdown: &str) -> Option<FrontmatterSpan> {
-    if !markdown.starts_with("---") {
-        return None;
-    }
+    scan_frontmatter(markdown).0
+}
+
+/// [`detect_frontmatter`], with the offset after the last line that decided it
+/// (`usize::MAX` while the block is still open at the end of the text). An edit
+/// wholly after that offset can't add, remove or resize the block.
+pub(crate) fn scan_frontmatter(markdown: &str) -> (Option<FrontmatterSpan>, usize) {
     let bytes = markdown.as_bytes();
     let mut start = 0usize;
     let mut line_idx = 0usize;
@@ -102,24 +106,39 @@ pub fn detect_frontmatter(markdown: &str) -> Option<FrontmatterSpan> {
         let line = &markdown[start..text_end];
         if line_idx == 0 {
             if !is_frontmatter_delimiter(line) {
-                return None;
+                return (None, next_start);
             }
         } else if is_frontmatter_delimiter(line) {
-            return seen_key.then_some(FrontmatterSpan {
+            let span = seen_key.then_some(FrontmatterSpan {
                 close_line: line_idx,
                 byte_end: next_start,
             });
+            return (span, next_start);
         } else {
             if is_yaml_key_line(line) {
                 seen_key = true;
             } else if !is_yaml_frontmatter_body_line(line, seen_key) {
-                return None;
+                return (None, next_start);
             }
         }
         start = next_start;
         line_idx += 1;
     }
-    None
+    (None, usize::MAX)
+}
+
+/// True when `rest`, the lines after some edited first lines, could be the end
+/// of a frontmatter block: only YAML up to a closing `---`.
+pub(crate) fn frontmatter_may_close_in(rest: &str) -> bool {
+    for line in rest.split(['\n', '\r']) {
+        if is_frontmatter_delimiter(line) {
+            return true;
+        }
+        if !is_yaml_frontmatter_body_line(line, true) {
+            return false;
+        }
+    }
+    false
 }
 
 /// Return `markdown` with any leading YAML frontmatter block stripped.
@@ -510,7 +529,7 @@ fn html_block_text(html: &str) -> String {
     let mut text = String::new();
     let mut suppressed = Vec::new();
     let mut space = false;
-    let mut preformatted = false;
+    let mut preformatted = 0usize;
     let block_tag = |name: &[u8]| {
         matches!(
             name,
@@ -549,8 +568,10 @@ fn html_block_text(html: &str) -> String {
     for token in Tokenizer::new_with_emitter(html, emitter).flatten() {
         match token {
             Token::StartTag(tag) if non_text_tag(tag.name.as_ref()) => suppressed.push(tag.name),
-            Token::EndTag(tag) if suppressed.last() == Some(&tag.name) => {
-                suppressed.pop();
+            // Closing an outer element also ends the unclosed ones inside it.
+            Token::EndTag(tag) if suppressed.contains(&tag.name) => {
+                let open = suppressed.iter().rposition(|name| *name == tag.name);
+                suppressed.truncate(open.unwrap_or(0));
             }
             _ if !suppressed.is_empty() => {}
             Token::StartTag(tag) if block_tag(tag.name.as_ref()) => {
@@ -558,18 +579,20 @@ fn html_block_text(html: &str) -> String {
                     text.push('\n');
                 }
                 space = false;
-                preformatted |= tag.name.as_ref() == b"pre";
+                preformatted += usize::from(tag.name.as_ref() == b"pre");
             }
             Token::EndTag(tag) if block_tag(tag.name.as_ref()) => {
                 if !text.is_empty() && !text.ends_with('\n') {
                     text.push('\n');
                 }
                 space = false;
-                preformatted &= tag.name.as_ref() != b"pre";
+                if tag.name.as_ref() == b"pre" {
+                    preformatted = preformatted.saturating_sub(1);
+                }
             }
             Token::String(value) => {
                 let value = String::from_utf8_lossy(value.value.as_ref());
-                if preformatted {
+                if preformatted > 0 {
                     text.push_str(&value);
                 } else {
                     for ch in value.chars() {
@@ -594,6 +617,21 @@ fn html_block_text(html: &str) -> String {
 mod tests {
     use super::*;
     use crate::markdown::{export_to_plaintext, markdown_to_html_body, parse_document, LineKind};
+
+    #[test]
+    fn html_text_after_unclosed_or_nested_hidden_elements_is_kept() {
+        for (html, expected) in [
+            ("<template><head>x</template><p>shown</p>", "shown"),
+            ("<head><template></head><p>shown</p>", "shown"),
+            ("<style>a</style><p>shown</p>", "shown"),
+            (
+                "<pre>a  b<pre>c  d</pre>e  f</pre>g  h",
+                "a  b\nc  d\ne  f\ng h",
+            ),
+        ] {
+            assert_eq!(html_block_text(html).trim(), expected, "{html}");
+        }
+    }
 
     #[test]
     fn double_tilde_strikethrough_parity_across_wysiwyg_and_exports() {

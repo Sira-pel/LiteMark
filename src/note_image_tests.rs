@@ -804,3 +804,47 @@ fn placing_caret_off_screen_scrolls_into_view_after_paint() {
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The line of a picture shown as text is kept as an offset but was compared
+/// with line numbers, so another picture on the line with that number counted
+/// as text and the note came out too short.
+#[std_test]
+fn showing_a_picture_as_text_leaves_other_pictures_their_height() {
+    let dir = fixture_dir("raw-height");
+    std::fs::write(
+        dir.join("pics").join("tall.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="480"><rect width="400" height="480" fill="blue"/></svg>"#,
+    )
+    .unwrap();
+    let picture = "![tall](pics/tall.svg)";
+    let at = 300;
+    // One picture at byte 300, near the top, and one on line 300.
+    let mut source = format!("{}\n\n{picture}\n\n", "x".repeat(at - 2));
+    while source.lines().count() < at {
+        source.push_str("line\n\n");
+    }
+    source.push_str(&format!("{picture}\n"));
+    assert_eq!(source.find(picture), Some(at));
+    assert_eq!(source.lines().nth(at), Some(picture));
+
+    let (view, mut cx) = harness(&source, &dir);
+    let mut height = |raw: Option<usize>| {
+        view.update(&mut cx, |app, _| {
+            let tab = app.active_tab_mut().unwrap();
+            tab.place(at + 2, false);
+            tab.picture_raw_line = raw;
+            // Height estimates are made anew for each text size.
+            app.settings.base_font_size = 20.0;
+        });
+        redraw(&mut cx);
+        view.update(&mut cx, |app, _| app.settings.base_font_size = 16.0);
+        for _ in 0..3 {
+            redraw(&mut cx);
+        }
+        view.read_with(&cx, |app, _| f32::from(app.editor_scroll.max_offset().y))
+    };
+    let shorter = height(None) - height(Some(at));
+    // Only the first picture became a line of text.
+    assert!((300.0..600.0).contains(&shorter), "{shorter}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

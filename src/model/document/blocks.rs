@@ -205,6 +205,7 @@ impl DocumentTab {
         let numbering = list_pad
             .as_ref()
             .map(|pad| self.number_at_level(start_line, level + pad.len()));
+        let list_moved = numbering.is_some();
         let unit = list_pad.unwrap_or_else(|| style.unit());
         let lines_str = self.content[start_line..end_line].to_string();
         let mut modified = Vec::new();
@@ -239,14 +240,26 @@ impl DocumentTab {
                 self.stage_tail_patches(patches);
             }
         }
-        let first_added = first_added.max(0) as usize;
         let replacement = modified.join("\n");
-        let added_len = replacement.len() - lines_str.len();
-        self.edit(start_line..end_line, &replacement);
-        if range.is_empty() {
-            self.caret.move_to(range.start + first_added);
+        // Both can be negative: `1000.` indented under a bullet becomes `1.`.
+        let added_len = replacement.len() as isize - lines_str.len() as isize;
+        // Only a changed number can pull the caret back into the indent.
+        let text_start = if list_moved && range.start > start_line + level {
+            start_line + level + unit.len()
         } else {
-            self.caret.range = (range.start + first_added)..(range.end + added_len);
+            start_line
+        };
+        self.edit(start_line..end_line, &replacement);
+        let new_start = range
+            .start
+            .saturating_add_signed(first_added)
+            .max(text_start);
+        let new_start = floor_boundary(&self.content, new_start);
+        if range.is_empty() {
+            self.caret.move_to(new_start);
+        } else {
+            let new_end = floor_boundary(&self.content, range.end.saturating_add_signed(added_len));
+            self.caret.range = new_start..new_end.max(new_start);
         }
         self.snap_caret_to_visible_line_end();
         self.refresh_cursor();

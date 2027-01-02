@@ -181,8 +181,7 @@ fn cell_start(markdown: &str, row: usize, col: usize) -> Result<usize, String> {
         if let Some(trow) = doc.table_row_ref(line) {
             if seen == row {
                 let range = trow
-                    .cells_rel
-                    .get(col)
+                    .cell_rel(col)
                     .map(|r| r.to_abs(trow.line_start))
                     .ok_or_else(|| format!("no cell {row}:{col} cells={}", trow.col_count()))?;
                 return Ok(range.start);

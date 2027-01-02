@@ -4657,3 +4657,75 @@ fn a_fence_longer_than_u16_max_is_not_closed_by_a_shorter_run() {
     ));
     assert_eq!(kinds[5], LineKind::Paragraph);
 }
+
+/// Each cell is parsed after an `x ` of its own, which showed up in the cell
+/// when it began with an `&name;` that is no entity.
+#[test]
+fn a_cell_that_starts_with_an_unknown_entity_shows_its_own_text() {
+    let md = "| &foo; | &amp; |\n| --- | --- |\n| &notanentity; | &lt; |\n| x &foo; | a &gt; |\n";
+    let doc = parse_document(md);
+    let mut shown = Vec::new();
+    for (i, line) in doc.lines.iter().enumerate() {
+        if matches!(line.kind(), LineKind::TableRow { .. }) {
+            let resolved = doc.resolve_line(i, md);
+            for sub in resolved.substitutions() {
+                shown.push((
+                    md[sub.range.to_abs(line.source_start())].to_string(),
+                    sub.replacement.to_string(),
+                ));
+            }
+        }
+    }
+    let expected = [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">")];
+    assert_eq!(
+        shown,
+        expected.map(|(from, to)| (from.to_string(), to.to_string()))
+    );
+}
+
+#[test]
+fn short_table_rows_have_empty_cells_without_storing_them() {
+    let md = "| a | b | c |\n| - | - | - |\n| x |\n| p | q | r | s |\n";
+    let doc = parse_document(md);
+    let row = |line: usize| doc.table_row_ref(&doc.lines[line]).unwrap();
+    let end = doc.lines[2].source_end();
+    assert_eq!(row(2).col_count(), 3);
+    assert_eq!(
+        row(2).cells().collect::<Vec<_>>()[1..],
+        [end..end, end..end]
+    );
+    assert_eq!(row(2).raw_cells().next_back(), Some(end..end));
+    assert_eq!(row(2).cell(2), end..end);
+    assert!(row(2).cell_rel(3).is_none());
+    // Cells past the header's columns are dropped.
+    assert_eq!(row(3).cells().len(), 3);
+    assert_eq!(&md[row(3).cell(2)], "r");
+
+    // 16 KB of text. Storing every cell took 64 MB.
+    let n = 2_000;
+    let wide = format!(
+        "{}|\n{}|\n{}",
+        "|a".repeat(n),
+        "|-".repeat(n),
+        "|x|\n".repeat(n)
+    );
+    let doc = parse_document(&wide);
+    let row = doc.table_row_ref(&doc.lines[n]).unwrap();
+    assert_eq!(row.cells().len(), n);
+    assert!(
+        doc.table_rows.ranges.len() <= 2 * wide.len(),
+        "{} ranges",
+        doc.table_rows.ranges.len()
+    );
+}
+
+/// An even run of backslashes escapes itself, not what follows, as in exports.
+#[test]
+fn a_dollar_after_two_backslashes_is_not_escaped() {
+    let formulas = |md: &str| {
+        let doc = parse_document(md);
+        doc.display_math_blocks(0..doc.lines.len(), md).len()
+    };
+    assert_eq!(formulas("$$\na \\$ b\n$$\n"), 1);
+    assert_eq!(formulas("$$\na \\\\$ b\n$$\n"), 0);
+}

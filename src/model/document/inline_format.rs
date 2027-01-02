@@ -341,13 +341,7 @@ impl DocumentTab {
                     }
                     LineKind::TableRow { .. } => {
                         if let Some(row) = parsed.table_row_ref(pline) {
-                            let cell_ranges = if row.raw_cells_rel.is_empty() {
-                                row.cells_rel
-                            } else {
-                                row.raw_cells_rel
-                            };
-                            for rel in cell_ranges {
-                                let c_range = rel.to_abs(row.line_start);
+                            for c_range in row.raw_cells() {
                                 let c_start = range.start.max(c_range.start);
                                 let c_end = range.end.min(c_range.end);
                                 if c_start >= c_end {
