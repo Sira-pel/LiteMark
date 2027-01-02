@@ -583,7 +583,9 @@ pub fn search_contents<T: AsRef<str>>(
                 }
                 let lines = st.slots[index].take().flatten();
                 st.consumed = index + 1;
-                room.notify_one();
+                // All of them: waking one could pick a worker that must still
+                // wait, and leave the one this thread needs asleep for good.
+                room.notify_all();
                 lines
             } else {
                 search(path)
