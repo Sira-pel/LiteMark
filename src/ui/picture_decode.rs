@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{ImageCacheError, RenderImage};
 use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
+use image::error::{DecodingError, ImageError};
 use image::{
     AnimationDecoder, Frame, Frames, ImageDecoder, ImageFormat, ImageReader, ImageResult, Limits,
     RgbaImage,
@@ -32,6 +33,9 @@ const MAX_SVG_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// An animation with so many frames that each would be smaller than this
 /// (about 340x190) is shown as a still.
 const MIN_FRAME_BYTES: u64 = 256 * 1024;
+/// Memory a kept frame takes besides its pixels (about 90 bytes). A GIF of a
+/// few MB can hold a million frames of one pixel.
+const FRAME_OVERHEAD_BYTES: u64 = 128;
 /// Pixels one frame of an animation may have in the file. The decoder holds
 /// three of them at a time.
 const MAX_SOURCE_FRAME_BYTES: u64 = 128 * 1024 * 1024;
@@ -107,8 +111,9 @@ fn decode_animation(
     };
     let full = fit_within(source, max_dim);
     // Always the first frame, for a still.
-    let room = (max_bytes / rgba_bytes(full)).max(1);
-    let playable = (max_bytes / rgba_bytes(full).min(MIN_FRAME_BYTES))
+    let frame_bytes = rgba_bytes(full) + FRAME_OVERHEAD_BYTES;
+    let room = (max_bytes / frame_bytes).max(1);
+    let playable = (max_bytes / frame_bytes.min(MIN_FRAME_BYTES))
         .min(MAX_ANIMATION_WORK_BYTES / rgba_bytes(source))
         .max(1);
 
@@ -128,6 +133,11 @@ fn decode_animation(
         } else {
             kept.truncate(1);
         }
+    }
+    if count == 0 {
+        // A GIF may hold only a comment.
+        let none = DecodingError::new(format.into(), "the picture is empty");
+        return Err(ImageError::Decoding(none));
     }
     if count <= room {
         return Ok(Some(kept));
@@ -481,6 +491,24 @@ mod tests {
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{body}</svg>"#
         )
+    }
+
+    #[test]
+    fn a_gif_without_a_picture_is_an_error() {
+        let gif = Fixture::new("empty.gif", b"GIF89a\x01\0\x01\0\0\0\0\x21\xfe\x01a\0;");
+        assert!(decode_picture(&gif.0, MAX_RASTER_DIM, MAX_BYTES).is_err());
+    }
+
+    #[test]
+    fn frames_of_one_pixel_count_with_what_they_take_besides_it() {
+        let gif = Fixture::gif("dots.gif", (1, 1), 25);
+        let frames = |max_bytes| {
+            let picture = decode_picture(&gif.0, MAX_RASTER_DIM, max_bytes).unwrap();
+            picture.frame_count()
+        };
+        assert_eq!(frames(25 * (4 + FRAME_OVERHEAD_BYTES)), 25);
+        // Their pixels alone would fit: too many to play, so a still.
+        assert_eq!(frames(1000), 1);
     }
 
     #[test]

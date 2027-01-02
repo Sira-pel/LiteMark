@@ -1,5 +1,6 @@
 use crate::markdown::engine::{parse_export_events, parse_text_export_events};
 use crate::markdown::image::{parse_image_line, size_suffix};
+use crate::services::fs_service::read_regular;
 use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, Tag, TagEnd};
 use std::ops::Range;
 use std::path::Path;
@@ -62,15 +63,7 @@ fn embedded_image(target: &str, base: &Path, scope: &Path, budget: &mut u64) -> 
     if !path.starts_with(scope.canonicalize().ok()?) {
         return None;
     }
-    let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_EMBED_BYTES || meta.len() > *budget {
-        return None;
-    }
-    let bytes = std::fs::read(&path).ok()?;
-    // The file may have grown since its size was read.
-    if bytes.len() as u64 > *budget {
-        return None;
-    }
+    let bytes = read_regular(&path, MAX_EMBED_BYTES.min(*budget)).ok()?;
     *budget -= bytes.len() as u64;
     Some(format!("data:{mime};base64,{}", base64(&bytes)))
 }

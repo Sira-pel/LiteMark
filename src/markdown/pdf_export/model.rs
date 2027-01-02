@@ -7,6 +7,7 @@ use crate::markdown::engine::parse_text_export_events;
 use crate::markdown::exporter::{written_size, MAX_EMBED_BYTES, MAX_EMBED_TOTAL};
 use crate::markdown::image::{resolve_image_target, size_suffix, ImageTarget};
 use crate::model::FileType;
+use crate::services::fs_service::read_regular;
 use crate::services::link_policy::openable_link;
 use krilla::image::Image as KrillaImage;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
@@ -933,17 +934,11 @@ fn load_local_krilla_image(
     if !canon_path.starts_with(&canon_scope) {
         return None;
     }
-    let meta = std::fs::metadata(&canon_path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_EMBED_BYTES || meta.len() > *budget {
-        return None;
-    }
-    let bytes = std::fs::read(&canon_path).ok()?;
-    if bytes.len() as u64 > *budget {
-        return None;
-    }
+    let bytes = read_regular(&canon_path, MAX_EMBED_BYTES.min(*budget)).ok()?;
+    let len = bytes.len() as u64;
 
     let (krilla_img, w, h) = decode_to_krilla_image(&ext, bytes)?;
-    *budget = budget.saturating_sub(meta.len());
+    *budget = budget.saturating_sub(len);
     Some((krilla_img, w, h))
 }
 
