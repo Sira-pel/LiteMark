@@ -261,8 +261,8 @@ pub struct LiteMarkApp {
     /// Error toast queued when a deferred tab fails synchronous load on
     /// activation; flushed by `ensure_active_tab_loaded`.
     pending_deferred_toast: Option<String>,
-    /// Tab id currently being loaded asynchronously after activation.
-    deferred_loading_tab: Option<String>,
+    /// Ids of tabs being loaded asynchronously after activation.
+    deferred_loading_tabs: std::collections::HashSet<String>,
     /// Word count of the selection, keyed by tab id, revision and range, so
     /// a frame (caret blink, hover) doesn't rescan a large selection.
     selection_words: Option<(String, u64, Range<usize>, Option<usize>)>,
@@ -846,7 +846,7 @@ impl LiteMarkApp {
             speed_runs: 0,
             speed_exit_code: None,
             pending_deferred_toast: None,
-            deferred_loading_tab: None,
+            deferred_loading_tabs: Default::default(),
             selection_words: None,
             editor_scroll: ScrollHandle::new(),
             caret_followed: None,
@@ -1092,7 +1092,7 @@ impl LiteMarkApp {
             speed_runs: 0,
             speed_exit_code: None,
             pending_deferred_toast: None,
-            deferred_loading_tab: None,
+            deferred_loading_tabs: Default::default(),
             selection_words: None,
             editor_scroll: ScrollHandle::new(),
             caret_followed: None,
@@ -1286,6 +1286,7 @@ impl LiteMarkApp {
     fn show_toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.saved_toast = Some(message.into());
         self.toast_epoch = self.toast_epoch.wrapping_add(1);
+        cx.notify();
         let epoch = self.toast_epoch;
         cx.spawn(async move |this, cx| {
             cx.background_executor()

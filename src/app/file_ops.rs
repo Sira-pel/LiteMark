@@ -72,6 +72,9 @@ impl LiteMarkApp {
         }
         let left = self.workspace.folder_path.clone();
         self.links.reset();
+        // A scan from before the switch is out of date.
+        self.scan_generation += 1;
+        self.rescan_requested = false;
         self.workspace = scan_workspace_dir(&new_dir, self.settings.show_code_files).into();
         if let Some(message) = switch_error(copy_error, self.workspace.scan_truncated) {
             self.show_error(message);
@@ -178,6 +181,7 @@ impl LiteMarkApp {
                         "This file isn't in the workspace folder, so it can't be trashed here.",
                     );
                 }
+                cx.notify();
             }
         }
     }
@@ -627,6 +631,8 @@ impl LiteMarkApp {
                 }
             }
         }
+        // The rescan asked for above starts with the next frame.
+        cx.notify();
     }
 
     /// Count one row of a bulk trash. After the last row, show one message

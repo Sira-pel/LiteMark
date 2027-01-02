@@ -51,6 +51,7 @@ impl LiteMarkApp {
                 tab.snap_wysiwyg_table_delimiter();
             }
         }
+        self.refresh_find();
     }
 
     /// End any picture or table drag: the window lost focus, or the mouse was
@@ -334,6 +335,8 @@ impl LiteMarkApp {
             if let Some(editor) = self.link_editor.as_mut() {
                 editor.url = written;
             }
+        } else if field.entity_id() == self.rename_field.entity_id() {
+            self.rename_value = written;
         } else if field.entity_id() == self.search_field.entity_id() {
             self.search_query = written;
             self.multi_selection = None;
@@ -395,8 +398,6 @@ impl LiteMarkApp {
         let tab = DocumentTab::new(new_id.clone(), title, String::new(), None, None);
         self.tabs.push(tab);
         self.activate_tab(new_id);
-        // The hits belong to the note left behind.
-        self.refresh_find();
     }
 
     pub fn handle_close_tab(&mut self, id: String) {
@@ -436,21 +437,7 @@ impl LiteMarkApp {
         if self.start_async_save(&id, cx) {
             return;
         }
-        match self.disk_change_for(&id) {
-            DiskChange::Unchanged => {}
-            change => {
-                self.show_prompt(Prompt::ExternalChange {
-                    id,
-                    deleted: change == DiskChange::Deleted,
-                });
-                return;
-            }
-        }
-        // Just verified `Unchanged`; don't hash the file a second time.
-        match self.overwrite_tab(&id) {
-            Ok(title) => self.show_toast(format!("Saved {title}"), cx),
-            Err(err) => self.show_file_error(err),
-        }
+        self.save_now(&id, cx);
     }
 
     pub fn handle_open_file(&mut self, cx: &mut Context<Self>) {
@@ -540,7 +527,11 @@ impl LiteMarkApp {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.finish_pdf_open(name, path, result, &started, cx);
-                if let Some(next) = this.pdf_queue.pop_front() {
+                // One that is open by now starts no read of its own.
+                while this.pdf_opening.is_none() {
+                    let Some(next) = this.pdf_queue.pop_front() else {
+                        break;
+                    };
                     this.open_path(next, cx);
                 }
                 cx.notify();
@@ -680,6 +671,7 @@ impl LiteMarkApp {
     pub fn handle_open_pdf_export_modal(&mut self, cx: &mut Context<Self>) {
         if let Some(message) = file_dialog_error() {
             self.show_error(message);
+            cx.notify();
             return;
         }
         let Some(tab) = self.active_tab() else {
@@ -1155,12 +1147,27 @@ impl LiteMarkApp {
     }
 
     pub fn handle_save_as(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab().is_some_and(|tab| tab.deferred_load) {
+            self.show_error("This note is still loading.");
+            return;
+        }
+        // Its older text could land on the file written here.
+        if self.saves_in_flight.contains(&self.active_tab_id) {
+            self.show_error("Still saving this note. Try again in a moment.");
+            return;
+        }
         if let Some(message) = file_dialog_error() {
             self.show_error(message);
             return;
         }
         let suggested_name = if let Some(tab) = self.active_tab() {
-            if tab.title.contains('.') {
+            if tab.file_type == FileType::Pdf {
+                // Only its text can be saved.
+                Path::new(&tab.title)
+                    .with_extension("md")
+                    .to_string_lossy()
+                    .into_owned()
+            } else if tab.title.contains('.') {
                 tab.title.clone()
             } else {
                 format!("{}.md", tab.title)
@@ -1168,9 +1175,18 @@ impl LiteMarkApp {
         } else {
             "Untitled.md".to_string()
         };
-        let Some(path) = pick_save_file(&suggested_name, "md") else {
+        if let Some(path) = pick_save_file(&suggested_name, "md") {
+            self.save_active_as(path, cx);
+        }
+    }
+
+    /// Write the active note to `path`, chosen in the Save As dialog, and
+    /// make that its file.
+    pub(super) fn save_active_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if is_pdf_path(&path) {
+            self.show_error("Save As writes text, not PDFs. Use Export for a PDF.");
             return;
-        };
+        }
         let paths: Vec<Option<&Path>> = self
             .tabs
             .iter()
