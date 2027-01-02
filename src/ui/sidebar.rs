@@ -4,6 +4,7 @@ use crate::model::{WorkspaceDirectory, WorkspaceFile};
 use crate::theme::{sz, Theme};
 use gpui::prelude::*;
 use gpui::*;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarTarget {
@@ -17,16 +18,16 @@ fn drag_payload(
     target: SidebarTarget,
     name: String,
     in_multi: bool,
-    multi_targets: &[SidebarTarget],
+    multi_targets: &Rc<[SidebarTarget]>,
 ) -> SidebarDrag {
     if in_multi && multi_targets.len() > 1 {
         SidebarDrag {
-            targets: multi_targets.to_vec(),
+            targets: multi_targets.clone(),
             name: format!("{} items", multi_targets.len()),
         }
     } else {
         SidebarDrag {
-            targets: vec![target],
+            targets: Rc::new([target]),
             name,
         }
     }
@@ -75,7 +76,7 @@ pub struct SidebarCreate {
 #[derive(Clone, Debug)]
 pub struct SidebarDrag {
     /// The dragged row, or every row of the multi-selection it belongs to.
-    pub targets: Vec<SidebarTarget>,
+    pub targets: Rc<[SidebarTarget]>,
     pub name: String,
 }
 
@@ -305,7 +306,7 @@ pub struct SidebarProps<
     /// Click on empty space in the list: drops the selection.
     pub on_blank_click: FBlank,
     /// Ids of every row in a multi-selection (empty for a single selection).
-    pub multi_targets: Vec<SidebarTarget>,
+    pub multi_targets: Rc<[SidebarTarget]>,
     /// Notes and folders cut with Ctrl+X and not yet pasted. They and
     /// everything inside them are drawn dimmed.
     pub cut_paths: Vec<std::path::PathBuf>,
@@ -599,7 +600,7 @@ where
                     let drop_item = on_drop_item.clone();
                     move |drag: &SidebarDrag, window, cx| {
                         let copy = copy_modifier(window.modifiers());
-                        drop_item(drag.targets.clone(), None, copy, cx);
+                        drop_item(drag.targets.to_vec(), None, copy, cx);
                     }
                 })
                 .when(show_empty_notes, |s| {
@@ -814,7 +815,7 @@ where
                                                             cx.new(|_| DragItemGhost {
                                                                 theme,
                                                                 is_folder: matches!(
-                                                                    value.targets.as_slice(),
+                                                                    *value.targets,
                                                                     [SidebarTarget::Folder(_)]
                                                                 ),
                                                                 name: value.name.clone().into(),
@@ -830,7 +831,7 @@ where
                                                         let copy =
                                                             copy_modifier(window.modifiers());
                                                         drop_item(
-                                                            drag.targets.clone(),
+                                                            drag.targets.to_vec(),
                                                             Some(fid.clone()),
                                                             copy,
                                                             cx,
@@ -1082,7 +1083,7 @@ where
                                                             cx.new(|_| DragItemGhost {
                                                                 theme,
                                                                 is_folder: matches!(
-                                                                    value.targets.as_slice(),
+                                                                    *value.targets,
                                                                     [SidebarTarget::Folder(_)]
                                                                 ),
                                                                 name: value.name.clone().into(),

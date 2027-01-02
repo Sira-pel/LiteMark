@@ -4875,30 +4875,23 @@ impl<V: EntityInputHandler + EditorContentSource> Element for EditorElement<V> {
                         }
 
                         // Strikethrough lines (bright, solid, and slightly extended past the words)
-                        let line_start = res.source_start();
-                        for seg in res.styled_segments() {
+                        for (seg, shown) in res.segments_in_row(d_start..d_end) {
                             if !seg.strike() {
                                 continue;
                             }
-                            let seg_src = seg.source(line_start);
-                            let seg_disp_start = res.source_to_display(seg_src.start);
-                            let seg_disp_end = res.source_to_display(seg_src.end);
-                            if seg_disp_end <= d_start || seg_disp_start >= d_end {
-                                continue;
-                            }
-                            let seg_start = seg_disp_start.max(d_start);
-                            let seg_end = seg_disp_end.min(d_end);
+                            let seg_start = shown.start.max(d_start);
+                            let seg_end = shown.end.min(d_end);
                             if seg_end > seg_start {
                                 let sub_disp_start = seg_start - d_start;
                                 let sub_disp_end = seg_end - d_start;
                                 let x1 = shaped.x_for_index(sub_disp_start);
                                 let x2 = shaped.x_for_index(sub_disp_end);
-                                let extend_left = if seg_start == seg_disp_start {
+                                let extend_left = if seg_start == shown.start {
                                     px(3.0)
                                 } else {
                                     px(0.0)
                                 };
-                                let extend_right = if seg_end == seg_disp_end {
+                                let extend_right = if seg_end == shown.end {
                                     px(3.0)
                                 } else {
                                     px(0.0)
@@ -5705,16 +5698,9 @@ fn wysiwyg_slice_runs(
     let mut runs: Vec<TextRun> = Vec::new();
     let mut covered = display_slice.start;
 
-    let line_start = parsed_line.source_start();
-    for seg in parsed_line.styled_segments() {
-        let seg_src = seg.source(line_start);
-        let seg_disp_start = parsed_line.source_to_display(seg_src.start);
-        let seg_disp_end = parsed_line.source_to_display(seg_src.end);
-        if seg_disp_end <= display_slice.start || seg_disp_start >= display_slice.end {
-            continue;
-        }
-        let seg_start = seg_disp_start.max(display_slice.start);
-        let seg_end = seg_disp_end.min(display_slice.end);
+    for (seg, shown) in parsed_line.segments_in_row(display_slice.clone()) {
+        let seg_start = shown.start.max(display_slice.start);
+        let seg_end = shown.end.min(display_slice.end);
         if seg_start > covered {
             runs.push(TextRun {
                 len: seg_start - covered,

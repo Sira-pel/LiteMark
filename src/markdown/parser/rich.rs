@@ -1371,6 +1371,67 @@ mod tests {
         }
     }
 
+    /// Every way to cut lines with nested markup, escapes and entities into a
+    /// row finds the segments that comparing each one's place would.
+    #[test]
+    fn a_row_finds_all_its_segments() {
+        let parts = [
+            "word ",
+            "**bold** ",
+            "*it **both** it* ",
+            "`code` ",
+            "[link](u) ",
+            "&mdash;",
+            "\\*",
+            "~~no~~ ",
+            "==hi==",
+            "&nang;",
+            "é",
+            "**&amp;**",
+            "<b>x</b> ",
+            "**a*b*c**",
+        ];
+        let mut seed = 7usize;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let mut found = 0;
+        for prefix in ["", "- ", "> ", "## "] {
+            for _ in 0..40 {
+                let mut md = String::from(prefix);
+                for _ in 0..1 + next(9) {
+                    md.push_str(parts[next(parts.len())]);
+                }
+                let doc = parse_document(&md);
+                let line = doc.resolve_line(0, &md);
+                let base = line.source_start();
+                let len = line.display_text(&md).len();
+                for a in 0..=len {
+                    for b in a..=len {
+                        let all: Vec<_> = line
+                            .styled_segments()
+                            .iter()
+                            .map(|seg| {
+                                let src = seg.source(base);
+                                let shown = line.source_to_display(src.start)
+                                    ..line.source_to_display(src.end);
+                                (seg, shown)
+                            })
+                            .filter(|(_, shown)| shown.end > a && shown.start < b)
+                            .collect();
+                        let row: Vec<_> = line.segments_in_row(a..b).collect();
+                        assert_eq!(row, all, "{a}..{b} of {md:?}");
+                        found += row.len();
+                    }
+                }
+            }
+        }
+        assert!(found > 10_000, "{found}");
+    }
+
     #[test]
     fn phase3_edge_cases_ref_image_auto_close_fence_3line_ref_and_hard_break() {
         // 1. Reference image `![alt][ref]` must not turn `[ref]` into a shortcut link.

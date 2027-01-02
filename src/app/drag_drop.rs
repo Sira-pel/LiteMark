@@ -21,34 +21,9 @@ impl LiteMarkApp {
             }
             return;
         }
-        let path_of = |t: &SidebarTarget| match t {
-            SidebarTarget::Folder(id) => self
-                .workspace
-                .folders
-                .iter()
-                .find(|f| f.id.as_ref() == id.as_str())
-                .map(|f| f.path.clone()),
-            SidebarTarget::File(id) => self
-                .workspace
-                .files
-                .iter()
-                .find(|f| &f.id == id)
-                .map(|f| f.path.clone()),
-        };
-        let rows: Vec<(SidebarTarget, PathBuf, bool)> = targets
-            .into_iter()
-            .filter_map(|t| {
-                let path = path_of(&t)?;
-                let is_folder = matches!(t, SidebarTarget::Folder(_));
-                Some((t, path, is_folder))
-            })
-            .collect();
+        let rows = self.target_rows(targets);
         // A folder with a skipped row showing stays put; only its selected rows move.
-        let visible: Vec<PathBuf> = self
-            .sidebar_visible_targets()
-            .iter()
-            .filter_map(&path_of)
-            .collect();
+        let visible = self.visible_paths();
         let rows = without_partial_folders(&rows, &visible);
         let dest_is_target = |t: &SidebarTarget| matches!((t, &folder_id), (SidebarTarget::Folder(id), Some(dest)) if id == dest);
         let moving: Vec<SidebarTarget> = top_level_targets(&rows)
@@ -87,6 +62,9 @@ impl LiteMarkApp {
                 }
             }
         }
+        if done > 0 {
+            self.rescan_workspace();
+        }
         let verb = if copy { "Copied" } else { "Moved" };
         match last_error {
             None if done > 0 => {
@@ -112,16 +90,19 @@ impl LiteMarkApp {
         }
     }
 
+    /// Move or copy one row. Alone (`only_one`), the sidebar is brought up to
+    /// date and a copied note opens. Of several, the caller rescans after the
+    /// last: a scan for each took most of the time.
     pub(super) fn drop_one(
         &mut self,
         target: SidebarTarget,
         folder_id: Option<String>,
         copy: bool,
-        open_copy: bool,
+        only_one: bool,
     ) -> DropOutcome {
         match target {
-            SidebarTarget::File(id) => self.move_or_copy_note(&id, folder_id, copy, open_copy),
-            SidebarTarget::Folder(id) => self.move_or_copy_folder(&id, folder_id, copy),
+            SidebarTarget::File(id) => self.move_or_copy_note(&id, folder_id, copy, only_one),
+            SidebarTarget::Folder(id) => self.move_or_copy_folder(&id, folder_id, copy, only_one),
         }
     }
 
@@ -130,7 +111,7 @@ impl LiteMarkApp {
         file_id: &str,
         folder_id: Option<String>,
         copy: bool,
-        open_copy: bool,
+        only_one: bool,
     ) -> DropOutcome {
         let (dest_name, dest_path) = if let Some(dest_id) = folder_id {
             let Some((name, path)) = self
@@ -172,8 +153,8 @@ impl LiteMarkApp {
             });
             match result {
                 Ok((new_path, copied)) => {
-                    self.rescan_workspace();
-                    if open_copy {
+                    if only_one {
+                        self.rescan_workspace();
                         let new_file_id = self
                             .workspace
                             .files
@@ -200,7 +181,9 @@ impl LiteMarkApp {
             match move_note(&file.path, &dest_path) {
                 Ok(new_path) if new_path != file.path => {
                     self.retarget_open_tabs(&file.path, &new_path);
-                    self.rescan_workspace();
+                    if only_one {
+                        self.rescan_workspace();
+                    }
                     DropOutcome::Done(format!("Moved {} to {dest_name}", file.name))
                 }
                 Ok(_) => DropOutcome::Skipped,
@@ -214,6 +197,7 @@ impl LiteMarkApp {
         folder_id: &str,
         dest_folder_id: Option<String>,
         copy: bool,
+        only_one: bool,
     ) -> DropOutcome {
         let Some((name, src)) = self
             .workspace
@@ -258,7 +242,9 @@ impl LiteMarkApp {
         if copy {
             match copy_folder(&src, &dest_path) {
                 Ok(_) => {
-                    self.rescan_workspace();
+                    if only_one {
+                        self.rescan_workspace();
+                    }
                     DropOutcome::Done(format!("Copied {name} to {dest_name}"))
                 }
                 Err(err) => DropOutcome::Failed(format!("Couldn't copy folder: {err}")),
@@ -272,7 +258,9 @@ impl LiteMarkApp {
             match move_folder(&src, &dest_path) {
                 Ok(new_path) if new_path != src => {
                     self.retarget_open_tabs(&src, &new_path);
-                    self.rescan_workspace();
+                    if only_one {
+                        self.rescan_workspace();
+                    }
                     DropOutcome::Done(format!("Moved {name} to {dest_name}"))
                 }
                 Ok(_) => DropOutcome::Skipped,

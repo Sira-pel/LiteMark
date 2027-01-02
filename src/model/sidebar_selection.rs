@@ -2,6 +2,7 @@
 //!
 //! Generic over the row id so the rules can be tested without a window.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::workspace::{WorkspaceFile, WorkspaceFolder};
@@ -104,19 +105,28 @@ pub enum BulkTrashPlan<T> {
 
 /// Rows not inside another selected folder; a folder carries its children.
 fn top_level_rows<T>(items: &[(T, PathBuf, bool)]) -> Vec<&(T, PathBuf, bool)> {
-    let folder_paths: Vec<&Path> = items
+    let folders: HashSet<&Path> = items
         .iter()
         .filter(|(_, _, is_folder)| *is_folder)
         .map(|(_, path, _)| path.as_path())
         .collect();
     items
         .iter()
-        .filter(|(_, path, _)| {
-            !folder_paths
-                .iter()
-                .any(|folder| path.as_path() != *folder && path.starts_with(folder))
-        })
+        .filter(|(_, path, _)| !path.ancestors().skip(1).any(|dir| folders.contains(dir)))
         .collect()
+}
+
+/// Every folder that holds one of `paths`, at any depth.
+fn folders_around<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> HashSet<&'a Path> {
+    let mut around = HashSet::new();
+    for path in paths {
+        for dir in path.ancestors().skip(1) {
+            if !around.insert(dir) {
+                break; // So are the folders above it.
+            }
+        }
+    }
+    around
 }
 
 /// Drops selected folders that were opened up and only partly selected: some
@@ -127,19 +137,14 @@ pub fn without_partial_folders<T: Clone>(
     items: &[(T, PathBuf, bool)],
     visible: &[PathBuf],
 ) -> Vec<(T, PathBuf, bool)> {
-    let selected = |path: &PathBuf| items.iter().any(|(_, p, _)| p == path);
+    let selected: HashSet<&PathBuf> = items.iter().map(|(_, path, _)| path).collect();
+    let any_selected = folders_around(selected.iter().copied());
+    let any_skipped = folders_around(visible.iter().filter(|row| !selected.contains(row)));
     items
         .iter()
-        .filter(|(_, folder, is_folder)| {
-            if !*is_folder {
-                return true;
-            }
-            let inside = |row: &&PathBuf| *row != folder && row.starts_with(folder);
-            let any_selected = items
-                .iter()
-                .any(|(_, p, _)| p != folder && p.starts_with(folder));
-            let any_skipped = visible.iter().filter(inside).any(|row| !selected(row));
-            !(any_selected && any_skipped)
+        .filter(|(_, path, is_folder)| {
+            let folder = path.as_path();
+            !(*is_folder && any_selected.contains(folder) && any_skipped.contains(folder))
         })
         .cloned()
         .collect()
@@ -265,6 +270,26 @@ mod tests {
     fn toggle_adds_a_row_and_moves_the_cursor_to_it() {
         let got = toggle_row(vec!["a"], Some("a"), "c");
         assert_eq!(got, Some(("a", "c", vec!["a", "c"])));
+    }
+
+    /// Comparing every folder with every row took 0.7 s for 5,000 of them.
+    #[test]
+    fn selecting_thousands_of_rows_stays_fast() {
+        let mut items = Vec::new();
+        for d in 0..100 {
+            let dir = PathBuf::from(format!("/w/dir {d}"));
+            items.push((d, dir.clone(), true));
+            items.extend((0..100).map(|f| (f, dir.join(format!("{f}.md")), false)));
+        }
+        let mut visible: Vec<PathBuf> = items.iter().map(|(_, path, _)| path.clone()).collect();
+        visible.push("/w/dir 7/skipped.md".into());
+        let started = std::time::Instant::now();
+        let rows = without_partial_folders(&items, &visible);
+        let top = top_level_rows(&rows);
+        let took = started.elapsed();
+        assert_eq!(rows.len(), items.len() - 1);
+        assert_eq!(top.len(), 99 + 100, "99 folders, and the notes of dir 7");
+        assert!(took.as_millis() < 2000, "took {took:?}");
     }
 
     #[test]
