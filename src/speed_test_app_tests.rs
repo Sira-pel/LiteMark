@@ -119,16 +119,15 @@ fn tour_on_a_1_mb_note_reports_every_step() {
         cx.notify();
     });
     redraw(&mut cx);
+    // A background thread deletes the note, then its folder: wait for both.
+    let run_dir = path.parent().expect("run folder");
     let mut waited = 0;
-    while path.exists() && waited < 200 {
+    while (path.exists() || run_dir.exists()) && waited < 200 {
         std::thread::sleep(std::time::Duration::from_millis(10));
         waited += 1;
     }
     assert!(!path.exists(), "the test note was not deleted");
-    assert!(
-        !path.parent().expect("run folder").exists(),
-        "the run folder was not deleted"
-    );
+    assert!(!run_dir.exists(), "the run folder was not deleted");
     let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("parent"));
 }
 
