@@ -373,7 +373,9 @@ impl FontBook {
         w
     }
 
-    pub(crate) fn clear_width_cache(&mut self) {
+    /// Free what only the layout needed, before the PDF is written.
+    pub(crate) fn finish_layout(&mut self) {
+        self.system_cmaps = FxHashMap::default();
         self.width_cache.clear();
         self.width_cache.shrink_to_fit();
         self.width_cache_len = 0;
