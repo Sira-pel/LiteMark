@@ -2357,6 +2357,34 @@ impl ResolvedLine {
         )
     }
 
+    /// The styled segments that show in `disp_range`, a visual row of the
+    /// line, with where each one is in the whole line's display text.
+    ///
+    /// Finding that place walks the line from its start, so segments of other
+    /// rows are first left out by their source range. Doing it for every
+    /// segment in every row took seconds per frame on one 16 KB line.
+    pub fn segments_in_row(
+        &self,
+        disp_range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = (&StyledSegment, std::ops::Range<usize>)> {
+        let segments = self.styled_segments();
+        let (row_start, row_end) = if segments.is_empty() {
+            (0, 0)
+        } else {
+            self.slice_bounds(disp_range.clone())
+        };
+        let line_start = self.source_start();
+        segments.iter().filter_map(move |seg| {
+            let source = seg.source(line_start);
+            if source.end < row_start || source.start > row_end {
+                return None;
+            }
+            let start = self.source_to_display(source.start);
+            let end = self.source_to_display(source.end);
+            (end > disp_range.start && start < disp_range.end).then_some((seg, start..end))
+        })
+    }
+
     pub fn slice_display(&self, disp_range: std::ops::Range<usize>) -> RowOffsetMap {
         if let Some(map) = self.offset_map_cached() {
             map.slice_display(disp_range)

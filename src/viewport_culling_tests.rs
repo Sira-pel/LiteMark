@@ -1417,6 +1417,18 @@ fn bench_large_note_redraw() {
     }
 }
 
+/// Every visual row looked up every styled part of its whole line, each from
+/// the start of the line: one frame of 16 KB took seconds.
+#[std_test]
+fn a_long_line_with_formatting_draws_fast() {
+    let doc = "words **and** more `words` here ".repeat(16 * 1024 / 32);
+    let started = std::time::Instant::now();
+    let (_view, mut cx) = harness(&doc, ViewMode::Wysiwyg);
+    redraw(&mut cx);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 5, "two frames took {took:?}");
+}
+
 /// Switching views measures the note for the new view's font and text column
 /// right away, instead of first for the old view's.
 #[std_test]

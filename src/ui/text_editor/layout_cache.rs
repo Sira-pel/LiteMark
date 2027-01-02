@@ -536,16 +536,9 @@ pub(super) fn wysiwyg_shaped_key(
     wysiwyg_kind_tag(&parsed_line.kind()).hash(&mut h);
     f32::from(row_font_size).to_bits().hash(&mut h);
     slice.hash(&mut h);
-    let line_start = parsed_line.source_start();
-    for seg in parsed_line.styled_segments() {
-        let seg_src = seg.source(line_start);
-        let seg_disp_start = parsed_line.source_to_display(seg_src.start);
-        let seg_disp_end = parsed_line.source_to_display(seg_src.end);
-        if seg_disp_end <= disp_range.start || seg_disp_start >= disp_range.end {
-            continue;
-        }
-        let s = seg_disp_start.max(disp_range.start) - disp_range.start;
-        let e = seg_disp_end.min(disp_range.end) - disp_range.start;
+    for (seg, shown) in parsed_line.segments_in_row(disp_range.clone()) {
+        let s = shown.start.max(disp_range.start) - disp_range.start;
+        let e = shown.end.min(disp_range.end) - disp_range.start;
         (s, e, seg.flags).hash(&mut h);
     }
     h.finish()

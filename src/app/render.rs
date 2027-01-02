@@ -1724,8 +1724,9 @@ impl Render for LiteMarkApp {
                                         on_blank_click: on_blank_click.clone(),
                                         multi_targets: self
                                             .active_multi()
-                                            .map(|m| m.items.clone())
-                                            .unwrap_or_default(),
+                                            .map(|m| m.items.as_slice())
+                                            .unwrap_or_default()
+                                            .into(),
                                         cut_paths: if self.sidebar_clipboard_cut {
                                             self.sidebar_clipboard.clone()
                                         } else {

@@ -96,22 +96,15 @@ impl LiteMarkApp {
             Some(multi) => multi.items.clone(),
             None => self.selected_target.clone().into_iter().collect(),
         };
-        let rows: Vec<(PathBuf, PathBuf, bool)> = targets
-            .iter()
-            .filter_map(|target| {
-                let path = self.target_path(target)?;
-                let is_folder = matches!(target, SidebarTarget::Folder(_));
-                Some((path.clone(), path, is_folder))
-            })
+        let rows: Vec<(PathBuf, PathBuf, bool)> = self
+            .target_rows(targets)
+            .into_iter()
+            .map(|(_, path, is_folder)| (path.clone(), path, is_folder))
             .collect();
         if rows.len() < 2 || !rows.iter().any(|(_, _, is_folder)| *is_folder) {
             return rows.into_iter().map(|(path, _, _)| path).collect();
         }
-        let visible: Vec<PathBuf> = self
-            .sidebar_visible_targets()
-            .iter()
-            .filter_map(|target| self.target_path(target))
-            .collect();
+        let visible = self.visible_paths();
         top_level_targets(&without_partial_folders(&rows, &visible))
     }
 

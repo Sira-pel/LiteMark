@@ -37,6 +37,51 @@ fn opening_a_copied_note_shows_its_content() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Dropping several rows scanned the workspace once for each of them.
+#[std_test]
+fn dropping_several_rows_scans_the_workspace_once() {
+    for copy in [false, true] {
+        let root =
+            std::env::temp_dir().join(format!("litemark-drop-many-{copy}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["dest", "sub"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for note in ["a.md", "b.md", "sub/c.md"] {
+            std::fs::write(root.join(note), note).unwrap();
+        }
+        let mut cx = TestAppContext::single();
+        let (view, cx) = cx.add_window_view(|_window, cx| LiteMarkApp::test_new("", cx));
+        view.update(cx, |app, cx| {
+            app.workspace = scan_workspace_dir(&root, true).into();
+            app.refresh_workspace_ids();
+            let id = |name: &str| {
+                let folder = app.workspace.folders.iter().find(|f| f.name == name);
+                folder.unwrap().id.to_string()
+            };
+            let (dest, sub) = (id("dest"), id("sub"));
+            let mut rows: Vec<_> = (app.workspace.files.iter())
+                .filter(|file| file.folder_id.is_none())
+                .map(|file| SidebarTarget::File(file.id.clone()))
+                .collect();
+            assert_eq!(rows.len(), 2);
+            rows.push(SidebarTarget::Folder(sub));
+            let before = app.scan_generation;
+            app.handle_drop_items(rows, Some(dest), copy, cx);
+            assert_eq!(app.scan_generation - before, 1);
+            let listed = |path: &str| {
+                let path = root.join(path);
+                app.workspace.files.iter().any(|file| file.path == path)
+            };
+            for note in ["a.md", "b.md", "sub/c.md"] {
+                assert!(listed(&format!("dest/{note}")), "{note}");
+                assert_eq!(listed(note), copy, "{note}");
+            }
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[std_test]
 fn resaving_a_listed_note_does_not_rescan_the_workspace() {
     // F17: Ctrl+S on a note the sidebar already lists used to rescan the

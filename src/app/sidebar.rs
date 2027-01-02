@@ -1,6 +1,7 @@
 //! Sidebar tree: selection, expand and collapse, new notes and folders.
 
 use super::*;
+use std::collections::HashMap;
 
 impl LiteMarkApp {
     pub(super) fn folder_pairs(&self) -> Vec<(String, PathBuf)> {
@@ -230,41 +231,46 @@ impl LiteMarkApp {
         }
     }
 
+    /// Each of `targets` that is still in the workspace, with its path and
+    /// whether it is a folder. For many at once: [`Self::target_path`] looks
+    /// through the whole workspace each time.
+    pub(super) fn target_rows(
+        &self,
+        targets: Vec<SidebarTarget>,
+    ) -> Vec<(SidebarTarget, PathBuf, bool)> {
+        let folders: HashMap<&str, &PathBuf> = (self.workspace.folders.iter())
+            .map(|folder| (folder.id.as_ref(), &folder.path))
+            .collect();
+        let files: HashMap<&str, &PathBuf> = (self.workspace.files.iter())
+            .map(|file| (file.id.as_str(), &file.path))
+            .collect();
+        targets
+            .into_iter()
+            .filter_map(|target| {
+                let (path, is_folder) = match &target {
+                    SidebarTarget::Folder(id) => (folders.get(id.as_str())?, true),
+                    SidebarTarget::File(id) => (files.get(id.as_str())?, false),
+                };
+                let path = PathBuf::clone(path);
+                Some((target, path, is_folder))
+            })
+            .collect()
+    }
+
+    /// Paths of the rows the sidebar lists, in order.
+    pub(super) fn visible_paths(&self) -> Vec<PathBuf> {
+        self.target_rows(self.sidebar_visible_targets())
+            .into_iter()
+            .map(|(_, path, _)| path)
+            .collect()
+    }
+
     /// Ask before trashing every Shift-selected row. Rows inside a selected
     /// folder go with it; modified notes must be saved or closed first.
     pub(super) fn request_trash_many(&mut self, items: Vec<SidebarTarget>) {
-        let rows: Vec<(SidebarTarget, PathBuf, bool)> = items
-            .into_iter()
-            .filter_map(|t| {
-                let (path, is_folder) = match &t {
-                    SidebarTarget::Folder(id) => (
-                        self.workspace
-                            .folders
-                            .iter()
-                            .find(|f| f.id.as_ref() == id.as_str())?
-                            .path
-                            .clone(),
-                        true,
-                    ),
-                    SidebarTarget::File(id) => (
-                        self.workspace
-                            .files
-                            .iter()
-                            .find(|f| &f.id == id)?
-                            .path
-                            .clone(),
-                        false,
-                    ),
-                };
-                Some((t, path, is_folder))
-            })
-            .collect();
+        let rows = self.target_rows(items);
         // A partly selected folder stays; only its selected rows go.
-        let visible: Vec<PathBuf> = self
-            .sidebar_visible_targets()
-            .iter()
-            .filter_map(|t| self.target_path(t))
-            .collect();
+        let visible = self.visible_paths();
         let rows = without_partial_folders(&rows, &visible);
         let modified: Vec<PathBuf> = self
             .tabs
@@ -456,7 +462,7 @@ impl LiteMarkApp {
     /// Replace the tree with `scanned`, keeping the folders the user has
     /// open or closed *now* (not when the scan started).
     pub(super) fn apply_scan(&mut self, mut scanned: WorkspaceDirectory) {
-        let open_map: std::collections::HashMap<PathBuf, bool> = self
+        let open_map: HashMap<PathBuf, bool> = self
             .workspace
             .folders
             .iter()
