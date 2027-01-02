@@ -7807,6 +7807,53 @@ fn enter_at_the_start_of_a_span_moves_the_whole_span_down() {
     }
 }
 
+/// Spaces in inline code are part of the code, but Enter next to one moved it
+/// out of the span.
+#[test]
+fn enter_in_inline_code_keeps_its_spaces() {
+    for (source, at, expected, caret) in [
+        // Only a space before the caret: the span moves down whole.
+        ("` foo`", 2, "\n` foo`", 3),
+        ("a `` `x` ``", 5, "a \n`` `x` ``", 6),
+        ("**` foo`**", 4, "\n**` foo`**", 5),
+        // `**a **` would not be bold.
+        ("**a ` foo`**", 6, "**a** \n**` foo`**", 11),
+        ("**a `b c`**", 6, "**a `b`**\n**` c`**", 13),
+        ("`foo bar`", 4, "`foo`\n` bar`", 7),
+        ("`foo bar`", 5, "`foo `\n`bar`", 8),
+        ("`foo `", 4, "`foo`\n` `", 7),
+    ] {
+        let mut doc = find_doc(source);
+        doc.view_mode = ViewMode::Wysiwyg;
+        doc.caret.range = at..at;
+        doc.smart_newline(false);
+        assert_eq!(doc.content, expected, "{source:?} at {at}");
+        assert_eq!(doc.caret.range, caret..caret, "{source:?} at {at}");
+        doc.undo();
+        assert_eq!(doc.content, source);
+    }
+}
+
+/// A blank first line gets no indent in code, but the selection's start moved
+/// as if it had when the line held a tab.
+#[test]
+fn indenting_code_from_a_blank_line_with_a_tab_keeps_the_selection() {
+    for (source, range, expected, after) in [
+        ("\t\nfoo", 1..5, "\t\n    foo", 1..9),
+        ("\t ", 1..2, "\t ", 1..2),
+        ("  \t\nfoo", 3..7, "  \t\n    foo", 3..11),
+        ("\tx\nfoo", 1..6, "    \tx\n    foo", 5..14),
+    ] {
+        let mut doc = find_doc(source);
+        doc.set_file_type(FileType::Code);
+        doc.indent_style = IndentStyle::Spaces(4);
+        doc.caret.range = range;
+        doc.indent();
+        assert_eq!(doc.content, expected, "{source:?}");
+        assert_eq!(doc.selection_range(), after, "{source:?}");
+    }
+}
+
 #[test]
 fn leaving_a_table_at_the_top_uses_the_notes_line_ending() {
     for br in ["\n", "\r\n"] {
