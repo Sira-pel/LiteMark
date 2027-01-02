@@ -381,7 +381,7 @@ fn off_screen_formulas_are_kept_within_a_byte_budget() {
         let cache = view.read(cx).math_cache.clone();
         let scale = window.scale_factor();
         cache.update(cx, |cache, _| {
-            cache.begin_frame(window, color);
+            cache.begin_frame("tab", window, color);
             // Six 16 MB pictures: more than the off-screen budget.
             for i in 0..6 {
                 let key = MathKey::new(&format!("x_{i}"), MathMode::Display, 20.0, color);
@@ -390,20 +390,57 @@ fn off_screen_formulas_are_kept_within_a_byte_budget() {
             assert_eq!(cache.len(), 6);
             let version = cache.version();
             // Two frames later none of them is on screen.
-            cache.begin_frame(window, color);
-            cache.begin_frame(window, color);
+            cache.begin_frame("tab", window, color);
+            cache.begin_frame("tab", window, color);
             assert!(cache.bytes() <= 64 * 1024 * 1024, "{}", cache.bytes());
             assert_eq!(cache.len(), 4);
             assert!(cache.version() > version);
 
             // A new text color (a theme switch): the old pictures go at once.
             let version = cache.version();
-            cache.begin_frame(window, other);
+            cache.begin_frame("tab", window, other);
             assert_eq!(cache.len(), 0);
             assert_eq!(cache.bytes(), 0);
             assert!(cache.version() > version);
         });
     });
+}
+
+/// The formulas of a closed note stayed in memory until the app quit.
+#[std_test]
+fn closing_a_note_drops_only_its_own_formulas() {
+    let (view, mut cx) = harness("one $a$ and $b$\n");
+    let first = view.update(&mut cx, |app, _| {
+        app.active_tab_mut().expect("tab").place(0, false);
+        app.active_tab_id.clone()
+    });
+    redraw(&mut cx);
+    view.update(&mut cx, |app, _| {
+        app.handle_new_tab();
+        let tab = app.active_tab_mut().expect("tab");
+        tab.edit(0..0, "two $b$ and $c$\n");
+        tab.place(0, false);
+        tab.is_modified = false;
+    });
+    redraw(&mut cx);
+    let kept = |cx: &VisualTestContext| {
+        view.read_with(cx, |app, cx| {
+            let cache = app.math_cache.read(cx);
+            (cache.len(), cache.bytes())
+        })
+    };
+    let (count, bytes) = kept(&cx);
+    assert_eq!(count, 3, "switching notes keeps the formulas of both");
+
+    view.update(&mut cx, |app, _| app.handle_close_tab(first));
+    redraw(&mut cx);
+    assert_eq!(kept(&cx).0, 2, "$b$ is on screen in the note still open");
+    assert!(kept(&cx).1 < bytes);
+
+    let second = view.update(&mut cx, |app, _| app.active_tab_id.clone());
+    view.update(&mut cx, |app, _| app.discard_tab(&second));
+    redraw(&mut cx);
+    assert_eq!(kept(&cx), (0, 0), "no note is left that shows a formula");
 }
 
 #[std_test]
