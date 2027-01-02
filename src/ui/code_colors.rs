@@ -720,7 +720,9 @@ pub(crate) fn color_runs(
 ) -> Vec<TextRun> {
     let first = spans.partition_point(|s| (s.end as usize) <= range.start);
     let spans = &spans[first..];
-    if spans.first().is_none_or(|s| s.start as usize >= range.end) {
+    let end = spans.partition_point(|s| (s.start as usize) < range.end);
+    let spans = &spans[..end];
+    if spans.is_empty() {
         return runs;
     }
     let mut out = Vec::with_capacity(runs.len() + spans.len() * 2);
@@ -1477,5 +1479,93 @@ mod tests {
         let (_, start, removed, inserted) = doc.meta.last_splice.unwrap();
         cache.splice_for_edit(&doc, start, removed, inserted);
         assert!(!cache.checkpoints.contains_key(&(second_block_cp + 1)));
+    }
+
+    #[test]
+    fn color_runs_bounds_capacity_to_visible_row() {
+        let js = Lang::from_fence_info("js").unwrap();
+        let line = "const a=1;let b=\"x\";".repeat(819); // 16,380 bytes
+        let mut spans = Vec::new();
+        highlight_line(js, LineState::START, &line, &mut spans);
+        assert!(
+            spans.len() > 3_000,
+            "expected thousands of spans, got {}",
+            spans.len()
+        );
+        let palette = [gpui::hsla(0.0, 0.0, 0.5, 1.0); 9];
+        let base_run = gpui::TextRun {
+            len: 80,
+            font: gpui::font("monospace"),
+            color: palette[0],
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut total_cap = 0usize;
+        let mut total_len = 0usize;
+        for r in 0..(line.len() / 80) {
+            let start = r * 80;
+            let end = start + 80;
+            let out = color_runs(vec![base_run.clone()], &spans, start..end, &palette);
+            // Each row has ~16 spans (~33 runs), never the whole line's 6,500+ runs.
+            assert!(
+                out.capacity() < 128,
+                "row {r} over-allocated capacity={}",
+                out.capacity()
+            );
+            total_cap += out.capacity();
+            total_len += out.len();
+        }
+        assert!(
+            total_cap <= total_len * 3,
+            "cap={total_cap} len={total_len}"
+        );
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn plan_fix_bench_color_runs_wrapped_line() {
+        let js_line = "const a=1;let b=\"x\";".repeat(819); // 16,380 bytes
+        let mut spans = Vec::new();
+        highlight_line(
+            Lang::from_fence_info("js").unwrap(),
+            LineState::START,
+            &js_line,
+            &mut spans,
+        );
+        assert!(spans.len() > 3_000, "got {} spans", spans.len());
+        let palette = [gpui::hsla(0.0, 0.0, 0.5, 1.0); 9];
+        let base_run = gpui::TextRun {
+            len: 80,
+            font: gpui::font("monospace"),
+            color: palette[0],
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let rows = js_line.len() / 80;
+        let mut total_cap_bytes = 0usize;
+        let mut total_len_bytes = 0usize;
+        let mut unclipped_cap_bytes = 0usize;
+        let t0 = std::time::Instant::now();
+        for r in 0..rows {
+            let start = r * 80;
+            let end = start + 80;
+            let first = spans.partition_point(|s| (s.end as usize) <= start);
+            unclipped_cap_bytes +=
+                (1 + (spans.len() - first) * 2) * std::mem::size_of::<gpui::TextRun>();
+            let out = color_runs(vec![base_run.clone()], &spans, start..end, &palette);
+            total_cap_bytes += out.capacity() * std::mem::size_of::<gpui::TextRun>();
+            total_len_bytes += out.len() * std::mem::size_of::<gpui::TextRun>();
+        }
+        println!(
+            "[B3-color_runs] 16KB JS line ({} spans, {rows} rows): took={:?}, cap={} KiB (unclipped would be {} KiB) vs used={} KiB ({:.1}x)",
+            spans.len(),
+            t0.elapsed(),
+            total_cap_bytes / 1024,
+            unclipped_cap_bytes / 1024,
+            total_len_bytes / 1024,
+            total_cap_bytes as f64 / total_len_bytes.max(1) as f64
+        );
     }
 }

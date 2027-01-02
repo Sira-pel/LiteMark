@@ -7899,3 +7899,88 @@ fn a_typed_tag_after_two_backslashes_is_still_escaped() {
         assert_eq!(doc.content, expected, "{source:?}");
     }
 }
+
+#[test]
+fn raw_mode_select_line_down_does_not_parse_the_whole_note() {
+    let mut doc = find_doc("first line\nsecond line\nthird line\n");
+    doc.view_mode = ViewMode::Raw;
+    doc.release_parse_cache();
+    doc.caret.move_to(0);
+    doc.select_line_down();
+    assert_eq!(doc.selection_range(), 0..10);
+    assert!(
+        doc.cached_parse.is_none(),
+        "Raw-mode select_line_down should not trigger a full Markdown parse"
+    );
+    doc.select_line_down();
+    assert_eq!(doc.selection_range(), 0..22);
+    assert!(doc.cached_parse.is_none());
+}
+
+#[test]
+fn raw_mode_backspace_inside_list_item_keeps_marker_and_respects_code_fences() {
+    let mut doc = find_doc("```md\n- item\n```\n- real item\n");
+    doc.view_mode = ViewMode::Raw;
+    // Inside a fenced code block at marker boundary: Backspace deletes only the space, not `- `.
+    let in_fence = doc.content.find("- item").unwrap() + 2;
+    doc.caret.move_to(in_fence);
+    doc.smart_backspace();
+    assert!(doc.content.contains("```md\n-item\n```"), "{}", doc.content);
+    // Outside a fence, in the middle of list text: deletes only one character.
+    let in_text = doc.content.find("real item").unwrap() + 4;
+    doc.caret.move_to(in_text);
+    doc.smart_backspace();
+    assert!(doc.content.ends_with("\n- rea item\n"), "{}", doc.content);
+    // Outside a fence, right after `- `: removes the entire list marker.
+    let at_marker = doc.content.find("- rea").unwrap() + 2;
+    doc.caret.move_to(at_marker);
+    doc.smart_backspace();
+    assert!(doc.content.ends_with("\nrea item\n"), "{}", doc.content);
+}
+
+#[test]
+#[ignore = "timing"]
+fn plan_fix_bench_raw_backspace_and_select_line_down() {
+    use std::fmt::Write;
+    use std::time::Instant;
+
+    let mut md_2mb = String::with_capacity(2 * 1024 * 1024 + 4096);
+    for i in 0..40_000 {
+        writeln!(
+            md_2mb,
+            "Line {i:05}: some ordinary words in a long document."
+        )
+        .unwrap();
+    }
+    md_2mb.push_str("1. item one\n2. item two with text here\n3. item three\n");
+    let near_end = md_2mb.len() - 25;
+
+    let mut tab = DocumentTab::new("t1".into(), "big.md".into(), md_2mb.clone(), None, None);
+    tab.view_mode = ViewMode::Raw;
+    let item_end = tab.content.rfind("here").unwrap() + 4;
+    tab.caret.move_to(item_end);
+    let t0 = Instant::now();
+    for _ in 0..15 {
+        tab.smart_backspace();
+    }
+    let bs_total = t0.elapsed();
+    println!(
+        "[B4b-backspace-raw-list] 15 backspaces inside list at end of 2 MB note: total={bs_total:?} ({:?}/key)",
+        bs_total / 15
+    );
+
+    let mut tab_raw = DocumentTab::new("t2".into(), "big.md".into(), md_2mb, None, None);
+    tab_raw.view_mode = ViewMode::Raw;
+    tab_raw.caret.move_to(near_end);
+    let t0 = Instant::now();
+    tab_raw.select_line_down();
+    let t_first = t0.elapsed();
+    let t1 = Instant::now();
+    tab_raw.select_line_down();
+    let t_second = t1.elapsed();
+    println!(
+        "[B4c-select_line_down-raw] 2 MB Markdown note Raw mode: first={t_first:?}, second={t_second:?}, parsed={}",
+        tab_raw.cached_parse.is_some()
+    );
+    assert!(tab_raw.cached_parse.is_none());
+}

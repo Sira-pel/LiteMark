@@ -1293,7 +1293,26 @@ pub fn find_matches_lowered(content: &str, needle: &str) -> Vec<Range<usize>> {
         return hits;
     }
 
-    while start < content.len() {
+    if needle.chars().all(is_caseless_exact_char) {
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
+        let bytes = content.as_bytes();
+        while start < bytes.len() {
+            let Some(rel) = finder.find(&bytes[start..]) else {
+                break;
+            };
+            let pos = start + rel;
+            hits.push(pos..pos + needle.len());
+            start = pos + needle.len();
+        }
+        return hits;
+    }
+
+    let bytes = content.as_bytes();
+    while start < bytes.len() {
+        start += skip_ascii_bytes(&bytes[start..]);
+        if start >= bytes.len() {
+            break;
+        }
         let rest = &content[start..];
         if let Some(len) = caseless_match_len(rest, needle) {
             hits.push(start..start + len);
@@ -1303,6 +1322,41 @@ pub fn find_matches_lowered(content: &str, needle: &str) -> Vec<Range<usize>> {
         }
     }
     hits
+}
+
+/// True when no distinct Unicode scalar value contains `c` in its
+/// `to_lowercase()` expansion. `U+0307` (`İ` → `i\u{307}`) is the sole scalar
+/// with invariant `to_uppercase`/`to_lowercase` that another scalar lowercases
+/// into (verified exhaustively in tests).
+#[inline]
+fn is_caseless_exact_char(c: char) -> bool {
+    if c == '\u{0307}' {
+        return false;
+    }
+    let mut up = c.to_uppercase();
+    if up.next() != Some(c) || up.next().is_some() {
+        return false;
+    }
+    let mut lo = c.to_lowercase();
+    lo.next() == Some(c) && lo.next().is_none()
+}
+
+/// Number of leading ASCII bytes (`< 0x80`) in `bytes`, scanning 8 bytes at a
+/// time so searches for non-ASCII cased needles fly past ASCII text.
+#[inline]
+fn skip_ascii_bytes(bytes: &[u8]) -> usize {
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let word = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+        if (word & 0x8080_8080_8080_8080) != 0 {
+            break;
+        }
+        i += 8;
+    }
+    while i < bytes.len() && bytes[i] < 0x80 {
+        i += 1;
+    }
+    i
 }
 
 /// First match of a term at or after a byte position, one at a time, so a
@@ -1329,8 +1383,11 @@ impl Matcher {
         if term.is_empty() || (!match_case && needle.is_empty()) {
             return None;
         }
+        let caseless_exact = !match_case && needle.chars().all(is_caseless_exact_char);
         let finder = if match_case {
             Some(memchr::memmem::Finder::new(term.as_bytes()).into_owned())
+        } else if caseless_exact {
+            Some(memchr::memmem::Finder::new(needle.as_bytes()).into_owned())
         } else {
             None
         };
@@ -1385,11 +1442,16 @@ impl Matcher {
     }
 
     pub(super) fn next(&self, content: &str, from: usize) -> Option<Range<usize>> {
-        if self.match_case {
+        if let Some(finder) = &self.finder {
             let bytes = content.as_bytes().get(from..)?;
-            let rel = self.finder.as_ref()?.find(bytes)?;
+            let rel = finder.find(bytes)?;
             let start = from + rel;
-            return Some(start..start + self.term.len());
+            let len = if self.match_case {
+                self.term.len()
+            } else {
+                self.needle.len()
+            };
+            return Some(start..start + len);
         }
         let bytes = content.as_bytes();
         let mut start = from;
@@ -1445,7 +1507,11 @@ impl Matcher {
             }
             return None;
         }
-        while start < content.len() {
+        while start < bytes.len() {
+            start += skip_ascii_bytes(&bytes[start..]);
+            if start >= bytes.len() {
+                break;
+            }
             let rest = &content[start..];
             if let Some(len) = caseless_match_len(rest, &self.needle) {
                 return Some(start..start + len);
@@ -4771,6 +4837,85 @@ mod update_matches_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn is_caseless_exact_char_matches_all_unicode_scalars() {
+        let mut from_other = std::collections::HashSet::new();
+        for c in '\0'..='\u{10FFFF}' {
+            let low: Vec<char> = c.to_lowercase().collect();
+            if low.len() != 1 || low[0] != c {
+                for &lc in &low {
+                    from_other.insert(lc);
+                }
+            }
+        }
+        for c in '\0'..='\u{10FFFF}' {
+            if is_caseless_exact_char(c) {
+                assert!(
+                    !from_other.contains(&c),
+                    "U+{:04X} ({c:?}) is produced by lowercasing another scalar",
+                    c as u32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn caseless_non_ascii_search_matches_naive_scan() {
+        let text = "Hello world 日本語 កម្ពុជា ÜBER über İstanbul i\u{0307}straße 🚀 日本語";
+        for term in [
+            "日本語",
+            "កម្ពុជា",
+            "über",
+            "ÜBER",
+            "i\u{0307}",
+            "🚀",
+            "straße",
+        ] {
+            let needle = term.to_lowercase();
+            let mut naive = Vec::new();
+            let mut pos = 0;
+            while pos < text.len() {
+                let rest = &text[pos..];
+                if let Some(len) = caseless_match_len(rest, &needle) {
+                    naive.push(pos..pos + len);
+                    pos += len;
+                } else {
+                    pos += rest.chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            assert_eq!(
+                find_matches(text, term, false),
+                naive,
+                "find_matches {term:?}"
+            );
+            let matcher = Matcher::new(term, false).unwrap();
+            let mut via_matcher = Vec::new();
+            let mut at = 0;
+            while let Some(hit) = matcher.next(text, at) {
+                at = hit.end;
+                via_matcher.push(hit);
+            }
+            assert_eq!(via_matcher, naive, "Matcher::next {term:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn plan_fix_bench_non_ascii_caseless_search() {
+        let mut mixed_2mb = "The quick brown fox jumps over the lazy dog.\n".repeat(45_000);
+        mixed_2mb.push_str("Target: 日本語 កម្ពុជា über hello\n");
+        for term in ["hello", "日本語", "កម្ពុជា", "über"] {
+            let t0 = std::time::Instant::now();
+            let hits = find_matches(&mixed_2mb, term, false);
+            println!(
+                "[B5d-search] 2 MB note, term={term:?} (caseless): took={:?}, hits={}",
+                t0.elapsed(),
+                hits.len()
+            );
+            assert_eq!(hits.len(), 1);
         }
     }
 }

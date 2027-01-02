@@ -1057,9 +1057,10 @@ impl DocumentTab {
         let list_item = if self.view_mode == ViewMode::Raw {
             let line = &self.content[line_start..line_end(&self.content, cursor)];
             let local = parse_document(line);
-            // `- ` inside a code block is code, not a list item. The scan of
-            // the text above runs only when the line has a marker.
+            // `- ` inside a code block is code, not a list item. Check whether
+            // the caret is at the marker before scanning all lines above.
             accepted_list_marker_in(&local, line, 0)
+                .filter(|item| item.prefix_end() == cursor - line_start)
                 .filter(|_| open_fence_above(&self.content, line_start).is_none())
         } else {
             let parsed = self.parsed();

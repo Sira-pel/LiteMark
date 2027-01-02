@@ -450,7 +450,7 @@ impl DocumentTab {
 
     pub fn select_line_down(&mut self) {
         let cursor = self.cursor_offset();
-        if !self.file_type.supports_markdown_features() {
+        if !self.file_type.supports_markdown_features() || self.view_mode == ViewMode::Raw {
             let source_end = crate::model::text_ops::line_end(&self.content, cursor);
             let target = if cursor < source_end {
                 source_end + line_ending_len(&self.content, source_end).saturating_sub(1)

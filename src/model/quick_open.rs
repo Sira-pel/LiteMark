@@ -501,28 +501,68 @@ pub fn search_contents<T: AsRef<str>>(
         .map_or(1, |n| n.get())
         .clamp(1, 8)
         .min(files.len());
-    let slots: std::sync::Mutex<Vec<Option<Option<Vec<LineMatch>>>>> =
-        std::sync::Mutex::new((0..files.len()).map(|_| None).collect());
+    let lookahead = workers * 4;
+    struct SearchState {
+        slots: Vec<Option<Option<Vec<LineMatch>>>>,
+        consumed: usize,
+        stopped: bool,
+    }
+    let state = std::sync::Mutex::new(SearchState {
+        slots: (0..files.len()).map(|_| None).collect(),
+        consumed: 0,
+        stopped: false,
+    });
     let filled = std::sync::Condvar::new();
+    let room = std::sync::Condvar::new();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let quit = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering::Relaxed;
     std::thread::scope(|scope| {
         if workers > 1 {
             for _ in 0..workers {
                 scope.spawn(|| {
-                    while !quit.load(Relaxed) {
+                    loop {
+                        if stop() {
+                            if let Ok(mut st) = state.lock() {
+                                st.stopped = true;
+                                filled.notify_all();
+                                room.notify_all();
+                            }
+                            break;
+                        }
                         let index = next.fetch_add(1, Relaxed);
                         let Some(path) = files.get(index) else { break };
+                        // Stay within `lookahead` of the consumer so a quick
+                        // `max_total` hit or cancellation doesn't read the
+                        // rest of the workspace.
+                        if let Ok(guard) = state.lock() {
+                            let Ok(mut st) = room.wait_while(guard, |st| {
+                                !st.stopped && index >= st.consumed + lookahead
+                            }) else {
+                                break;
+                            };
+                            if st.stopped {
+                                break;
+                            }
+                            if stop() {
+                                st.stopped = true;
+                                filled.notify_all();
+                                room.notify_all();
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
                         // A panicking reader must still fill its slot, or the
                         // consumer would wait for it forever.
                         let found =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| search(path)))
                                 .unwrap_or(None);
-                        if let Ok(mut slots) = slots.lock() {
-                            slots[index] = Some(found);
+                        if let Ok(mut st) = state.lock() {
+                            st.slots[index] = Some(found);
+                            if index == st.consumed {
+                                filled.notify_one();
+                            }
                         }
-                        filled.notify_all();
                     }
                 });
             }
@@ -532,11 +572,19 @@ pub fn search_contents<T: AsRef<str>>(
                 break;
             }
             let lines = if workers > 1 {
-                let Ok(guard) = slots.lock() else { break };
-                let Ok(mut guard) = filled.wait_while(guard, |slots| slots[index].is_none()) else {
+                let Ok(guard) = state.lock() else { break };
+                let Ok(mut st) =
+                    filled.wait_while(guard, |st| !st.stopped && st.slots[index].is_none())
+                else {
                     break;
                 };
-                guard[index].take().flatten()
+                if st.stopped && st.slots[index].is_none() {
+                    break;
+                }
+                let lines = st.slots[index].take().flatten();
+                st.consumed = index + 1;
+                room.notify_one();
+                lines
             } else {
                 search(path)
             };
@@ -562,7 +610,11 @@ pub fn search_contents<T: AsRef<str>>(
             }
         }
         // Tell the workers to stop claiming notes; the scope joins them.
-        quit.store(true, Relaxed);
+        if let Ok(mut st) = state.lock() {
+            st.stopped = true;
+            room.notify_all();
+            filled.notify_all();
+        }
     });
     out
 }
@@ -915,5 +967,66 @@ mod tests {
         assert_eq!(step_wrapping(2, 3, true), 0);
         assert_eq!(step_wrapping(0, 3, false), 2);
         assert_eq!(step_wrapping(0, 0, true), 0);
+    }
+
+    #[test]
+    fn search_contents_bounds_worker_lookahead_when_max_total_is_hit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ws = PathBuf::from("/ws");
+        let files: Vec<PathBuf> = (0..1000).map(|i| ws.join(format!("n{i:04}.md"))).collect();
+        let reads = AtomicUsize::new(0);
+        let hits = search_contents(
+            &files,
+            &ws,
+            "needle",
+            |path| {
+                reads.fetch_add(1, Ordering::Relaxed);
+                if path.ends_with("n0000.md") {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    Some("needle line\n".to_string())
+                } else {
+                    Some("nothing\n".to_string())
+                }
+            },
+            || false,
+            1,
+            1,
+        );
+        assert_eq!(hits.len(), 1);
+        let total_reads = reads.load(Ordering::Relaxed);
+        // Bounded to `workers * 4` (<= 32) instead of reading all 1,000 files.
+        assert!(total_reads <= 64, "workers read {total_reads}/1000 files");
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn plan_fix_bench_search_contents_lookahead() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ws = PathBuf::from("/ws");
+        let files: Vec<PathBuf> = (0..1000).map(|i| ws.join(format!("n{i:04}.md"))).collect();
+        let reads = AtomicUsize::new(0);
+        let hits = search_contents(
+            &files,
+            &ws,
+            "needle",
+            |path| {
+                reads.fetch_add(1, Ordering::Relaxed);
+                if path.ends_with("n0000.md") {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    Some("needle line 1\nneedle line 2\n".to_string())
+                } else {
+                    Some("no match here\n".to_string())
+                }
+            },
+            || false,
+            1,
+            1,
+        );
+        let total_reads = reads.load(Ordering::Relaxed);
+        println!(
+            "[B5b-quick_open] max_total=1 (matched file #0 after 5ms): hits={}, files_read={total_reads}/1000",
+            hits.len()
+        );
+        assert_eq!(hits.len(), 1);
     }
 }

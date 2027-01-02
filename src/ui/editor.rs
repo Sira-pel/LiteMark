@@ -61,7 +61,7 @@ impl ScrollMomentum {
     }
 
     pub fn is_idle(&self) -> bool {
-        self.last_event.is_none()
+        self.last_event.is_none() || (!self.coasting && self.velocity.abs() < Self::MIN_START)
     }
 
     /// Advance to `now`. Returns the pixels to scroll this frame, if any.
@@ -286,5 +286,44 @@ mod tests {
     #[test]
     fn row_clipped_at_the_bottom_edge_scrolls() {
         assert!(scroll_delta_for_row(px(590.0), px(28.0), px(0.0), px(600.0)).is_some());
+    }
+
+    #[test]
+    fn slow_nudge_stays_idle_without_spinning_frames() {
+        use super::ScrollMomentum;
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+        let mut m = ScrollMomentum::default();
+        m.on_event(t0, 1.0);
+        assert!(m.is_idle(), "single nudge below MIN_START should stay idle");
+        // A second slow event still stays idle.
+        m.on_event(t0 + Duration::from_millis(16), 1.0);
+        assert!(m.is_idle(), "slow drag (~62 px/s) should stay idle");
+        // A fast swipe exceeds MIN_START and arms coasting.
+        m.on_event(t0 + Duration::from_millis(24), -12.0);
+        assert!(!m.is_idle(), "fast swipe should request animation frames");
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn plan_fix_bench_scroll_momentum_nudge() {
+        use super::ScrollMomentum;
+        use std::time::{Duration, Instant};
+
+        let mut sm = ScrollMomentum::default();
+        let base = Instant::now();
+        sm.on_event(base, 1.0);
+        let idle_1ms = sm.is_idle();
+        let tick_16ms = sm.tick(base + Duration::from_millis(16));
+        let idle_16ms = sm.is_idle();
+        let tick_39ms = sm.tick(base + Duration::from_millis(39));
+        let idle_39ms = sm.is_idle();
+        let tick_45ms = sm.tick(base + Duration::from_millis(45));
+        let idle_45ms = sm.is_idle();
+        println!(
+            "[B5a-scroll] 1px nudge: idle@1ms={idle_1ms}, tick@16ms={tick_16ms:?}/idle={idle_16ms}, tick@39ms={tick_39ms:?}/idle={idle_39ms}, tick@45ms={tick_45ms:?}/idle={idle_45ms}"
+        );
+        assert!(idle_1ms && idle_16ms && idle_39ms && idle_45ms);
     }
 }

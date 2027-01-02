@@ -142,16 +142,21 @@ fn message(files: &[PathBuf]) -> Vec<u8> {
 }
 
 /// The paths of a message, up to where it stops or breaks off.
-#[cfg(any(unix, windows))]
+#[cfg(any(windows, test))]
 fn read_paths(stream: impl std::io::Read) -> Vec<PathBuf> {
     use std::io::Read;
 
     let mut message = Vec::new();
     // An error or a timeout ends the message, and what came before it counts.
     let _ = stream.take(MAX_MESSAGE_BYTES).read_to_end(&mut message);
+    parse_paths(&message)
+}
+
+#[cfg(any(unix, windows))]
+fn parse_paths(message: &[u8]) -> Vec<PathBuf> {
     let (end, paths) = match message.split_first() {
         Some((0, paths)) => (0, paths),
-        _ => (b'\n', &message[..]),
+        _ => (b'\n', message),
     };
     paths
         .split_inclusive(|byte| *byte == end)
@@ -159,6 +164,40 @@ fn read_paths(stream: impl std::io::Read) -> Vec<PathBuf> {
         .filter(|path| !path.is_empty())
         .map(|path| path_from_bytes(path.to_vec()))
         .collect()
+}
+
+/// Like `read_paths`, but stops once `limit` has passed in total rather than
+/// resetting the timeout after each byte (a slow-trickling peer can't hold the
+/// accept loop open for hours).
+#[cfg(unix)]
+fn read_paths_within(
+    stream: &mut std::os::unix::net::UnixStream,
+    limit: std::time::Duration,
+) -> Vec<PathBuf> {
+    use std::io::Read;
+    use std::time::Instant;
+
+    let deadline = Instant::now() + limit;
+    let max_bytes = MAX_MESSAGE_BYTES as usize;
+    let mut message = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while message.len() < max_bytes {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(remaining));
+        let want = (max_bytes - message.len()).min(chunk.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(n) => message.extend_from_slice(&chunk[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    parse_paths(&message)
 }
 
 #[cfg(unix)]
@@ -317,16 +356,19 @@ fn claim_at(sock: &std::path::Path, files: &[PathBuf]) -> Claim {
     }
     // Nobody is listening (or the socket is left over from a crash).
     let _ = std::fs::remove_file(sock);
+    if let Some(parent) = sock.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let Ok(listener) = UnixListener::bind(sock) else {
         return Claim::Primary(None);
     };
     let _ = std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            // A client that connects and says nothing must not block the rest.
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-            for path in read_paths(stream) {
+        for mut stream in listener.incoming().flatten() {
+            // A client that connects and trickles or says nothing must not
+            // hold the accept loop past two seconds in total.
+            for path in read_paths_within(&mut stream, std::time::Duration::from_secs(2)) {
                 if tx.send(path).is_err() {
                     return;
                 }
@@ -392,6 +434,99 @@ mod tests {
         assert_eq!(read_paths(&message(&files)[..]), files);
         // Versions before this form read one path per line.
         assert_eq!(message(&[plain]), b"/n/a.md\n");
+    }
+
+    #[test]
+    fn claim_at_creates_missing_parent_directory() {
+        let base = std::env::temp_dir().join(format!("litemark-ipc-mkdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sock = base.join("nested").join("dir").join("sock");
+        let Claim::Primary(Some(rx)) = claim_at(&sock, &[]) else {
+            panic!("claim_at should create the missing parent directory and bind");
+        };
+        let target = PathBuf::from("/notes/hello.md");
+        assert!(matches!(
+            claim_at(&sock, std::slice::from_ref(&target)),
+            Claim::HandedOff
+        ));
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            target
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn slow_trickle_client_is_cut_off_at_total_deadline() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        let trickle = std::thread::spawn(move || {
+            for b in b"/a/b/c/d/e/f/g/h\n" {
+                std::thread::sleep(Duration::from_millis(80));
+                if writer.write_all(&[*b]).is_err() {
+                    break;
+                }
+            }
+        });
+        let started = Instant::now();
+        let paths = read_paths_within(&mut reader, Duration::from_millis(250));
+        let took = started.elapsed();
+        drop(reader);
+        trickle.join().unwrap();
+        assert!(paths.is_empty(), "incomplete path should not be emitted");
+        assert!(
+            took < Duration::from_millis(700),
+            "slow trickle held reader open past total deadline: {took:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn plan_fix_bench_ipc_slow_loris() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        let base = std::env::temp_dir().join(format!("litemark-bench-ipc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let missing_sock = base.join("no-such-dir").join("sock");
+        let missing_ok = matches!(claim_at(&missing_sock, &[]), Claim::Primary(Some(_)));
+
+        let sock = base.join("sock");
+        let Claim::Primary(Some(rx)) = claim_at(&sock, &[]) else {
+            panic!("primary failed");
+        };
+        let sock_slow = sock.clone();
+        let slow = std::thread::spawn(move || {
+            let mut s = UnixStream::connect(&sock_slow).unwrap();
+            for b in *b"/ab\n" {
+                std::thread::sleep(Duration::from_millis(1200));
+                if s.write_all(&[b]).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let sent_at = Instant::now();
+        let sock_fast = sock.clone();
+        let fast = std::thread::spawn(move || {
+            let mut s = UnixStream::connect(&sock_fast).unwrap();
+            s.write_all(b"/legit.md\n").unwrap();
+        });
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let legit_latency = sent_at.elapsed();
+        drop(rx);
+        slow.join().unwrap();
+        fast.join().unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        println!(
+            "[A4-ipc] missing_parent_ok={missing_ok}, slow-loris (4x1.2s): first_received={got:?} in {legit_latency:?}"
+        );
+        assert!(missing_ok);
+        assert_eq!(got, PathBuf::from("/legit.md"));
     }
 }
 
