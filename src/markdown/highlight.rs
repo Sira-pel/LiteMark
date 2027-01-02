@@ -229,6 +229,8 @@ pub fn highlight_line(lang: Lang, state: LineState, line: &str, out: &mut Vec<Sp
         b: line.as_bytes(),
         i: 0,
         out: Some(out),
+        regex_failed_once: false,
+        regex_dead: Vec::new(),
     };
     lx.run(lang, state)
 }
@@ -248,6 +250,8 @@ pub fn line_end_state(lang: Lang, state: LineState, line: &str) -> LineState {
         b: line.as_bytes(),
         i: 0,
         out: None,
+        regex_failed_once: false,
+        regex_dead: Vec::new(),
     };
     lx.run_end_state(lang, state)
 }
@@ -950,6 +954,10 @@ struct Lexer<'a, 'o> {
     i: usize,
     /// `None` when only the end state is wanted.
     out: Option<&'o mut Vec<Span>>,
+    /// True after one unclosed `/` on this line; a second failure allocates
+    /// `regex_dead` so pathological `/[/[/[` lines stay O(N).
+    regex_failed_once: bool,
+    regex_dead: Vec<u64>,
 }
 
 #[inline]
@@ -1087,9 +1095,21 @@ impl Lexer<'_, '_> {
     fn regex_literal(&mut self) -> bool {
         let mut j = self.i + 1;
         let mut in_class = false;
+        let use_dead = !self.regex_dead.is_empty();
+        let mut failed = false;
         loop {
+            if use_dead && j < self.b.len() {
+                let bit = (j << 1) | usize::from(in_class);
+                if (self.regex_dead[bit >> 6] & (1u64 << (bit & 63))) != 0 {
+                    failed = true;
+                    break;
+                }
+            }
             match self.b.get(j) {
-                None => return false,
+                None => {
+                    failed = true;
+                    break;
+                }
                 Some(b'\\') => j += 2,
                 Some(b'[') => {
                     in_class = true;
@@ -1103,12 +1123,64 @@ impl Lexer<'_, '_> {
                 Some(_) => j += 1,
             }
         }
+        if failed {
+            if !self.regex_failed_once {
+                self.regex_failed_once = true;
+                return false;
+            }
+            if self.regex_dead.is_empty() {
+                self.regex_dead.resize((self.b.len() * 2).div_ceil(64), 0);
+            }
+            let mut k = self.i + 1;
+            let mut cls = false;
+            while let Some(&byte) = self.b.get(k) {
+                let bit = (k << 1) | usize::from(cls);
+                let word = &mut self.regex_dead[bit >> 6];
+                let mask = 1u64 << (bit & 63);
+                if (*word & mask) != 0 {
+                    break;
+                }
+                *word |= mask;
+                match byte {
+                    b'\\' => k += 2,
+                    b'[' => {
+                        cls = true;
+                        k += 1;
+                    }
+                    b']' => {
+                        cls = false;
+                        k += 1;
+                    }
+                    _ => k += 1,
+                }
+            }
+            return false;
+        }
         j += 1;
         while self.b.get(j).is_some_and(u8::is_ascii_alphabetic) {
             j += 1;
         }
         self.i = j;
         true
+    }
+
+    /// Advance past the next run of at least `ticks` consecutive backticks
+    /// (matching `until("`".repeat(ticks), false)` without allocating).
+    fn until_backticks(&mut self, ticks: usize) -> bool {
+        let mut pos = self.i;
+        while let Some(rel) = memchr::memchr(b'`', &self.b[pos..]) {
+            let at = pos + rel;
+            let mut end = at + 1;
+            while end < self.b.len() && self.b[end] == b'`' && end - at < ticks {
+                end += 1;
+            }
+            if end - at == ticks {
+                self.i = end;
+                return true;
+            }
+            pos = end;
+        }
+        false
     }
 
     fn skip_space(&mut self) {
@@ -2737,6 +2809,7 @@ impl Lexer<'_, '_> {
             self.i += marker_len;
             self.emit(m, self.i, TokenKind::Keyword);
         }
+        let mut cached_rbracket: Option<Option<usize>> = None;
         while self.i < n {
             let c = self.b[self.i];
             let start = self.i;
@@ -2744,8 +2817,7 @@ impl Lexer<'_, '_> {
                 b'`' => {
                     let ticks = self.b[start..].iter().take_while(|&&d| d == b'`').count();
                     self.i += ticks;
-                    let close = "`".repeat(ticks);
-                    if self.until(&close, false) {
+                    if self.until_backticks(ticks) {
                         self.emit(start, self.i, TokenKind::String);
                     } else {
                         // No closing run: the backticks are text and the rest
@@ -2762,8 +2834,17 @@ impl Lexer<'_, '_> {
                     self.emit(start, self.i, TokenKind::Constant);
                 }
                 b'[' => {
-                    if let Some(close) = memchr::memchr(b']', &self.b[start..]) {
-                        let end = start + close + 1;
+                    let next_close = match cached_rbracket {
+                        Some(Some(pos)) if pos >= start => Some(pos),
+                        Some(None) => None,
+                        _ => {
+                            let found = memchr::memchr(b']', &self.b[start..]).map(|p| start + p);
+                            cached_rbracket = Some(found);
+                            found
+                        }
+                    };
+                    if let Some(close_pos) = next_close {
+                        let end = close_pos + 1;
                         if self.b.get(end) == Some(&b'(') {
                             self.emit(start, end, TokenKind::Property);
                             self.i = end;
@@ -3597,5 +3678,82 @@ mod tests {
         }
         // Lines that leave something open are the ones worth comparing.
         assert!(multi_line > 10_000, "only {multi_line} lines stayed open");
+    }
+
+    #[test]
+    fn pathological_js_regex_and_markdown_brackets_stay_linear() {
+        let js = Lang::from_fence_info("js").unwrap();
+        let mut out = Vec::new();
+        for line in [
+            "/[".repeat(8192),
+            format!("{}]", "/[".repeat(4000)),
+            format!("{}]x[/[a/", "/[".repeat(4000)),
+        ] {
+            out.clear();
+            let started = std::time::Instant::now();
+            highlight_line(js, LineState::START, &line, &mut out);
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(500),
+                "JS line ({} B) took {:?}",
+                line.len(),
+                started.elapsed()
+            );
+        }
+        // Real regex after an unclosed `/[` must still highlight identically.
+        out.clear();
+        highlight_line(js, LineState::START, "/[=/b/", &mut out);
+        assert!(
+            out.iter().any(
+                |s| s.kind == TokenKind::String && (s.start as usize..s.end as usize) == (3..6)
+            ),
+            "expected /b/ regex span in {out:?}"
+        );
+
+        for line in [
+            "[".repeat(16384),
+            format!("{}]", "[".repeat(16384)),
+            format!("{}](u)", "[".repeat(16384)),
+        ] {
+            out.clear();
+            let started = std::time::Instant::now();
+            highlight_line(Lang::Markdown, LineState::START, &line, &mut out);
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(500),
+                "Markdown line ({} B) took {:?}",
+                line.len(),
+                started.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn plan_fix_bench_highlight_linear() {
+        let js = Lang::from_fence_info("js").unwrap();
+        let mut out = Vec::new();
+        for n in [2048usize, 4096, 8192] {
+            let line = "/[".repeat(n);
+            out.clear();
+            let t0 = std::time::Instant::now();
+            highlight_line(js, LineState::START, &line, &mut out);
+            println!(
+                "[B2-js] '/[' x {n} ({} B): took={:?}, spans={}",
+                line.len(),
+                t0.elapsed(),
+                out.len()
+            );
+        }
+        for n in [4096usize, 8192, 16384] {
+            let line = "[".repeat(n);
+            out.clear();
+            let t0 = std::time::Instant::now();
+            highlight_line(Lang::Markdown, LineState::START, &line, &mut out);
+            println!(
+                "[B2-md] '[' x {n} ({} B): took={:?}, spans={}",
+                line.len(),
+                t0.elapsed(),
+                out.len()
+            );
+        }
     }
 }

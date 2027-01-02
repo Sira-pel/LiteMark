@@ -20,6 +20,7 @@ impl LiteMarkApp {
         self.table_drag = None;
         self.clear_table_drag_press();
         self.cancel_image_drag();
+        self.scroll_momentum.cancel();
         self.selecting = false;
         self.dismiss_editor_context_menu();
         self.close_link_editor();

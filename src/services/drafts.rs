@@ -283,51 +283,74 @@ pub fn remove_draft(dir: &Path, id: &str) -> std::io::Result<()> {
     }
 }
 
-enum DraftMsg {
-    Write(String, Box<DraftSnapshot>),
-    Remove(String),
-    Flush(mpsc::Sender<()>),
-}
-
 /// Writes and removes drafts on a background thread so the disk never
-/// blocks typing. Messages queued while a write runs are coalesced: for
-/// each draft only the newest write or removal is carried out.
+/// blocks typing. Operations queued while a write runs are coalesced on the
+/// caller's side: for each draft only the newest snapshot or removal is kept
+/// in memory, so a stalled disk cannot pile up full copies of a large note.
 pub struct DraftWriter {
-    tx: Option<mpsc::Sender<DraftMsg>>,
-    state: Arc<Mutex<WriterState>>,
+    active: bool,
+    shared: Arc<(Mutex<WriterState>, std::sync::Condvar)>,
 }
 
-/// What happened on the writer's thread, for the window to pick up.
+/// Shared queue and write outcomes between the UI and the writer thread.
 #[derive(Default)]
 struct WriterState {
-    /// Writes queued and not carried out yet.
-    queued: usize,
+    /// Latest queued write (`Some`) or removal (`None`) per draft id.
+    pending: HashMap<String, Option<Box<DraftSnapshot>>>,
+    /// Draft ids in the order they first entered `pending`.
+    order: std::collections::VecDeque<String>,
+    /// Callers waiting in `flush` for everything queued before them.
+    acks: Vec<mpsc::Sender<()>>,
+    /// True while the background thread is carrying out a batch of writes.
+    writing: bool,
+    /// Set when `DraftWriter` is dropped so the thread exits after draining.
+    closed: bool,
     /// The latest error, write or removal.
     error: Option<String>,
     /// Drafts whose latest write failed.
     unwritten: HashSet<String>,
 }
 
+impl Drop for DraftWriter {
+    fn drop(&mut self) {
+        if self.active {
+            let (lock, cond) = &*self.shared;
+            if let Ok(mut state) = lock.lock() {
+                state.closed = true;
+                cond.notify_one();
+            }
+        }
+    }
+}
+
 impl DraftWriter {
     /// Start the writer for `dir`. With `None` (tests, or no config folder)
     /// nothing is ever written.
     pub fn spawn(dir: Option<PathBuf>) -> Self {
-        let state = Arc::new(Mutex::new(WriterState::default()));
+        let shared = Arc::new((
+            Mutex::new(WriterState::default()),
+            std::sync::Condvar::new(),
+        ));
         let Some(dir) = dir else {
-            return Self { tx: None, state };
+            return Self {
+                active: false,
+                shared,
+            };
         };
-        let (tx, rx) = mpsc::channel::<DraftMsg>();
-        let shared = state.clone();
+        let worker_shared = Arc::clone(&shared);
         let spawned = std::thread::Builder::new()
             .name("draft-writer".into())
-            .spawn(move || run_writer(&dir, &rx, &shared));
+            .spawn(move || run_writer(&dir, &worker_shared));
         if spawned.is_err() {
             eprintln!("litemark: could not start the draft writer thread");
-            return Self { tx: None, state };
+            return Self {
+                active: false,
+                shared,
+            };
         }
         Self {
-            tx: Some(tx),
-            state,
+            active: true,
+            shared,
         }
     }
 
@@ -335,16 +358,18 @@ impl DraftWriter {
     /// when the disk doesn't answer.
     #[cfg(test)]
     pub fn stalled(dir: PathBuf) -> (Self, impl FnOnce()) {
-        let state = Arc::new(Mutex::new(WriterState::default()));
-        let (tx, rx) = mpsc::channel::<DraftMsg>();
-        let shared = state.clone();
+        let shared = Arc::new((
+            Mutex::new(WriterState::default()),
+            std::sync::Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
         let go = move || {
-            std::thread::spawn(move || run_writer(&dir, &rx, &shared));
+            std::thread::spawn(move || run_writer(&dir, &worker_shared));
         };
         (
             Self {
-                tx: Some(tx),
-                state,
+                active: true,
+                shared,
             },
             go,
         )
@@ -352,52 +377,77 @@ impl DraftWriter {
 
     /// Queue the draft `id` to be written with `snapshot`.
     pub fn write(&self, id: &str, snapshot: DraftSnapshot) {
-        if let Some(tx) = &self.tx {
-            if let Ok(mut state) = self.state.lock() {
-                state.queued += 1;
+        if !self.active {
+            return;
+        }
+        let (lock, cond) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            if !state.pending.contains_key(id) {
+                state.order.push_back(id.to_string());
             }
-            let _ = tx.send(DraftMsg::Write(id.to_string(), Box::new(snapshot)));
+            state
+                .pending
+                .insert(id.to_string(), Some(Box::new(snapshot)));
+            cond.notify_one();
         }
     }
 
     /// Queue the draft `id` to be removed.
     pub fn remove(&self, id: &str) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(DraftMsg::Remove(id.to_string()));
+        if !self.active {
+            return;
+        }
+        let (lock, cond) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            if !state.pending.contains_key(id) {
+                state.order.push_back(id.to_string());
+            }
+            state.pending.insert(id.to_string(), None);
+            cond.notify_one();
         }
     }
 
     /// Wait (up to a few seconds) until everything queued is done.
     pub fn flush(&self) {
-        let Some(tx) = &self.tx else {
+        if !self.active {
             return;
-        };
-        let (ack, done) = mpsc::channel();
-        if tx.send(DraftMsg::Flush(ack)).is_ok() {
-            let _ = done.recv_timeout(std::time::Duration::from_secs(5));
         }
+        let (ack, done) = mpsc::channel();
+        let (lock, cond) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.acks.push(ack);
+            cond.notify_one();
+        } else {
+            return;
+        }
+        let _ = done.recv_timeout(std::time::Duration::from_secs(5));
     }
 
     /// The latest write error since the last call, once.
     pub fn take_error(&self) -> Option<String> {
-        self.state.lock().ok()?.error.take()
+        self.shared.0.lock().ok()?.error.take()
     }
 
     /// Whether any draft's latest write failed.
     pub fn has_unwritten(&self) -> bool {
-        self.state
+        self.shared
+            .0
             .lock()
             .is_ok_and(|state| !state.unwritten.is_empty())
     }
 
     /// Whether a queued write is still waiting or running (a stalled disk).
     pub fn is_writing(&self) -> bool {
-        self.state.lock().is_ok_and(|state| state.queued > 0)
+        self.shared
+            .0
+            .lock()
+            .is_ok_and(|state| state.writing || state.pending.values().any(Option::is_some))
     }
 
     /// The drafts whose latest write failed, once: write them again.
     pub fn take_unwritten(&self) -> HashSet<String> {
-        self.state
+        self.shared
+            .0
             .lock()
             .map(|mut state| std::mem::take(&mut state.unwritten))
             .unwrap_or_default()
@@ -409,32 +459,29 @@ impl DraftWriter {
 /// draft write.
 type BaseCache = HashMap<String, (Option<PathBuf>, Option<DiskVersion>, Option<DraftBase>)>;
 
-fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, state: &Mutex<WriterState>) {
+fn run_writer(dir: &Path, shared: &(Mutex<WriterState>, std::sync::Condvar)) {
     let mut bases: BaseCache = HashMap::new();
-    while let Ok(first) = rx.recv() {
-        // Latest operation per draft, in the order drafts were first seen.
-        let mut order: Vec<String> = Vec::new();
-        let mut latest: HashMap<String, Option<Box<DraftSnapshot>>> = HashMap::new();
-        let mut acks = Vec::new();
-        let mut writes = 0;
-        let mut next = Some(first);
-        while let Some(msg) = next.take().or_else(|| rx.try_recv().ok()) {
-            let (id, op) = match msg {
-                DraftMsg::Write(id, snap) => {
-                    writes += 1;
-                    (id, Some(snap))
-                }
-                DraftMsg::Remove(id) => (id, None),
-                DraftMsg::Flush(ack) => {
-                    acks.push(ack);
-                    continue;
-                }
+    let (lock, cond) = shared;
+    loop {
+        let (order, mut latest, acks) = {
+            let Ok(mut state) = lock.lock() else {
+                return;
             };
-            if !latest.contains_key(&id) {
-                order.push(id.clone());
+            while state.pending.is_empty() && state.acks.is_empty() && !state.closed {
+                let Ok(guard) = cond.wait(state) else {
+                    return;
+                };
+                state = guard;
             }
-            latest.insert(id, op);
-        }
+            if state.pending.is_empty() && state.acks.is_empty() && state.closed {
+                return;
+            }
+            let order = std::mem::take(&mut state.order);
+            let latest = std::mem::take(&mut state.pending);
+            let acks = std::mem::take(&mut state.acks);
+            state.writing = latest.values().any(Option::is_some);
+            (order, latest, acks)
+        };
         for id in order {
             let snapshot = latest.remove(&id).flatten();
             let is_write = snapshot.is_some();
@@ -457,7 +504,7 @@ fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, state: &Mutex<WriterSta
                     remove_draft(dir, &id)
                 }
             };
-            if let Ok(mut state) = state.lock() {
+            if let Ok(mut state) = lock.lock() {
                 state.unwritten.remove(&id);
                 if let Err(err) = result {
                     state.error = Some(err.to_string());
@@ -467,8 +514,8 @@ fn run_writer(dir: &Path, rx: &mpsc::Receiver<DraftMsg>, state: &Mutex<WriterSta
                 }
             }
         }
-        if let Ok(mut state) = state.lock() {
-            state.queued = state.queued.saturating_sub(writes);
+        if let Ok(mut state) = lock.lock() {
+            state.writing = false;
         }
         for ack in acks {
             let _ = ack.send(());
@@ -782,5 +829,73 @@ mod tests {
         );
         writer.flush();
         assert!(writer.take_error().is_none());
+    }
+
+    #[test]
+    fn stalled_writer_coalesces_repeated_writes_on_producer_side() {
+        let dir = temp_dir("coalesce-producer");
+        let (writer, go) = DraftWriter::stalled(dir.clone());
+        for i in 0..20 {
+            writer.write(
+                "tab-1",
+                DraftSnapshot {
+                    title: "big.md".into(),
+                    path: None,
+                    text: format!("rev-{i}"),
+                    has_bom: false,
+                    disk_version: None,
+                },
+            );
+        }
+        {
+            let state = writer.shared.0.lock().unwrap();
+            assert_eq!(state.pending.len(), 1);
+            assert_eq!(state.order.len(), 1);
+            assert_eq!(state.pending["tab-1"].as_ref().unwrap().text, "rev-19");
+        }
+        go();
+        writer.flush();
+        let drafts = load_drafts(&dir);
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].1.text, "rev-19");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn plan_fix_bench_drafts_stalled_rss() {
+        let rss_kib = || -> Option<u64> {
+            let status = std::fs::read_to_string("/proc/self/status").ok()?;
+            status.lines().find_map(|line| {
+                let rest = line.strip_prefix("VmRSS:")?;
+                rest.split_whitespace().next()?.parse().ok()
+            })
+        };
+        let dir = temp_dir("bench-stalled");
+        let (writer, go) = DraftWriter::stalled(dir.clone());
+        let rss_before = rss_kib().unwrap_or(0);
+        for i in 0..20 {
+            writer.write(
+                "tab-1",
+                DraftSnapshot {
+                    title: "big.md".into(),
+                    path: None,
+                    text: format!("{i}{}", "a".repeat(2 * 1024 * 1024)),
+                    has_bom: false,
+                    disk_version: None,
+                },
+            );
+        }
+        let rss_queued = rss_kib().unwrap_or(0);
+        let pending_len = writer.shared.0.lock().unwrap().pending.len();
+        go();
+        writer.flush();
+        let rss_after = rss_kib().unwrap_or(0);
+        let _ = std::fs::remove_dir_all(&dir);
+        println!(
+            "[A4-drafts] 20 x 2MB stalled writes: pending={pending_len}, rss_before={rss_before} KiB, rss_queued={rss_queued} KiB (+{} MiB), rss_after={rss_after} KiB",
+            rss_queued.saturating_sub(rss_before) / 1024
+        );
+        assert_eq!(pending_len, 1);
     }
 }
