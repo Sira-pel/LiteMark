@@ -220,12 +220,17 @@ impl DocumentTab {
         // to the new line whole. Closing them here would leave `****` behind.
         let mut before_end = cursor;
         let mut leading_space = String::new();
+        let mut code_space = String::new();
         for p in spanning.iter().rev() {
             let between = &self.content[p.open_delim.end.min(before_end)..before_end];
             if !between.trim().is_empty() {
                 break;
             }
-            leading_space.insert_str(0, between);
+            if p.kind == InlineTagKind::Code {
+                code_space.push_str(between);
+            } else {
+                leading_space.insert_str(0, between);
+            }
             before_end = before_end.min(p.open_delim.start);
         }
 
@@ -260,9 +265,19 @@ impl DocumentTab {
 
         let prefix = self.content[run_start..before_end].to_string();
         let suffix = self.content[cursor..run_end].to_string();
-        let before_core_len = prefix.trim_end().len();
+        // Spaces in code are part of it, so they stay inside the span.
+        let in_code = innermost.kind == InlineTagKind::Code;
+        let before_core_len = if in_code && innermost.open_delim.start < before_end {
+            prefix.len()
+        } else {
+            prefix.trim_end().len()
+        };
+        let after_head_len = if in_code {
+            0
+        } else {
+            suffix.len() - suffix.trim_start().len()
+        };
         let before_tail = &prefix[before_core_len..];
-        let after_head_len = suffix.len() - suffix.trim_start().len();
         let after_head = &suffix[..after_head_len];
         let after_core = &suffix[after_head_len..];
         let mut repl = String::new();
@@ -276,6 +291,7 @@ impl DocumentTab {
         if !after_core.is_empty() {
             repl.push_str(after_head);
             repl.push_str(&openers);
+            repl.push_str(&code_space);
             repl.push_str(after_core);
         } else {
             repl.push_str(after_head);

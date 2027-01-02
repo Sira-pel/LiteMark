@@ -339,9 +339,11 @@ fn build_markdown_model(
 
     let mut containers: Vec<Container> = vec![Container::Root(Vec::new())];
     // Open containers below the depth limit, which have no entry above, and
-    // that count outside each open footnote definition.
+    // where the depth is counted from: the root, or the open footnote, which
+    // is laid out on its own. The stack holds both from outside each footnote.
     let mut skipped = 0usize;
-    let mut skipped_outside_note: Vec<usize> = Vec::new();
+    let mut depth_from = 0usize;
+    let mut outside_note: Vec<(usize, usize)> = Vec::new();
     let mut footnotes: Vec<FootnoteEntry> = Vec::new();
     // Keyed by heading text, so std's randomly seeded hasher (not FxHash).
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
@@ -553,7 +555,7 @@ fn build_markdown_model(
             Event::Start(Tag::BlockQuote(_)) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
-                if skipped > 0 || containers.len() >= MAX_CONTAINER_DEPTH {
+                if skipped > 0 || containers.len() - depth_from >= MAX_CONTAINER_DEPTH {
                     skipped += 1;
                     continue;
                 }
@@ -577,7 +579,7 @@ fn build_markdown_model(
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
                 // A list is no use without room for its items.
-                if skipped > 0 || containers.len() + 1 >= MAX_CONTAINER_DEPTH {
+                if skipped > 0 || containers.len() - depth_from + 1 >= MAX_CONTAINER_DEPTH {
                     skipped += 1;
                     continue;
                 }
@@ -712,12 +714,13 @@ fn build_markdown_model(
                     label: label.into_string(),
                     blocks: Vec::new(),
                 });
-                skipped_outside_note.push(std::mem::take(&mut skipped));
+                outside_note.push((skipped, depth_from));
+                (skipped, depth_from) = (0, containers.len() - 1);
             }
             Event::End(TagEnd::FootnoteDefinition) => {
                 flush_loose_inline(&mut containers, &mut inline_buf);
                 style.reset_html();
-                skipped = skipped_outside_note.pop().unwrap_or(0);
+                (skipped, depth_from) = outside_note.pop().unwrap_or_default();
                 if let Some(Container::Footnote { label, blocks }) = containers.pop() {
                     footnotes.push(FootnoteEntry { label, blocks });
                 }
@@ -1155,6 +1158,30 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// A footnote is laid out on its own at the end of the PDF, but the quotes
+    /// around its definition used up its nesting, so a list in it was lost.
+    #[test]
+    fn a_footnote_defined_in_deep_nesting_keeps_its_own_lists() {
+        for depth in [1, 62, 63, 80] {
+            let quote = "> ".repeat(depth);
+            let md = format!("see[^1]\n\n{quote}[^1]: note\n{quote}\n{quote}    - item\n");
+            let doc = build_markdown_model(&md, None, None);
+            let Some(PdfBlock::FootnoteSection(notes)) = doc.blocks.last() else {
+                panic!("no footnotes at depth {depth}");
+            };
+            assert!(
+                matches!(notes[0].blocks.last(), Some(PdfBlock::List { .. })),
+                "depth {depth}: {:?}",
+                notes[0].blocks
+            );
+        }
+        // The note's own nesting is still bounded.
+        let quote = "> ".repeat(80);
+        let md = format!("see[^1]\n\n{quote}[^1]: {quote}deep\n");
+        let doc = build_markdown_model(&md, None, None);
+        assert!(block_depth(&doc.blocks) <= MAX_CONTAINER_DEPTH);
     }
 
     /// Each level was a level of recursion, so a few thousand overflowed the
